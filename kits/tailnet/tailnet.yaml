@@ -46,6 +46,10 @@ capabilities:
           # Control plane, login, log upload, and DERP relays (derpN.*).
           - tailscale.com
           - "*.tailscale.com"
+          # Tailscale Serve's HTTPS certificate for <name>.<tailnet>.ts.net
+          # comes from Let's Encrypt over ACME. Without this, every TLS
+          # handshake to the node fails while the cert stays pending.
+          - acme-v02.api.letsencrypt.org
 
   # Node identity survives stop/start and daemon restarts.
   - type: com.docker.sandbox/volume@1

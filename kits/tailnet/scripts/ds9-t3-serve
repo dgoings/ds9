@@ -19,6 +19,12 @@ until tailscale status --json 2>/dev/null | grep -q '"BackendState": *"Running"'
   sleep 5
 done
 
+# Hooks get the image's bare PATH, but agent CLIs install per user (the
+# claude workload puts `claude` in ~/.local/bin). Agent sessions inherit
+# this PATH from the server, so match a login shell's.
+PATH="$HOME/.local/bin:/usr/local/share/npm-global/bin:$PATH"
+export PATH
+
 cd "${WORKSPACE_DIR:-$HOME}"
 exec t3 serve \
   --host 127.0.0.1 \

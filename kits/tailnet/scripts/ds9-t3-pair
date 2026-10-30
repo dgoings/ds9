@@ -1,0 +1,34 @@
+#!/bin/bash
+# Mints a T3 pairing token and prints it against the tailnet URL:
+#
+#   sbx exec ds9-tail -- ds9-t3-pair laptop
+#
+# `t3 pair --tailscale` doesn't work here: it probes the node's own
+# https://<name>.ts.net, and from inside the sandbox that request goes
+# through the egress proxy, which refuses it (403). t3 then reports port 443
+# as "not a T3 Code server". The token belongs to the server, not to a URL,
+# so plain `t3 pair` plus the Tailscale Serve address is equivalent.
+set -euo pipefail
+
+label="${1:-client}"
+ttl="${2:-10m}"
+
+base="$(tailscale serve status 2>/dev/null | awk 'NR==1 && $1 ~ /^https:\/\// {print $1}')"
+if [ -z "$base" ]; then
+  echo "Tailscale Serve isn't publishing t3 yet (run ds9-tailscale-login first)." >&2
+  exit 1
+fi
+
+token="$(t3 pair --label "$label" --ttl "$ttl" 2>&1 | sed -n 's/^Token: *//p')"
+if [ -z "$token" ]; then
+  echo "t3 pair did not return a token; is the t3 server running?" >&2
+  exit 1
+fi
+
+url="$base/pair#token=$token"
+encoded="$(printf '%s' "$url" | sed -e 's/%/%25/g' -e 's/:/%3A/g' -e 's|/|%2F|g' -e 's/#/%23/g' -e 's/=/%3D/g')"
+
+echo "Server:       $base"
+echo "Token:        $token   (expires in $ttl)"
+echo "Pairing URL:  $url"
+echo "App link:     t3code://pair?pairingUrl=$encoded"
