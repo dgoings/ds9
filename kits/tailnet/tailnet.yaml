@@ -1,0 +1,111 @@
+# syntax=docker/sandbox-kit:3
+# Puts the sandbox's T3 server on a tailnet so desktop and phone can reach
+# it without the desktop app holding an SSH tunnel open. Opt-in, separately
+# from ./kits/harness, because it widens egress to Tailscale's hosts:
+#
+#   sbx run claude --kit docker.io/sbx/t3code-kit:latest \
+#     --kit ./kits/harness --kit ./kits/tailnet
+#
+# The auth key never lives in the kit or the sandbox environment (sbx has
+# no custom secret services). Log the node in once, from the host:
+#
+#   op read op://…/tailscale-authkey | sbx exec -i <name> ds9-tailscale-login
+#
+# Node state persists on a volume, so restarts reconnect without the key.
+#
+# UNVERIFIED: tailscaled must reach the control plane and DERP through the
+# sandbox's TLS-terminating egress proxy (no TUN device, no direct UDP).
+# Step 2 of the plan exists to prove or disprove this.
+schemaVersion: "3"
+displayName: DS9 tailnet
+description: >-
+  Runs tailscaled in userspace mode and serves the sandbox's T3 server on
+  the tailnet over Tailscale Serve HTTPS.
+
+kind: mixin
+
+args:
+  tailscaleVersion:
+    default: "1.104.4"
+    pattern: '^[0-9]+\.[0-9]+\.[0-9]+$'
+    description: Tailscale release to install
+    buildArg: TAILSCALE_VERSION
+  servePort:
+    default: "3773"
+    pattern: '^[0-9]+$'
+    description: Loopback port for the t3 server that Tailscale Serve fronts
+    env: DS9_T3_PORT
+
+provides: ["tailscale@${{ kit.args.tailscaleVersion }}"]
+
+capabilities:
+  - type: com.docker.sandbox/network-policy@1
+    config:
+      runtime:
+        allow:
+          # Control plane, login, log upload, and DERP relays (derpN.*).
+          - tailscale.com
+          - "*.tailscale.com"
+
+  # Node identity survives stop/start and daemon restarts.
+  - type: com.docker.sandbox/volume@1
+    description: tailscaled node state
+    config: {path: /var/lib/tailscale, size: 64m, mode: "0700"}
+
+  # With nothing attached the sandbox would otherwise auto-stop and drop
+  # off the tailnet. Cloud sandboxes cannot provide this; they keep their
+  # TTL instead.
+  - type: com.docker.sandbox/long-running@1
+    optional: true
+
+  - type: com.docker.sandbox/lifecycle@1
+    config:
+      startup:
+        - command: /usr/local/bin/ds9-tailscaled
+          user: "0"
+          background: true
+          env: [HTTP_PROXY, HTTPS_PROXY, NO_PROXY, SSL_CERT_FILE]
+          description: Start tailscaled in userspace-networking mode
+
+        # The server and every agent session it spawns inherit this
+        # environment, so it has to name everything a session needs:
+        # the egress proxy and CA, and the proxy-managed sentinels.
+        - command: /usr/local/bin/ds9-t3-serve
+          user: agent
+          background: true
+          env:
+            - DS9_T3_PORT
+            - WORKSPACE_DIR
+            - HTTP_PROXY
+            - HTTPS_PROXY
+            - NO_PROXY
+            - http_proxy
+            - https_proxy
+            - no_proxy
+            - NODE_USE_ENV_PROXY
+            - NODE_EXTRA_CA_CERTS
+            - SSL_CERT_FILE
+            - REQUESTS_CA_BUNDLE
+            - GH_TOKEN
+            - ANTHROPIC_API_KEY
+            - MCP_GATEWAY_URL
+            - MCP_SENTINEL_TOKEN_NAME
+            - T3CODE_TELEMETRY_ENABLED
+          description: Serve T3 on the tailnet once tailscale is logged in
+
+  - type: com.docker.sandbox/agent-context@1
+    optional: true
+    config: &agent-context
+      content: |
+        # Tailnet
+
+        This sandbox's T3 server is published on a tailnet with Tailscale
+        Serve (userspace networking; `tailscale status` shows the node).
+        Do not run `tailscale down`, `tailscale logout`, or `tailscale serve
+        reset`: that disconnects the client driving this session.
+
+  - type: com.docker.sandbox/agent-context@2
+    optional: true
+    config: *agent-context
+
+dockerfile: tailnet.dockerfile

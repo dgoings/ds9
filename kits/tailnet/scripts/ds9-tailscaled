@@ -1,0 +1,18 @@
+#!/bin/sh
+# Startup hook (root, background). Runs tailscaled for the life of the
+# sandbox. Userspace networking because the VM has no /dev/net/tun; the
+# control plane and DERP go out through HTTPS_PROXY like everything else.
+set -eu
+
+if pgrep -x tailscaled >/dev/null 2>&1; then
+  exit 0
+fi
+
+mkdir -p /var/run/tailscale /var/lib/tailscale
+chmod 0700 /var/lib/tailscale
+
+exec /usr/local/bin/tailscaled \
+  --tun=userspace-networking \
+  --statedir=/var/lib/tailscale \
+  --socket=/var/run/tailscale/tailscaled.sock \
+  >>/var/log/ds9-tailscaled.log 2>&1

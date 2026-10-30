@@ -1,0 +1,61 @@
+# syntax=docker/sandbox-kit:3
+# Base mixin for agent sandboxes driven from T3 Code. Layer it with
+# Docker's t3code kit (t3 + libatomic1) onto the claude agent:
+#
+#   sbx run claude --kit docker.io/sbx/t3code-kit:latest --kit ./kits/harness
+#
+# T3 itself needs nothing from this kit: since t3 v0.1.4 the stock
+# linux-arm64 runtime starts on 16 KiB page kernels, so the SSH launcher's
+# own download works and no runtime is pre-staged here.
+schemaVersion: "3"
+displayName: DS9 harness
+description: >-
+  Workbook CLI and agent context for sandboxes that run T3 Code threads
+  delegated from a planning environment.
+sourceUrl: https://github.com/dgoings/workbook
+
+kind: mixin
+
+args:
+  workbookVersion:
+    default: "0.6.1"
+    pattern: '^[0-9]+\.[0-9]+\.[0-9]+$'
+    description: Workbook CLI release to install
+    buildArg: WORKBOOK_VERSION
+
+provides: ["workbook@${{ kit.args.workbookVersion }}"]
+
+capabilities:
+  - type: com.docker.sandbox/network-policy@1
+    config:
+      runtime:
+        allow:
+          # Workbook state lives in refs/workbook/* and syncs over git.
+          - github.com:443
+          - api.github.com:443
+
+  # No github credential here: the sandbox already surfaces the host's
+  # `sbx secret set github` token as a proxy-managed GH_TOKEN, and a second
+  # kit declaring the same (service, phase) is a composition conflict.
+
+  - type: com.docker.sandbox/agent-context@1
+    optional: true
+    config: &agent-context
+      content: |
+        # Workbook
+
+        This repository tracks work with the Workbook CLI (`workbook`, on PATH).
+        Task state lives in git refs under `refs/workbook/*`; `workbook sync`
+        fetches and pushes them through the sandbox's GitHub credential.
+
+        - `workbook next --claim` takes the next task; `workbook show <id>` reads one.
+        - Update the task as you go (`workbook update <id> ...`) and run
+          `workbook push` before you finish so the planning environment sees it.
+        - Push code on a branch and open a PR with `gh pr create`; never push
+          to the default branch.
+
+  - type: com.docker.sandbox/agent-context@2
+    optional: true
+    config: *agent-context
+
+dockerfile: harness.dockerfile
