@@ -97,6 +97,22 @@ capabilities:
             - T3CODE_TELEMETRY_ENABLED
           description: Serve T3 on the tailnet once tailscale is logged in
 
+      files:
+        # The laptop links this server as a peer (scripts/provision.sh), and
+        # T3 refuses linked-environment work unless both ends have the Labs
+        # toggle on. Seed it so no one has to open this server's settings.
+        # Same values as a sandbox where it was turned on by hand.
+        # overwrite: false keeps settings changed later in the UI.
+        - path: /home/agent/.t3/userdata/settings.json
+          content: |
+            {
+              "linkedEnvironmentsEnabled": true,
+              "guestSharingEnabled": true
+            }
+          mode: "0644"
+          overwrite: false
+          description: Turn on T3's linked-environments Labs setting
+
   - type: com.docker.sandbox/agent-context@1
     optional: true
     config: &agent-context

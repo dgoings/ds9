@@ -2,7 +2,7 @@
 # Base mixin for agent sandboxes driven from T3 Code. Layer it onto the v3
 # claude workload (the `claude` shortcut is v2 and drops v3 mixin layers):
 #
-#   sbx create docker.io/docker/sbx-kit-claude:2.1.267 <repo> --kit ./kits/harness
+#   sbx create docker.io/docker/sbx-kit-claude:latest <repo> --kit ./kits/harness
 #
 # It carries t3 and libatomic1 itself. Docker's t3code-kit is a v2 mixin;
 # composed with the v3 workload, every install hook fails with "exec
@@ -51,6 +51,16 @@ capabilities:
           # version from GitHub releases, which redirect here.
           - release-assets.githubusercontent.com:443
           - objects.githubusercontent.com:443
+
+  # Workbook records each change as a git commit under refs/workbook/*, and
+  # agents commit code, so both need an author. Without this a sandbox has
+  # no global identity: a local one only works when the mounted repo's own
+  # .git/config sets one, and a cloud clone has none. The runtime supplies
+  # the user's name/email as global git defaults; repo-local config still
+  # takes precedence.
+  - type: com.docker.sandbox/git-identity@1
+    optional: true
+    description: Attribute Workbook changes and commits to the user's Git identity
 
   # No github credential here: the sandbox already surfaces the host's
   # `sbx secret set github` token as a proxy-managed GH_TOKEN, and a second
