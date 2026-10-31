@@ -51,6 +51,9 @@ capabilities:
           # version from GitHub releases, which redirect here.
           - release-assets.githubusercontent.com:443
           - objects.githubusercontent.com:443
+          # Claude Code updates itself from here. Kit rules travel with
+          # `sbx move`; --allow-network rules don't.
+          - downloads.claude.ai:443
 
   # Workbook records each change as a git commit under refs/workbook/*, and
   # agents commit code, so both need an author. Without this a sandbox has
