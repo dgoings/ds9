@@ -37,9 +37,12 @@ RESUME_MESSAGE = (
 PACK_SCRIPT = (
     "umask 077; "
     "mkdir -p /home/agent/.ds9/carry && rm -f %(carry)s && "
-    "{ cd /home/agent/.claude 2>/dev/null || { echo none; exit 0; }; } && "
+    "{ [ -d /home/agent/.claude ] || { echo none; exit 0; }; } && cd /home/agent/.claude && "
     "set -- && for d in %(folders)s; do [ -e \"$d\" ] && set -- \"$@\" \"$d\"; done; "
-    "if [ \"$#\" -eq 0 ]; then echo none; else tar czf %(carry)s \"$@\" && echo packed; fi"
+    # tar exits 1 when a file changed while it was read: an agent mid-task
+    # appends to its transcript, and the archive is still good.
+    "if [ \"$#\" -eq 0 ]; then echo none; else tar czf %(carry)s \"$@\"; rc=$?; "
+    "if [ \"$rc\" -le 1 ]; then echo packed; else exit \"$rc\"; fi; fi"
 ) % {"carry": CARRY, "folders": " ".join(FOLDERS)}
 UNPACK_SCRIPT = (
     "mkdir -p /home/agent/.claude && tar xzf %(carry)s -C /home/agent/.claude && rm -f %(carry)s"
@@ -80,6 +83,11 @@ def move_to_cloud(
     if side == "cloud":
         raise ValueError("%s is already in cloud" % host)
     local = Sbx(runner, "local")
+    # Worked out before anything changes: the URL stays the same through the move.
+    try:
+        url = worker_url(runner, host)
+    except Exception as exc:
+        raise MoveError("could not work out %s's tailnet URL: %s\nNothing was moved." % (host, _detail(exc))) from None
 
     try:
         backup_worker(runner, local, name, host=host, reason="moving to cloud")
@@ -103,7 +111,7 @@ def move_to_cloud(
             "%s\nThe move may have happened: check `ds9 ls` and `sbx --cloud ls`." % exc
         ) from None
 
-    return _after_move(cfg, runner, api, host, new_name, template_id, packed, meta, warnings, warn)
+    return _after_move(cfg, runner, api, host, url, new_name, template_id, packed, meta, warnings, warn)
 
 
 # -- steps -------------------------------------------------------------------
@@ -119,10 +127,9 @@ def _pack(local: Sbx, name: str) -> bool:
     return result.stdout.strip().splitlines()[-1:] == ["packed"]
 
 
-def _after_move(cfg, runner, api, host, new_name, template_id, packed, meta, warnings, warn):
+def _after_move(cfg, runner, api, host, url, new_name, template_id, packed, meta, warnings, warn):
     cloud = Sbx(runner, "cloud")
     repo = meta.repo if meta is not None else "<owner/repo>"
-    url = worker_url(runner, host)
 
     def fail(step: str, exc: BaseException, extra: str = "") -> MoveError:
         return MoveError(

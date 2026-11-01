@@ -211,6 +211,71 @@ class TailscaledWaitTests(unittest.TestCase):
         self.assertEqual([a for a in argvs(runner) if a[:1] == ["api"]], [])
 
 
+class UrlFirstTests(unittest.TestCase):
+    def test_a_url_failure_stops_before_the_backup_with_nothing_moved(self):
+        runner = world(extra=[(["tailscale", "status", "--json"], Result(1, "", "tailscaled is not running"))])
+        with self.assertRaises(MoveError) as caught:
+            do_move(runner)
+        self.assertIn("Nothing was moved", str(caught.exception))
+        self.assertEqual(runner.called("sbx", "move"), [])
+        self.assertEqual(state_changing(runner), [])
+
+
+class ScriptTests(unittest.TestCase):
+    """The pack and unpack scripts, run for real with /home/agent moved to a temp dir."""
+
+    def run_script(self, script, home):
+        import subprocess
+        return subprocess.run(["sh", "-c", script.replace("/home/agent", home)],
+                              capture_output=True, text=True)
+
+    def test_no_claude_folder_packs_nothing(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as home:
+            out = self.run_script(move.PACK_SCRIPT, home)
+            self.assertEqual((out.returncode, out.stdout.strip()), (0, "none"))
+
+    def test_only_existing_folders_are_packed_over_a_stale_archive_and_unpack_restores_them(self):
+        import os, tempfile
+        with tempfile.TemporaryDirectory() as home:
+            os.makedirs(os.path.join(home, ".claude", "projects", "p"))
+            with open(os.path.join(home, ".claude", "projects", "p", "t.jsonl"), "w") as f:
+                f.write("turn\n")
+            os.makedirs(os.path.join(home, ".claude", "other"))
+            os.makedirs(os.path.join(home, ".ds9", "carry"))
+            with open(os.path.join(home, ".ds9", "carry", "claude.tgz"), "w") as f:
+                f.write("stale")
+            out = self.run_script(move.PACK_SCRIPT, home)
+            self.assertEqual((out.returncode, out.stdout.strip()), (0, "packed"), out.stderr)
+            import shutil
+            shutil.rmtree(os.path.join(home, ".claude"))
+            out = self.run_script(move.UNPACK_SCRIPT, home)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertEqual(sorted(os.listdir(os.path.join(home, ".claude"))), ["projects"])
+            with open(os.path.join(home, ".claude", "projects", "p", "t.jsonl")) as f:
+                self.assertEqual(f.read(), "turn\n")
+            self.assertFalse(os.path.exists(os.path.join(home, ".ds9", "carry", "claude.tgz")))
+
+
+class ParseTimeTests(unittest.TestCase):
+    def test_parse_time(self):
+        utc = timezone.utc
+        cases = [
+            ("2026-11-01T11:30:00.123Z", datetime(2026, 11, 1, 11, 30, 0, tzinfo=utc)),
+            ("2026-11-01T11:30:00+02:00", datetime(2026, 11, 1, 9, 30, 0, tzinfo=utc)),
+            ("2026-11-01T11:30:00-0530", datetime(2026, 11, 1, 17, 0, 0, tzinfo=utc)),
+            ("2026-11-01T11:30:00", datetime(2026, 11, 1, 11, 30, 0, tzinfo=utc)),
+            ("2026-11-01 11:30:00Z", None),
+            ("2026-13-01T11:30:00Z", None),
+            (None, None),
+            (12, None),
+        ]
+        for text, want in cases:
+            with self.subTest(text=text):
+                got = move._parse_time(text)
+                self.assertEqual(got.replace(microsecond=0) if got else got, want)
+
+
 class RefusalTests(unittest.TestCase):
     def test_already_in_cloud_is_an_error_with_no_state_changing_call(self):
         runner = world(local=[], cloud=[(HOST, "running")])
@@ -289,8 +354,8 @@ class SuccessTests(unittest.TestCase):
         message = str(caught.exception)
         self.assertIn("cloud quota exceeded", message)
         self.assertIn("unchanged", message)
-        self.assertEqual([a for a in argvs(runner) if a[0] in ("api", "curl", "tailscale")
-                          and a != ["tailscale", "status", "--json"]], [])
+        after = argvs(runner)[index(runner, "sbx", "move") + 1:]
+        self.assertEqual([a for a in after if a[0] in ("api", "curl", "tailscale")], [])
         self.assertEqual([a for a in argvs(runner) if a[:2] == CLOUD and a[2] == "exec"], [])
         self.assertEqual(argvs(runner)[-1][:2], ["sbx", "move"])
 
