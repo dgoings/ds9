@@ -339,3 +339,90 @@ requests on port 80 to DERP servers. Behind the sandbox proxy, each one
 raises an approval request: 145 had piled up on `ds9-tail`, and new ones
 arrived within minutes of dismissing them. The tailnet policy task adds the
 `disable-captive-portal-detection` node attribute for `tag:sbx`.
+
+## Reaching the home daemon from a sandbox (2026-11-01)
+
+Workbook task: "Spike: reach the home daemon from a sandbox over the
+tailnet".
+
+### Setup
+
+- The home laptop was offline, so `ao-laptop` stood in for it. It's also a
+  macOS node logged in as Dylan, running the Tailscale app, with the
+  Homebrew `tailscale` CLI 1.104.2 against tailscaled 1.102.3.
+- A stand-in daemon on `ao-laptop`:
+  - a Python `ThreadingHTTPServer` bound to the tailnet IPv4
+    (`100.89.136.66`) on 7373;
+  - it runs `tailscale whois --json <peer>` for each request and returns
+    the result.
+- `ds9-tail`'s main tailscaled, restarted by hand with
+  `--outbound-http-proxy-listen=127.0.0.1:1055 --socks5-server=127.0.0.1:1080`.
+
+### The route works through tailscaled's outbound proxy
+
+- Restarting the main tailscaled with the extra flags kept the node, its
+  name and its Serve config. T3 on 443 answered 200 afterwards.
+- From the sandbox, `urllib` with
+  `ProxyHandler({"http": "http://127.0.0.1:1055"})` reached the daemon by
+  full MagicDNS name (`ao-laptop.<tailnet>.ts.net`), by short name
+  (`ao-laptop`) and by IP. The proxy resolves MagicDNS names itself.
+- `curl --socks5-hostname 127.0.0.1:1080` worked too.
+- The explicit `ProxyHandler` leaves the sandbox's `HTTPS_PROXY` egress
+  alone: `https://api.github.com/` still answered 200 from the same shell.
+- Without the tailnet proxy, a request goes to the sandbox egress proxy and
+  raises an `sbx policy approval` request. Clients must always name the
+  tailnet proxy explicitly.
+- The current tailnet policy already lets `tag:sbx` reach the laptop on
+  7373, so no policy change is needed. "Restrict the tailnet policy to the
+  ports DS9 uses" narrows it to just that port.
+
+### The macOS firewall blocked the first attempt
+
+- The application firewall is on. It had **Block incoming connections**
+  set for Homebrew's `Python.app` (and a uv-managed Python).
+- Requests through the proxy got 502, with `connection reset by peer` in
+  the sandbox's tailscaled log. `tailscale ping` still worked, because it
+  doesn't open a TCP connection.
+- `/usr/bin/python3` (3.9.6, from the Command Line Tools) is allowed.
+  Running the same listener under it worked at once.
+- A request from `ao-laptop` to its own tailnet IP failed with "Socket is
+  not connected". That's a quirk of the Tailscale app, and the daemon never
+  calls itself.
+
+### whois identifies both kinds of caller
+
+On the laptop, `tailscale whois --json <peer IP>`. The CLI prints a
+version-mismatch warning on stderr, so read only stdout.
+
+| Caller | `Node.Name` | `Node.Tags` | `UserProfile.LoginName` |
+|---|---|---|---|
+| `ds9-tail` (sandbox) | `ds9-tail.tailxxxxxx.ts.net.` | `["tag:sbx"]` | `tagged-devices` |
+| Phone (`<phone>`) | `<phone>.tailxxxxxx.ts.net.` | `null` | `<user>@<domain>` |
+
+### Decision
+
+**Yes: the home daemon authenticates callers with `tailscale whois`** on
+the connection's peer address:
+- **Owner:** `UserProfile.LoginName` is the owner's login and `Node.Tags`
+  is empty. For untagged nodes it's `null`, not `[]`, so treat a missing
+  value as no tags.
+- **Sandbox `<host>`:** `Node.Tags` contains `tag:sbx`, and the first label
+  of `Node.Name` (with the trailing dot dropped) is a registry host.
+- Anything else gets 403.
+
+**Route:** the tailnet kit's `ds9-tailscaled` adds
+`--outbound-http-proxy-listen=127.0.0.1:1055`. Sandbox scripts such as
+`ds9-move-request` reach `http://<home>.<tailnet>.ts.net:7373` through an
+explicit proxy handler, never through environment variables. SOCKS5 isn't
+needed.
+
+**Daemon:**
+- It binds the home laptop's tailnet IPv4 on 7373.
+- Its launchd job runs `/usr/bin/python3`, which the macOS firewall
+  already allows, and which meets the Python ≥3.9 constraint. With another
+  Python, Dylan has to allow incoming connections for it in System Settings
+  → Network → Firewall.
+- The setup docs say so. At startup the daemon runs
+  `/usr/libexec/ApplicationFirewall/socketfilterfw --getappblocked
+  <sys.executable>`, which prints "is permitted" or "is blocked", and logs a
+  clear error if it's blocked.
