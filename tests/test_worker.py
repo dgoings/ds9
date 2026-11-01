@@ -69,6 +69,12 @@ class ReadWriteTests(unittest.TestCase):
         runner = FakeRunner([(exec_cat("ds9-a"), Result(1, "", "cat: no such file"))])
         self.assertIsNone(read_meta(Sbx(runner, "local"), "ds9-a"))
 
+    def test_read_meta_other_failures_raise_instead_of_meaning_no_file(self):
+        runner = FakeRunner([(exec_cat("ds9-a"), Result(1, "", "error: sandbox 'ds9-a' not found"))])
+        with self.assertRaises(RuntimeError) as cm:
+            read_meta(Sbx(runner, "local"), "ds9-a")
+        self.assertIn("ds9-a", str(cm.exception))
+
     def test_read_meta_malformed_raises_naming_the_sandbox(self):
         runner = FakeRunner([(exec_cat("ds9-a"), ok("{not json"))])
         with self.assertRaises(ValueError) as cm:

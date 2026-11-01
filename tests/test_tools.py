@@ -504,7 +504,7 @@ class GitTests(unittest.TestCase):
         self.assertEqual(
             one_call(runner)[0],
             ["git", "-C", "/home/agent/repo", "ls-remote", "--exit-code", "--heads", "origin",
-             "feature/x"],
+             "refs/heads/feature/x"],
         )
 
     def test_remote_branch_exists_false_on_exit_2(self):
@@ -530,7 +530,8 @@ class GitTests(unittest.TestCase):
         git.switch("feature/x")
         self.assertEqual(
             self.argvs(runner),
-            [["git", "-C", "/home/agent/repo", "fetch", "origin", "feature/x"],
+            [["git", "-C", "/home/agent/repo", "fetch", "origin",
+              "refs/heads/feature/x:refs/remotes/origin/feature/x"],
              ["git", "-C", "/home/agent/repo", "switch", "feature/x"]],
         )
 

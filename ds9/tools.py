@@ -273,14 +273,20 @@ class Git:
         self._run("switch", branch)
 
     def fetch_branch(self, branch: str) -> None:
-        self._run("fetch", "origin", branch)
+        # Full refs, so the name can't be read as a pattern or another ref.
+        self._run("fetch", "origin", "refs/heads/%s:refs/remotes/origin/%s" % (branch, branch))
 
     def local_branch_exists(self, branch: str) -> bool:
         return self._run("show-ref", "--verify", "--quiet", "refs/heads/" + branch, check=False).code == 0
 
     def remote_branch_exists(self, branch: str) -> bool:
-        """Ask origin (network). ``ls-remote --exit-code`` exits 2 for no match."""
-        result = self._run("ls-remote", "--exit-code", "--heads", "origin", branch, check=False)
+        """Ask origin (network). ``ls-remote --exit-code`` exits 2 for no match.
+
+        The full ref is asked for: a bare name would match by tail
+        (``dev`` matches ``refs/heads/feature/dev``).
+        """
+        result = self._run("ls-remote", "--exit-code", "--heads", "origin", "refs/heads/" + branch,
+                           check=False)
         if result.code == 0:
             return True
         if result.code == 2:

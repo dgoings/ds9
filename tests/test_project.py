@@ -136,12 +136,13 @@ class BranchTests(unittest.TestCase):
         runner = self.base([
             (GIT + ["branch", "--show-current"], ok("main\n")),
             (GIT + ["show-ref", "--verify", "--quiet", "refs/heads/feature/x"], Result(1, "", "")),
-            (GIT + ["ls-remote", "--exit-code", "--heads", "origin", "feature/x"],
+            (GIT + ["ls-remote", "--exit-code", "--heads", "origin", "refs/heads/feature/x"],
              ok("abc\trefs/heads/feature/x\n")),
         ])
         result = prepare(runner, branch="feature/x")
         self.assertEqual(result[2], "feature/x")
-        self.assertIn(GIT + ["fetch", "origin", "feature/x"], argvs(runner))
+        self.assertIn(GIT + ["fetch", "origin", "refs/heads/feature/x:refs/remotes/origin/feature/x"],
+                      argvs(runner))
         self.assertIn(GIT + ["switch", "feature/x"], argvs(runner))
         self.assertFalse([a for a in argvs(runner) if "-c" in a[len(GIT):]])
 
@@ -172,18 +173,47 @@ class BranchTests(unittest.TestCase):
         result = prepare(runner, branch="feature/x", meta=meta(branch="ds9/recorded"))
         self.assertEqual(result[2], "feature/x")
 
-    def test_missing_remote_branch_falls_back_to_a_new_ds9_branch(self):
+    def test_missing_requested_branch_is_created_under_its_name(self):
         runner = self.base([
             (GIT + ["branch", "--show-current"], ok("main\n")),
-            (GIT + ["show-ref", "--verify", "--quiet", "refs/heads/gone"], Result(1, "", "")),
-            (GIT + ["ls-remote", "--exit-code", "--heads", "origin", "gone"], Result(2, "", "")),
-            (GIT + ["show-ref", "--verify", "--quiet", "refs/heads/ds9/ds9-a"], Result(1, "", "")),
-            (GIT + ["ls-remote", "--exit-code", "--heads", "origin", "ds9/ds9-a"], Result(2, "", "")),
+            (GIT + ["show-ref", "--verify", "--quiet", "refs/heads/new-work"], Result(1, "", "")),
+            (GIT + ["ls-remote", "--exit-code", "--heads", "origin", "refs/heads/new-work"],
+             Result(2, "", "")),
             (GIT + ["symbolic-ref"], ok("origin/trunk\n")),
         ])
-        result = prepare(runner, branch="gone")
-        self.assertEqual(result[2], "ds9/ds9-a")
-        self.assertIn(GIT + ["switch", "-c", "ds9/ds9-a", "origin/trunk"], argvs(runner))
+        result = prepare(runner, branch="new-work")
+        self.assertEqual(result[2], "new-work")
+        self.assertIn(GIT + ["switch", "-c", "new-work", "origin/trunk"], argvs(runner))
+        self.assertFalse([a for a in argvs(runner) if "ds9/ds9-a" in a])
+
+    def test_missing_requested_branch_is_created_even_when_on_the_ds9_branch(self):
+        runner = self.base([
+            (GIT + ["branch", "--show-current"], ok("ds9/ds9-a\n")),
+            (GIT + ["show-ref", "--verify", "--quiet", "refs/heads/new-work"], Result(1, "", "")),
+            (GIT + ["ls-remote"], Result(2, "", "")),
+            (GIT + ["symbolic-ref"], ok("origin/main\n")),
+        ])
+        self.assertEqual(prepare(runner, branch="new-work")[2], "new-work")
+        self.assertIn(GIT + ["switch", "-c", "new-work", "origin/main"], argvs(runner))
+
+    def test_unsafe_branch_names_are_rejected_before_any_call(self):
+        for bad in ("-x", "--discard-changes", "a b", "feat*", "a..b", "a//b", "a/", "x.lock",
+                    "/abs", ".hidden"):
+            runner = FakeRunner()
+            with self.assertRaises(ValueError, msg=bad):
+                prepare(runner, branch=bad)
+            self.assertEqual(runner.calls, [], bad)
+        runner = FakeRunner()
+        with self.assertRaises(ValueError):
+            prepare(runner, meta=meta(branch="--force"))
+        self.assertEqual(runner.calls, [])
+
+    def test_repo_parts_starting_with_a_dash_are_rejected(self):
+        for bad in ("-o/x", "o/-x"):
+            runner = FakeRunner()
+            with self.assertRaises(ValueError, msg=bad):
+                prepare(runner, repo=bad)
+            self.assertEqual(runner.calls, [])
 
     def test_an_existing_ds9_branch_is_reused_when_the_meta_was_lost(self):
         runner = self.base([

@@ -60,13 +60,19 @@ class WorkerMeta:
 
 
 def read_meta(sbx: Sbx, name: str) -> Optional[WorkerMeta]:
-    """The worker's metadata, or None if it has no file (or cannot be read).
+    """The worker's metadata, or None if it has no file.
 
-    A file that exists but isn't valid raises ``ValueError`` naming the sandbox.
+    A file that exists but isn't valid raises ``ValueError`` naming the
+    sandbox. Any other failure (the exec itself, permissions) raises
+    ``RuntimeError``: treating it as "no file" could let a caller write
+    fresh metadata over the real file.
     """
     result = sbx.exec(name, ["cat", META_PATH], check=False)
     if result.code != 0:
-        return None
+        if "no such file" in (result.stderr + result.stdout).lower():
+            return None
+        raise RuntimeError("%s: could not read %s: %s"
+                           % (name, META_PATH, (result.stderr or result.stdout).strip()))
     try:
         return WorkerMeta.from_json(result.stdout)
     except ValueError as exc:  # json.JSONDecodeError is a ValueError
@@ -100,8 +106,8 @@ def find_worker(cfg, runner, host: str) -> Optional[Tuple[str, str]]:
                 continue
             try:
                 meta = read_meta(sbx, name)
-            except ValueError:
-                continue
+            except (ValueError, RuntimeError):
+                continue  # unreadable: not a worker we can identify
             if meta is not None and meta.host == host:
                 return side, name
     return None

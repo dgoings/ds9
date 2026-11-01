@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 from typing import Optional, Tuple
 
+from ds9.names import validate_host
 from ds9.tools import ExecRunner, Git, Sbx
 from ds9.worker import WorkerMeta
 
@@ -17,6 +18,9 @@ T3_BASE_DIR = HOME + "/.t3"
 _REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _UUID = r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
 _ADDED_RE = re.compile(r"^Added project (?P<id>%s) \(" % _UUID, re.M)
+# Branch names reach git argv, so they can't start with "-" or hold globs,
+# spaces or ".." (a subset of git's own ref rules).
+_BRANCH_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._/-]*$")
 
 
 def prepare_project(
@@ -31,14 +35,18 @@ def prepare_project(
     """Return ``(project_id, clone_path, branch)``; re-running finishes what's missing.
 
     ``repo`` is ``owner/name``. The branch is, in order: ``branch``, the one
-    ``meta`` recorded, then ``ds9/<host>``. One that exists is switched to; if
-    the requested or recorded one is gone from the remote, ``ds9/<host>`` is
-    used (created from the default branch if it doesn't exist either), so a
-    backup never pushes to the default branch.
+    ``meta`` recorded, then ``ds9/<host>``. If it exists (here or on the
+    remote) it is switched to; otherwise it is created under that name from
+    the default branch, so a backup never pushes to the default branch.
     """
     owner, _, repo_name = repo.partition("/")
-    if not _REPO_RE.match(repo) or repo_name in (".", "..") or owner in (".", ".."):
+    if (not _REPO_RE.match(repo) or repo_name in (".", "..") or owner in (".", "..")
+            or owner.startswith("-") or repo_name.startswith("-")):
         raise ValueError("repo must look like owner/name, not %r" % (repo,))
+    validate_host(host)
+    wanted = branch or (meta.branch if meta else None)
+    if wanted is not None:
+        _check_branch(wanted)
     path = "%s/%s" % (HOME, repo_name)
     in_worker = ExecRunner(sbx, name)
 
@@ -49,8 +57,14 @@ def prepare_project(
     if not project_id:
         project_id = _add_project(sbx, name, repo_name, path)
 
-    chosen = _checkout(Git(in_worker, path), branch or (meta.branch if meta else None), host)
+    chosen = _checkout(Git(in_worker, path), wanted, host)
     return project_id, path, chosen
+
+
+def _check_branch(branch: str) -> None:
+    if (not _BRANCH_RE.match(branch) or ".." in branch or "//" in branch
+            or branch.endswith(("/", ".", ".lock"))):
+        raise ValueError("not a usable branch name: %r" % (branch,))
 
 
 def _add_project(sbx: Sbx, name: str, title: str, path: str) -> str:
@@ -65,13 +79,11 @@ def _add_project(sbx: Sbx, name: str, title: str, path: str) -> str:
 
 
 def _checkout(git: Git, wanted: Optional[str], host: str) -> str:
-    current = git.current_branch()
-    own = "ds9/" + host
-    for candidate in ([wanted] if wanted and wanted != own else []) + [own]:
-        if current == candidate or _switch_to_existing(git, candidate):
-            return candidate
-    git.switch_new(own, "origin/" + git.default_branch())
-    return own
+    target = wanted or "ds9/" + host
+    if git.current_branch() == target or _switch_to_existing(git, target):
+        return target
+    git.switch_new(target, "origin/" + git.default_branch())
+    return target
 
 
 def _switch_to_existing(git: Git, branch: str) -> bool:
