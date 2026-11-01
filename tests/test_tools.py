@@ -476,6 +476,28 @@ class GitTests(unittest.TestCase):
         self.assertTrue(git.unpushed("ds9/x"))
         self.assertEqual(len(runner.calls), 1)
 
+    def test_branch_exists_checks_local_then_origin(self):
+        git, runner = self.git([
+            (["git"], Result(1, "", "")),
+            (["git"], ok()),
+        ])
+        self.assertTrue(git.branch_exists("ds9/x"))
+        base = ["git", "-C", "/home/agent/repo", "show-ref", "--verify", "--quiet"]
+        self.assertEqual(
+            self.argvs(runner),
+            [base + ["refs/heads/ds9/x"], base + ["refs/remotes/origin/ds9/x"]],
+        )
+
+    def test_branch_exists_false_when_neither(self):
+        git, runner = self.git([(["git"], Result(1, "", "")), (["git"], Result(1, "", ""))])
+        self.assertFalse(git.branch_exists("ds9/x"))
+        self.assertEqual(len(runner.calls), 2)
+
+    def test_branch_exists_stops_at_local_hit(self):
+        git, runner = self.git([(["git"], ok())])
+        self.assertTrue(git.branch_exists("ds9/x"))
+        self.assertEqual(len(runner.calls), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

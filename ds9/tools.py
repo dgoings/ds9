@@ -272,6 +272,13 @@ class Git:
     def push(self, branch: str) -> None:
         self._run("push", "-u", "origin", branch)
 
+    def branch_exists(self, branch: str) -> bool:
+        """True if ``branch`` exists locally or as ``origin/<branch>`` (no network)."""
+        for ref in ("refs/heads/" + branch, "refs/remotes/origin/" + branch):
+            if self._run("show-ref", "--verify", "--quiet", ref, check=False).code == 0:
+                return True
+        return False
+
     def unpushed(self, branch: str) -> bool:
         """True if ``branch`` has commits origin lacks, or origin has no such branch.
 
