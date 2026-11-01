@@ -91,8 +91,12 @@ def _classify(repo: str, entry: str) -> Tuple[str, str]:
         folder = posixpath.normpath(entry)
         if folder == "." or folder == ".." or folder.startswith("../") or posixpath.isabs(folder):
             raise KitError("%s: kit entry %r: a path must stay inside the repo" % (repo, entry))
+        if any(part.startswith("-") for part in folder.split("/")):
+            # It would reach git as an option.
+            raise KitError("%s: kit entry %r: path parts can't start with '-'" % (repo, entry))
         return "path", folder
-    if "/" in entry and (":" in entry or "@" in entry) and not entry.startswith("/"):
+    # A reference never looks like a host path or an option to sbx.
+    if "/" in entry and (":" in entry or "@" in entry) and entry[0] not in "./~-":
         return "reference", entry
     raise KitError(
         "%s: kit entry %r is neither a kit reference (registry/name:tag) nor a ./path in the repo"
@@ -126,7 +130,10 @@ def _fetch_folder(runner, repo: str, sha: str, entry: str, folder: str) -> str:
     try:
         _sparse_checkout(runner, repo, sha, entry, folder, scratch)
         fetched = os.path.join(scratch, *folder.split("/"))
-        if os.path.islink(fetched) or not os.path.isdir(fetched):
+        # The repo controls the checkout, so a symlink anywhere on the path
+        # could point outside it; the real path must stay under the scratch clone.
+        inside = os.path.realpath(fetched).startswith(os.path.realpath(scratch) + os.sep)
+        if not inside or os.path.islink(fetched) or not os.path.isdir(fetched):
             raise KitError("%s: kit entry %r is not a folder at %s" % (repo, entry, sha[:12]))
         os.makedirs(os.path.dirname(dest), exist_ok=True)
         try:
@@ -142,16 +149,21 @@ def _fetch_folder(runner, repo: str, sha: str, entry: str, folder: str) -> str:
 def _sparse_checkout(runner, repo: str, sha: str, entry: str, folder: str, scratch: str) -> None:
     git = ["git", "-C", scratch]
     # The host's git may not have a credential for a private repo; gh does.
+    # `checkout` fetches the filtered-out blobs, so it needs the helper too;
+    # git passes `-c` settings on to the fetch it starts.
     helper = ["-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential"]
+    # Fail on a missing credential instead of waiting at a prompt.
+    no_prompt = dict(os.environ, GIT_TERMINAL_PROMPT="0")
     steps = [
         ("init", ["git", "init", "--quiet", scratch]),
         ("remote add", git + ["remote", "add", "origin", "https://github.com/%s.git" % repo]),
         ("sparse-checkout", git + ["sparse-checkout", "set", folder]),
         ("fetch", git + helper + ["fetch", "--quiet", "--depth", "1", "--filter=blob:none", "origin", sha]),
-        ("checkout", git + ["checkout", "--quiet", "FETCH_HEAD"]),
+        ("checkout", git + helper + ["checkout", "--quiet", "FETCH_HEAD"]),
     ]
     for label, argv in steps:
-        result = runner.run(argv, check=False)
+        network = label in ("fetch", "checkout")
+        result = runner.run(argv, check=False, env=no_prompt if network else None)
         if result.code != 0:
             raise KitError(
                 "%s: kit entry %r: git %s failed: %s"

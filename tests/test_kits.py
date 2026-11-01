@@ -44,6 +44,8 @@ class KitRunner(FakeRunner):
         if argv[:1] == ["git"] and "-C" in argv:
             clone = argv[argv.index("-C") + 1]
             sub = argv[argv.index("-C") + 2 :]
+            while sub[:1] == ["-c"]:
+                sub = sub[2:]
             if sub[:2] == ["sparse-checkout", "set"]:
                 self.sparse[clone] = sub[2:]
             if sub[:1] == ["checkout"]:
@@ -180,7 +182,8 @@ class ResolveKitsTests(unittest.TestCase):
         self.assertIn(REPO, str(ctx.exception))
 
     def test_entries_that_are_neither_reference_nor_path_are_rejected(self):
-        for entry in ["workbook", "kits/x", "/abs/path", "../x", "name:tag", "./", "./.", ".ds9/kit"]:
+        for entry in ["workbook", "kits/x", "/abs/path", "../x", "name:tag", "./", "./.", ".ds9/kit",
+                      "../x:1", "~/x:1", "-flag/x:1", "./--stdin", "./a/-b"]:
             with self.subTest(entry=entry):
                 runner = FakeRunner([(DECLARATION, declaration([entry]))])
                 with self.assertRaises(KitError) as ctx:
@@ -218,6 +221,49 @@ class ResolveKitsTests(unittest.TestCase):
         self.assertIn(REPO, message)
         self.assertIn("./.ds9/kit", message)
         self.assertIn("could not read Username", message)
+
+    def test_network_steps_carry_the_gh_helper_and_never_prompt(self):
+        runner = KitRunner(
+            [(DECLARATION, declaration(["./.ds9/kit"])),
+             (["gh", "api", "repos/%s/commits/HEAD" % REPO], Result(0, SHA, ""))],
+            folders=(".ds9/kit",),
+        )
+        envs = []
+        run = runner.run
+        def spy(argv, **kwargs):
+            envs.append((argv, kwargs.get("env")))
+            return run(argv, **kwargs)
+        runner.run = spy
+        resolve_kits(self.cfg, runner, REPO)
+        helper = "credential.helper=!gh auth git-credential"
+        for step in ("fetch", "checkout"):
+            argv, env = [(a, e) for a, e in envs if a[:1] == ["git"] and step in a][0]
+            self.assertIn(helper, argv)
+            self.assertEqual(env["GIT_TERMINAL_PROMPT"], "0")
+
+    def test_a_symlinked_parent_folder_is_rejected(self):
+        outside = tempfile.TemporaryDirectory()
+        self.addCleanup(outside.cleanup)
+        os.makedirs(os.path.join(outside.name, "kit"))
+
+        class Linker(KitRunner):
+            def run(self, argv, **kwargs):
+                result = FakeRunner.run(self, argv, **kwargs)
+                if argv[:1] == ["git"] and "checkout" in argv:
+                    clone = argv[argv.index("-C") + 1]
+                    os.makedirs(clone, exist_ok=True)
+                    os.symlink(outside.name, os.path.join(clone, ".ds9"))
+                return result
+
+        runner = Linker(
+            [(DECLARATION, declaration(["./.ds9/kit"])),
+             (["gh", "api", "repos/%s/commits/HEAD" % REPO], Result(0, SHA, ""))]
+        )
+        with self.assertRaises(KitError) as ctx:
+            resolve_kits(self.cfg, runner, REPO)
+        self.assertIn("./.ds9/kit", str(ctx.exception))
+        self.assertFalse(os.path.lexists(self.cache_dir()))
+        self.assertTrue(os.path.isdir(os.path.join(outside.name, "kit")))  # not moved
 
     def test_a_symlinked_kit_folder_is_rejected(self):
         class Linker(KitRunner):
