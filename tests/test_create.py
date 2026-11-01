@@ -237,7 +237,8 @@ class CapacityTests(unittest.TestCase):
                 create_worker(cfg(), runner, FakeAPI(runner), repo=REPO, side="local")
         self.assertIn("--cloud", str(cm.exception))
         self.assertIn("ds9 stop", str(cm.exception))
-        self.assertEqual(labels(runner), ["ls local"])
+        # Only the two listings it needs; nothing that builds or creates.
+        self.assertEqual(labels(runner), ["ls local", "ls cloud"])
 
     def test_cloud_ignores_local_capacity(self):
         runner = fresh_world(side="cloud")
@@ -271,6 +272,7 @@ class SequenceTests(unittest.TestCase):
         result = run_create(runner, branch=None)
         self.assertEqual(labels(runner), [
             "ls local",
+            "ls cloud",
             "docker buildx inspect ds9-builder",
             "gh api repos/dgoings/workbook/contents/.ds9/sandbox.json",
             "create " + HOST,
@@ -309,22 +311,23 @@ class SequenceTests(unittest.TestCase):
         runner = fresh_world(side="cloud")
         result = run_create(runner, side="cloud")
         seq = labels(runner)
-        self.assertEqual(seq[:5], [
+        self.assertEqual(seq[:6], [
             "ls cloud",
+            "ls local",
             "docker buildx inspect ds9-builder",
             "gh api repos/dgoings/workbook/contents/.ds9/sandbox.json",
             "cloud create " + HOST,
             "cloud exec tailscale status --json",
         ])
-        self.assertNotIn("ls local", seq)
         self.assertEqual(seq[-1], "cloud exec write worker.json")
         self.assertEqual(result["side"], "cloud")
         create_argv = next(a for a, _ in runner.calls if a[:3] == ["sbx", "--cloud", "create"])
         self.assertEqual(create_argv[create_argv.index("--ttl") + 1], "8h")
         self.assertIn("--on-timeout", create_argv)
-        # Every sandbox call went to the cloud side.
+        # Every sandbox call went to the cloud side, except the local listing
+        # that checks the name is free there too.
         for argv, _ in runner.calls:
-            if argv[0] == "sbx":
+            if argv[0] == "sbx" and argv != ["sbx", "ls", "--json"]:
                 self.assertEqual(argv[1], "--cloud", argv)
 
     def test_create_runs_with_the_ds9_builder_merged_into_the_environment(self):
@@ -339,7 +342,7 @@ class SequenceTests(unittest.TestCase):
         runner = fresh_world(queue=[(BUILDX + ["inspect", "ds9-builder"], Result(1, "", "no such builder"))])
         run_create(runner)
         seq = labels(runner)
-        self.assertEqual(seq[1:3], ["docker buildx inspect ds9-builder",
+        self.assertEqual(seq[2:4], ["docker buildx inspect ds9-builder",
                                     "docker buildx create --name ds9-builder --driver docker-container"])
 
     def test_the_builder_is_left_alone_when_inspect_works(self):
@@ -708,3 +711,38 @@ class LinkTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReviewFollowUpTests(unittest.TestCase):
+    """From the Task 7 review: hung execs, passing states, both-side names."""
+
+    def test_passing_states_keep_waiting_instead_of_logging_in(self):
+        self.assertIsNone(create._tailscale_state(_StateSbx("Starting"), HOST))
+        self.assertIsNone(create._tailscale_state(_StateSbx("NoState"), HOST))
+        self.assertEqual(create._tailscale_state(_StateSbx("NeedsLogin"), HOST), "NeedsLogin")
+        self.assertEqual(create._tailscale_state(_StateSbx("Running"), HOST), "Running")
+
+    def test_a_timed_out_status_exec_is_retried_not_fatal(self):
+        sbx = _StateSbx("Running", code=124)
+        self.assertIsNone(create._tailscale_state(sbx, HOST))
+        self.assertEqual(sbx.timeouts, [15])
+
+    def test_a_generated_name_avoids_names_on_the_other_side(self):
+        taken = {"ds9-workbook-aaaa"}
+        with mock.patch.object(create.secrets, "choice", side_effect=list("aaaa") + list("bbbb")):
+            self.assertEqual(create.make_host(REPO, taken), "ds9-workbook-bbbb")
+
+    def test_host_must_follow_ds9_naming(self):
+        for bad in ("ds9-tail", "ds9-sp1-local", "workbook-abcd"):
+            with self.assertRaises(ValueError, msg=bad):
+                create_worker(cfg(), FakeRunner(), FakeAPI(FakeRunner()), repo=REPO, host=bad)
+
+
+class _StateSbx:
+    def __init__(self, state, code=0):
+        self.state, self.code, self.timeouts = state, code, []
+
+    def exec(self, name, argv, input=None, check=True, cwd=None, timeout=None):
+        self.timeouts.append(timeout)
+        return Result(self.code, json.dumps({"BackendState": self.state}), "")
+

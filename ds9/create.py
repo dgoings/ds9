@@ -107,15 +107,17 @@ def create_worker(
         _check_branch(branch)
     if host is not None:
         validate_host(host)
-        if not host.startswith("ds9-"):
-            raise ValueError("%s is not a ds9 worker name: ds9 hosts start with 'ds9-'" % host)
+        if not _WORKER_NAME_RE.match(host):
+            raise ValueError(
+                "%s is not a ds9 worker name: they look like ds9-<repo>-<4 letters or digits>" % host
+            )
 
     sbx = Sbx(runner, side)
     other = "cloud" if side == "local" else "local"
-    # The other side is listed only when --host could name a sandbox there.
-    listings: Dict[str, List[Dict[str, Any]]] = {side: sbx.ls()}
-    if host is not None:
-        listings[other] = Sbx(runner, other).ls()
+    # Both sides, so neither --host nor a generated name can collide with a
+    # sandbox on the other side (whose tailnet node free_hostname would delete).
+    # These reads come before the capacity check because it needs them.
+    listings: Dict[str, List[Dict[str, Any]]] = {side: sbx.ls(), other: Sbx(runner, other).ls()}
 
     existing = _find_row(listings.get(side, []), host)
     if host is not None and _find_row(listings.get(other, []), host) is not None:
@@ -129,7 +131,7 @@ def create_worker(
         _check_capacity(cfg, listings["local"], host)
 
     if existing is None:
-        taken = {row.get("name") for row in listings[side]}
+        taken = {row.get("name") for rows in listings.values() for row in rows}
         host = host or make_host(repo, taken)
         _ensure_builder(runner)
         kits = resolve_kits(cfg, runner, repo, branch)
@@ -180,17 +182,13 @@ def worker_url(runner, host: str) -> str:
 
 def _finish(cfg, runner, api, sbx, host, repo, branch, side, task, meta, log):
     log("waiting for tailscaled")
-    status = _poll("tailscaled", host, lambda: _tailscale_status(sbx, host))
-    if _backend_state(status.stdout) != "Running":
+    state = _poll("tailscaled", host, lambda: _tailscale_state(sbx, host))
+    if state != "Running":
         log("logging %s into the tailnet" % host)
         # The old node holding this hostname (if any) must go, or the new one
         # becomes <host>-1.
         api.free_hostname(host)
-        key = api.mint_login_key()
-        try:
-            sbx.exec(host, ["ds9-tailscale-login", host], input=key)
-        finally:
-            del key
+        sbx.exec(host, ["ds9-tailscale-login", host], input=api.mint_login_key(), timeout=120)
 
     url = worker_url(runner, host)
     log("waiting for HTTPS at %s" % url)
@@ -268,9 +266,20 @@ def _poll(step: str, host: str, attempt: Callable[[], Any]) -> Any:
         _sleep(POLL_INTERVAL)
 
 
-def _tailscale_status(sbx: Sbx, host: str):
-    result = sbx.exec(host, ["tailscale", "status", "--json"], check=False)
-    return result if result.code == 0 else None
+# States that settle whether a login is needed. Others ("NoState",
+# "Starting") are passing, so the wait goes on: a worker that is just coming
+# back up must not be logged in again, which would delete its own node.
+_SETTLED_STATES = ("Running", "NeedsLogin", "NeedsMachineAuth", "Stopped")
+
+
+def _tailscale_state(sbx: Sbx, host: str) -> Optional[str]:
+    # A per-call timeout, so one hung exec can't outlast the poll's deadline
+    # (a timeout comes back as code 124 and is retried).
+    result = sbx.exec(host, ["tailscale", "status", "--json"], check=False, timeout=15)
+    if result.code != 0:
+        return None
+    state = _backend_state(result.stdout)
+    return state if state in _SETTLED_STATES else None
 
 
 def _backend_state(text: str) -> Optional[str]:
@@ -299,7 +308,7 @@ def _linked_environment(t3: T3, url: str) -> Optional[str]:
 
 
 def _mint_code(sbx: Sbx, name: str) -> str:
-    result = sbx.exec(name, PAIR_ARGV, check=False)
+    result = sbx.exec(name, PAIR_ARGV, check=False, timeout=60)
     found = _TOKEN_RE.search(result.stdout + "\n" + result.stderr) if result.code == 0 else None
     if not found:
         # No output in the message: it may hold the code.
@@ -312,13 +321,9 @@ def _link(cfg: Config, runner, sbx: Sbx, name: str, url: str) -> str:
 
 
 def _pair_and_link(t3: T3, sbx: Sbx, name: str, url: str) -> str:
-    code = _mint_code(sbx, name)
-    try:
-        # `t3 environment link` takes the code only as an argument, so this is
-        # the one place it is in argv. T3 redacts it from any failure.
-        return t3.environment_link(url, code)
-    finally:
-        del code
+    # `t3 environment link` takes the code only as an argument, so this is
+    # the one place it is in argv. T3 redacts it from any failure.
+    return t3.environment_link(url, _mint_code(sbx, name))
 
 
 def _set_git_identity(runner, sbx: Sbx, host: str, log: Callable[[str], None]) -> None:
