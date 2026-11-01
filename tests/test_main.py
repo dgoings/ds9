@@ -8,7 +8,7 @@ from ds9.__main__ import COMMANDS, main
 class MainTest(unittest.TestCase):
     def test_every_command_is_a_stub_exiting_2(self):
         self.assertEqual(
-            COMMANDS, ["create", "adopt", "link", "ls", "pair", "move", "stop", "rm", "sweep"]
+            COMMANDS, ["create", "link", "ls", "pair", "move", "stop", "rm", "sweep"]
         )
         for cmd in COMMANDS:
             for extra in ([], ["--json"]):

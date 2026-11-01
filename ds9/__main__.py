@@ -3,7 +3,7 @@ import argparse
 import sys
 from typing import List, Optional
 
-COMMANDS = ["create", "adopt", "link", "ls", "pair", "move", "stop", "rm", "sweep"]
+COMMANDS = ["create", "link", "ls", "pair", "move", "stop", "rm", "sweep"]
 
 
 def build_parser() -> argparse.ArgumentParser:

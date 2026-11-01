@@ -498,6 +498,42 @@ class GitTests(unittest.TestCase):
         self.assertTrue(git.branch_exists("ds9/x"))
         self.assertEqual(len(runner.calls), 1)
 
+    def test_remote_branch_exists_true_on_exit_0(self):
+        git, runner = self.git([(["git"], ok("abc\trefs/heads/feature/x\n"))])
+        self.assertTrue(git.remote_branch_exists("feature/x"))
+        self.assertEqual(
+            one_call(runner)[0],
+            ["git", "-C", "/home/agent/repo", "ls-remote", "--exit-code", "--heads", "origin",
+             "feature/x"],
+        )
+
+    def test_remote_branch_exists_false_on_exit_2(self):
+        git, _ = self.git([(["git"], Result(2, "", ""))])
+        self.assertFalse(git.remote_branch_exists("nope"))
+
+    def test_remote_branch_exists_raises_on_other_failures(self):
+        git, _ = self.git([(["git"], Result(128, "", "fatal: could not read from remote"))])
+        with self.assertRaises(CommandError):
+            git.remote_branch_exists("x")
+
+    def test_local_branch_exists(self):
+        git, runner = self.git([(["git"], ok()), (["git"], Result(1, "", ""))])
+        self.assertTrue(git.local_branch_exists("a"))
+        self.assertFalse(git.local_branch_exists("b"))
+        self.assertEqual(
+            self.argvs(runner)[0][-4:], ["show-ref", "--verify", "--quiet", "refs/heads/a"]
+        )
+
+    def test_fetch_branch_and_switch(self):
+        git, runner = self.git()
+        git.fetch_branch("feature/x")
+        git.switch("feature/x")
+        self.assertEqual(
+            self.argvs(runner),
+            [["git", "-C", "/home/agent/repo", "fetch", "origin", "feature/x"],
+             ["git", "-C", "/home/agent/repo", "switch", "feature/x"]],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -269,6 +269,24 @@ class Git:
     def switch_new(self, branch: str, start: str) -> None:
         self._run("switch", "-c", branch, start)
 
+    def switch(self, branch: str) -> None:
+        self._run("switch", branch)
+
+    def fetch_branch(self, branch: str) -> None:
+        self._run("fetch", "origin", branch)
+
+    def local_branch_exists(self, branch: str) -> bool:
+        return self._run("show-ref", "--verify", "--quiet", "refs/heads/" + branch, check=False).code == 0
+
+    def remote_branch_exists(self, branch: str) -> bool:
+        """Ask origin (network). ``ls-remote --exit-code`` exits 2 for no match."""
+        result = self._run("ls-remote", "--exit-code", "--heads", "origin", branch, check=False)
+        if result.code == 0:
+            return True
+        if result.code == 2:
+            return False
+        raise CommandError(["git", "-C", self.cwd, "ls-remote", "origin", branch], result)
+
     def push(self, branch: str) -> None:
         self._run("push", "-u", "origin", branch)
 
