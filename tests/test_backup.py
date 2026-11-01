@@ -66,6 +66,11 @@ def never_pushed(repo):
     return (git(repo, "rev-parse", "--verify"), fail())
 
 
+def only_here(repo, n):
+    """``n`` commits that no origin branch has."""
+    return (git(repo, "rev-list", "--count"), ok("%d\n" % n))
+
+
 def run_backup(responses):
     runner = FakeRunner(responses)
     stderr = io.StringIO()
@@ -140,12 +145,21 @@ class BackupWorkerTests(unittest.TestCase):
         self.assertEqual(report.wip_commits, [])
         self.assertEqual([c for c in argvs(runner) if "commit" in c], [])
 
+    def test_a_fresh_worker_branch_that_adds_nothing_is_skipped_not_pushed(self):
+        report, runner, _ = run_backup(
+            [ls(), discover(REPO)]
+            + repo_state(REPO, [(REPO, "ds9/box")])
+            + [never_pushed(REPO), only_here(REPO, 0)]
+        )
+        self.assertEqual(report, BackupReport(pushed=[], skipped=[REPO], wip_commits=[]))
+        self.assertEqual([c for c in argvs(runner) if "push" in c], [])
+
     def test_push_failure_raises_with_checkout_and_stops(self):
         linked = "/home/agent/repo-wt"
         runner = FakeRunner(
             [ls(), discover(REPO)]
             + repo_state(REPO, [(REPO, "feature"), (linked, "other-feature")])
-            + [never_pushed(REPO), (git(REPO, "push"), fail("remote: permission denied"))]
+            + [never_pushed(REPO), only_here(REPO, 1), (git(REPO, "push"), fail("remote: permission denied"))]
             + dirty(linked)
         )
         with contextlib.redirect_stderr(io.StringIO()):
@@ -255,7 +269,7 @@ class BackupWorkerTests(unittest.TestCase):
         report, runner, _ = run_backup(
             [ls(), discover(REPO)] + repo_state(REPO, [(REPO, None)])
             + [(git(REPO, "branch", "-r", "--contains"), ok(""))]
-            + name_free(REPO) + [never_pushed(REPO)]
+            + name_free(REPO) + [never_pushed(REPO), only_here(REPO, 2)]
         )
         self.assertEqual(report.pushed, [REPO + ":ds9/box-wip-2"])
         self.assertEqual(report.wip_commits, [])
@@ -265,7 +279,7 @@ class BackupWorkerTests(unittest.TestCase):
         report, runner, _ = run_backup(
             [ls(), discover(REPO)] + repo_state(REPO, [(REPO, "main")])
             + [(git(REPO, "rev-list", "--count"), ok("2\n"))]
-            + name_free(REPO) + [never_pushed(REPO)]
+            + name_free(REPO) + [never_pushed(REPO), only_here(REPO, 2)]
         )
         self.assertEqual(report.pushed, [REPO + ":ds9/box-wip"])
         pushes = [c for c in argvs(runner) if "push" in c]

@@ -313,14 +313,17 @@ class Git:
         return False
 
     def unpushed(self, branch: str) -> bool:
-        """True if ``branch`` has commits origin lacks, or origin has no such branch.
+        """True if ``branch`` has commits origin lacks.
 
-        Compares against the remote-tracking ref, which a push updates, so it
-        needs no network.
+        A branch origin doesn't have counts only the commits no origin branch
+        has: a new branch that adds nothing (a fresh worker's) has nothing to
+        back up. Compares against remote-tracking refs, which a push updates,
+        so it needs no network.
         """
         remote = "refs/remotes/origin/" + branch
         if self._run("rev-parse", "--verify", "--quiet", remote, check=False).code != 0:
-            return True
+            count = self._run("rev-list", "--count", branch, "--not", "--remotes=origin").stdout.strip()
+            return int(count or "0") > 0
         count = self._run("rev-list", "--count", "origin/%s..%s" % (branch, branch)).stdout.strip()
         return int(count or "0") > 0
 

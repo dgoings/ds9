@@ -486,10 +486,16 @@ class GitTests(unittest.TestCase):
         ])
         self.assertFalse(git.unpushed("ds9/x"))
 
-    def test_unpushed_true_when_never_pushed(self):
-        git, runner = self.git([(["git"], Result(1, "", ""))])
+    def test_a_never_pushed_branch_counts_commits_no_origin_branch_has(self):
+        base = ["git", "-C", "/home/agent/repo"]
+        git, runner = self.git([(base + ["rev-parse"], Result(1, "", "")), (base + ["rev-list"], ok("2\n"))])
         self.assertTrue(git.unpushed("ds9/x"))
-        self.assertEqual(len(runner.calls), 1)
+        self.assertEqual(self.argvs(runner)[1], base + ["rev-list", "--count", "ds9/x", "--not", "--remotes=origin"])
+
+    def test_a_never_pushed_branch_that_adds_nothing_is_not_unpushed(self):
+        base = ["git", "-C", "/home/agent/repo"]
+        git, _ = self.git([(base + ["rev-parse"], Result(1, "", "")), (base + ["rev-list"], ok("0\n"))])
+        self.assertFalse(git.unpushed("ds9/x"))
 
     def test_branch_exists_checks_local_then_origin(self):
         git, runner = self.git([
