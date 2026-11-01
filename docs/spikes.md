@@ -148,6 +148,14 @@ T3's database all arrived. With `t3 serve` started, the thread answered
 
 ### Decision
 
+Reviewed and accepted by Dylan on 2026-11-01:
+- keeping the same tailnet URL is worth the node deletion and re-login,
+  because re-pairing after every move isn't acceptable;
+- copy-and-recreate is acceptable for moving to local, but moving to local
+  is rarely needed, so it's built later, at low priority;
+- reporting the `sbx move --to local` bug is a backlog task, which first
+  checks whether a newer sbx has fixed it.
+
 **Tailnet:** ds9 deletes the old node through the Tailscale API, then logs
 the new copy in under the same hostname, using a one-time key minted by the
 same API client. A Tailscale OAuth client on the home laptop does both. The
