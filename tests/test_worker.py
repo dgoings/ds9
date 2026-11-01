@@ -75,6 +75,18 @@ class ReadWriteTests(unittest.TestCase):
             read_meta(Sbx(runner, "local"), "ds9-a")
         self.assertIn("ds9-a", str(cm.exception))
 
+    def test_read_meta_passes_its_timeout_and_a_timeout_raises(self):
+        seen = {}
+
+        class TimingOutSbx:
+            def exec(self, name, argv, input=None, check=True, *, cwd=None, timeout=None):
+                seen["timeout"] = timeout
+                return Result(124, "", "timed out after 15s")
+
+        with self.assertRaises(RuntimeError):
+            read_meta(TimingOutSbx(), "ds9-a", timeout=15)
+        self.assertEqual(seen["timeout"], 15)
+
     def test_read_meta_malformed_raises_naming_the_sandbox(self):
         runner = FakeRunner([(exec_cat("ds9-a"), ok("{not json"))])
         with self.assertRaises(ValueError) as cm:

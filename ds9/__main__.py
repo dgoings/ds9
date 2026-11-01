@@ -8,7 +8,7 @@ from ds9 import qr
 from ds9.config import load_config
 from ds9.create import LazyTailscaleAPI, create_worker, link, worker_url
 from ds9.inventory import format_ls, survey
-from ds9.manage import DEFAULT_DEVICE, pair_worker, remove_worker, stop_worker
+from ds9.manage import DEFAULT_DEVICE, PAIR_TTL, pair_worker, remove_worker, stop_worker
 from ds9.output import emit
 from ds9.run import Runner
 from ds9.tailscale_api import TailscaleAPI
@@ -116,7 +116,7 @@ def _pair(args) -> int:
     done = pair_worker(cfg, Runner(), args.host, device=args.device)
     # The URL and app link are credentials: this is the only place they are printed.
     text = "\n".join([
-        "Pairing URL (single use, expires in 10 minutes):",
+        "Pairing URL (single use, expires in %s):" % PAIR_TTL,
         "  " + done["url"],
         "",
         "App link:",

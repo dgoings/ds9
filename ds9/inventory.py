@@ -25,6 +25,9 @@ from ds9.worker import WorkerMeta, read_meta
 
 Warn = Callable[[str], None]
 
+# Seconds to wait for one sandbox's worker.json before showing its row without it.
+META_TIMEOUT = 15
+
 _TIME_RE = re.compile(r"^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(?:\.\d+)?(?:Z|\+00:00)?$")
 
 
@@ -134,7 +137,7 @@ def format_ls(result: Dict[str, List[Dict[str, Any]]], now: Optional[datetime] =
     else:
         lines.append("no workers")
     if result["sources"] or result["templates"]:
-        lines += ["", "Leftovers (`ds9 rm <host>` removes a worker's sources and template):"]
+        lines += ["", "Leftovers (`ds9 rm <host>` removes a worker's move sources; `ds9 sweep` removes unused templates):"]
         for s in result["sources"]:
             lines.append("  move source: %s (stopped, local; %s is live in cloud)" % (s["sbx_name"], s["host"]))
         for t in result["templates"]:
@@ -151,7 +154,8 @@ def _worker(sbx: Sbx, side: str, row: Dict[str, Any], now: datetime) -> Optional
     meta: Optional[WorkerMeta] = None
     if status == "running":  # a stopped sandbox is never exec'd: that would start it
         try:
-            meta = read_meta(sbx, name)
+            # Bounded, so one hung sandbox degrades its row instead of stalling ls.
+            meta = read_meta(sbx, name, timeout=META_TIMEOUT)
         except (ValueError, RuntimeError):
             meta = None  # unreadable: show it with an unknown repo
     is_ds9 = name.startswith("ds9-") and re.fullmatch(HOST_RE, name) is not None

@@ -59,15 +59,16 @@ class WorkerMeta:
         return cls(extra=extra, **values)
 
 
-def read_meta(sbx: Sbx, name: str) -> Optional[WorkerMeta]:
+def read_meta(sbx: Sbx, name: str, timeout: Optional[float] = None) -> Optional[WorkerMeta]:
     """The worker's metadata, or None if it has no file.
 
     A file that exists but isn't valid raises ``ValueError`` naming the
     sandbox. Any other failure (the exec itself, permissions) raises
     ``RuntimeError``: treating it as "no file" could let a caller write
-    fresh metadata over the real file.
+    fresh metadata over the real file. A ``timeout`` that runs out is such a
+    failure.
     """
-    result = sbx.exec(name, ["cat", META_PATH], check=False)
+    result = sbx.exec(name, ["cat", META_PATH], check=False, timeout=timeout)
     if result.code != 0:
         if "no such file" in (result.stderr + result.stdout).lower():
             return None
