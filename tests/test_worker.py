@@ -121,6 +121,25 @@ class FindWorkerTests(unittest.TestCase):
         self.assertEqual(find_worker(self.cfg, runner, "ds9-bare"), ("local", "ds9-bare"))
         self.assertFalse([c for c in runner.calls if "exec" in c[0]])
 
+    def test_a_stopped_local_move_source_loses_to_its_live_cloud_copy(self):
+        local = json.dumps([{"name": "ds9-m", "status": "stopped"}])
+        cloud = json.dumps([{"name": "ds9-m", "status": "running"}])
+        runner = FakeRunner([(self.ls("local"), ok(local)), (self.ls("cloud"), ok(cloud))])
+        self.assertEqual(find_worker(self.cfg, runner, "ds9-m"), ("cloud", "ds9-m"))
+        self.assertFalse([c for c in runner.calls if "exec" in c[0]])
+
+    def test_a_stopped_local_sandbox_is_still_found_when_cloud_cannot_be_listed(self):
+        local = json.dumps([{"name": "ds9-m", "status": "stopped"}])
+        runner = FakeRunner([(self.ls("local"), ok(local)),
+                             (self.ls("cloud"), Result(1, "", "not signed in"))])
+        self.assertEqual(find_worker(self.cfg, runner, "ds9-m"), ("local", "ds9-m"))
+
+    def test_a_running_local_sandbox_wins_over_a_cloud_one_of_the_same_name(self):
+        local = json.dumps([{"name": "ds9-m", "status": "running"}])
+        runner = FakeRunner([(self.ls("local"), ok(local))])
+        self.assertEqual(find_worker(self.cfg, runner, "ds9-m"), ("local", "ds9-m"))
+        self.assertEqual(len(runner.calls), 1)
+
     def test_moved_worker_found_by_its_worker_json_host(self):
         # The cloud sandbox was renamed by the move; its worker.json still says
         # which host it is.

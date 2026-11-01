@@ -67,6 +67,9 @@ class LazyTailscaleAPI:
     def mint_login_key(self) -> str:
         return self._get().mint_login_key()
 
+    def list_sbx_nodes(self) -> List[Dict[str, Any]]:
+        return self._get().list_sbx_nodes()
+
 
 def make_host(repo: str, taken: "set[str]") -> str:
     """``ds9-<repo name, a-z0-9, at most 28 chars>-<4 random a-z0-9>``, not in ``taken``."""

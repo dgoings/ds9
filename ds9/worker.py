@@ -87,7 +87,9 @@ def write_meta(sbx: Sbx, name: str, meta: WorkerMeta) -> None:
 def find_worker(cfg, runner, host: str) -> Optional[Tuple[str, str]]:
     """``(side, sbx_name)`` of the sandbox that is worker ``host``, or None.
 
-    A sandbox whose name is ``host`` wins, local before cloud. Only when
+    A sandbox whose name is ``host`` wins, local before cloud, except that a
+    stopped local one with a same-named cloud sandbox is a move source and
+    the cloud copy is the worker. Only when
     neither side has that name (a moved worker can come back with another
     name) does it read ``worker.json`` from running ``ds9-`` sandboxes. A
     stopped sandbox is never exec'd: that would start it.
@@ -96,7 +98,10 @@ def find_worker(cfg, runner, host: str) -> Optional[Tuple[str, str]]:
     listings = []
     for side, sbx in sides:
         rows = sbx.ls()
-        if any(row.get("name") == host for row in rows):
+        match = next((row for row in rows if row.get("name") == host), None)
+        if match is not None:
+            if side == "local" and match.get("status") != "running" and _in_cloud(sides[1][1], host):
+                return "cloud", host
             return side, host
         listings.append((side, sbx, rows))
     for side, sbx, rows in listings:
@@ -111,3 +116,10 @@ def find_worker(cfg, runner, host: str) -> Optional[Tuple[str, str]]:
             if meta is not None and meta.host == host:
                 return side, name
     return None
+
+
+def _in_cloud(cloud: Sbx, host: str) -> bool:
+    try:
+        return any(row.get("name") == host for row in cloud.ls())
+    except Exception:  # not signed in to cloud: there is no twin we can see
+        return False
