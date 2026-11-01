@@ -198,3 +198,144 @@ cloud gets the same shape a direct cloud create does.
 **Upstream:** the `sbx move --to local` failure is worth reporting to
 Docker. When it's fixed, moving to local can switch to `sbx move` and keep
 the copy-and-recreate route as a fallback.
+
+## Tailscale Serve identity (2026-11-01)
+
+Workbook task: "Spike: check Tailscale Serve passes the owner's identity".
+
+### Setup
+
+- The existing `ds9-tail` sandbox:
+  - tailscaled 1.104.4 in userspace-networking mode;
+  - T3 already served on 443.
+- A header-echo listener (Python `http.server`) behind
+  `tailscale serve --bg --https=<port>`, in three variants:
+  - **8443:** `http://127.0.0.1:3780`;
+  - **8444:** `unix:/tmp/ds9-hdr.sock`;
+  - **8445:** `http://127.0.0.2:3781`.
+- Owner requests came from `ao-laptop` (Dylan's login).
+- Tagged requests came from a temporary second tailscaled in `ds9-tail`:
+  - logged in as `ds9-probe` with an ephemeral, single-use `tag:sbx` key minted through the OAuth client;
+  - started with `--outbound-http-proxy-listen=127.0.0.1:1055`;
+  - curl went through that proxy.
+
+### Owner requests get the identity headers
+
+Through Serve, from `ao-laptop` (curl) and from the phone (`<phone>`, Firefox on Android), every variant tried received:
+
+```
+Tailscale-User-Login: <user>@<domain>
+Tailscale-User-Name: Dylan Goings
+Tailscale-User-Profile-Pic: https://…
+Tailscale-Headers-Info: https://tailscale.com/s/serve-headers
+X-Forwarded-For: 100.89.136.66
+X-Forwarded-Host: ds9-tail.<tailnet>.ts.net:<port>
+X-Forwarded-Proto: https
+```
+
+- The phone's request to 8443 had the same login and name, with its own
+  tailnet IP in `X-Forwarded-For`.
+- A forged `Tailscale-User-Login` sent by the client was replaced with the
+  real one.
+- Userspace mode makes no difference.
+- With a unix-socket backend, `Host` is `localhost`, but `X-Forwarded-Host`
+  still has the public name.
+
+### Tagged requests get none
+
+From the `tag:sbx` probe, through Serve:
+- no `Tailscale-User-*` headers at all, only `X-Forwarded-*`;
+- `X-Forwarded-For` was the probe's tailnet IP.
+
+A header check therefore refuses other sandboxes. To identify a tagged
+caller, the backend can run `tailscale whois <X-Forwarded-For>`, which
+returned `ds9-probe.<tailnet>.ts.net` and `Tags: tag:sbx`. For a user device
+it returns the login.
+
+### Serve can be bypassed on 127.0.0.1
+
+In userspace mode, tailscaled forwards a tailnet connection to the node's
+IP and port straight to `127.0.0.1:<port>`.
+- From `ao-laptop`, plain HTTP to `100.115.19.5:3780` reached the listener
+  without Serve. A forged `Tailscale-User-Login` went through untouched, and
+  the listener saw `127.0.0.1` as the client, the same as a Serve request.
+- The same worked from the tagged probe, so **any sandbox** can reach any
+  other sandbox's loopback ports, given the current tailnet policy.
+- T3's own port, `100.115.19.5:3773`, answered 200 the same way. T3 still
+  requires pairing, but a listener that trusts the header doesn't.
+
+Two backends close the bypass:
+- **127.0.0.2 listener:** a direct connection to `100.115.19.5:3781` was
+  refused, because tailscaled forwards only to 127.0.0.1. `tailscale serve`
+  to it works as the operator user.
+- **Unix socket:** unreachable from the network by construction. Serving one
+  needs root (`sudo tailscale serve … unix:<path>`), even for the operator.
+
+Other results:
+- T3 on 443 kept working with 8443–8445 added, from both the owner and the
+  tagged probe.
+- A curl to 127.0.0.2 inside the sandbox goes to the egress proxy (and
+  raises an approval request) unless given `--noproxy`, because `NO_PROXY`
+  covers only localhost and 127.0.0.1.
+- A sandbox can reach the tailnet through a second tailscaled's
+  `--outbound-http-proxy-listen`. That's a lead for "Spike: reach the home
+  daemon from a sandbox".
+
+### A unix-socket entry locks the operator out of Serve
+
+`ds9-tailscale-login` makes `agent` the tailscaled operator, so T3's
+`--tailscale-serve` can configure 443 without sudo. With a unix-socket entry
+added by root:
+- `agent` could neither add nor remove any Serve entry, not even a TCP one.
+  Both failed with `401 Unauthorized: must be root, or be an operator and
+  able to run 'sudo tailscale' to serve a path or Unix socket`.
+- But `tailscale serve reset` as `agent` succeeded, and wiped every entry,
+  including T3's 443. It had to be restored by hand.
+
+So T3 can't manage its own Serve entry once the pairing socket is served:
+after a move, T3 would start, try to configure 443 as `agent`, and get the
+401.
+
+### Decision
+
+**The pairing endpoint's owner check uses `Tailscale-User-Login`,** compared
+with the owner recorded at bootstrap. Tagged callers have no header, so they
+get 403.
+
+**The endpoint listens on a unix socket, never on TCP.** The header is
+trustworthy only because nothing but Serve can reach the backend. The socket
+is `/home/agent/.ds9/pairing.sock`.
+
+**Root owns all of the sandbox's Serve config:**
+- A new root script, `ds9-tailscale-serve`, applies the whole config,
+  idempotently:
+  - 443 → `http://127.0.0.1:3773` (T3);
+  - 8443 → `unix:/home/agent/.ds9/pairing.sock`.
+- `ds9-tailscale-login` runs it after `tailscale up`. The login is where
+  Serve config is lost and regained, so a moved copy gets it back on its next
+  login.
+- If something wipes it, `sudo ds9-tailscale-serve` restores it.
+- T3 runs without `--tailscale-serve`, so it never touches Serve.
+- `--operator=agent` comes off the login, so a stray `tailscale serve reset`
+  from the agent fails instead of wiping the config. `agent` still has sudo,
+  so this guards against accidents, not against a hostile agent.
+
+The rejected alternative was a TCP listener on 127.0.0.2, which tailscaled
+didn't forward to and which needs no root. It relies on tailscaled only ever
+forwarding to 127.0.0.1, which was observed but isn't documented.
+
+The pairing URL's host comes from `X-Forwarded-Host`, without its port, not
+from `Host`.
+
+**Defense in depth, in the tailnet policy:**
+- Dylan's devices may reach `tag:sbx` on 443 and 8443 only;
+- `tag:sbx` may reach the home laptop's daemon port only;
+- `tag:sbx` may not reach other `tag:sbx` nodes.
+
+That also closes direct access to T3's 3773.
+
+**Approval noise:** tailscaled's captive-portal check makes plain HTTP
+requests on port 80 to DERP servers. Behind the sandbox proxy, each one
+raises an approval request: 145 had piled up on `ds9-tail`, and new ones
+arrived within minutes of dismissing them. The tailnet policy task adds the
+`disable-captive-portal-detection` node attribute for `tag:sbx`.
