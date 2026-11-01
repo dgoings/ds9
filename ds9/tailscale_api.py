@@ -157,8 +157,9 @@ class TailscaleAPI:
 
     # -- operations --------------------------------------------------------
 
-    def _tagged_devices(self) -> List[Dict[str, Any]]:
-        path = "/api/v2/tailnet/-/devices"
+    def _tagged_devices(self, *, all_fields: bool = False) -> List[Dict[str, Any]]:
+        # Only `?fields=all` includes `connectedToControl`, the online flag.
+        path = "/api/v2/tailnet/-/devices" + ("?fields=all" if all_fields else "")
         status, raw = self._call("GET", path)
         devices = self._json(status, raw, "GET", path).get("devices") or []
         return [d for d in devices if TAG in (d.get("tags") or [])]
@@ -182,10 +183,10 @@ class TailscaleAPI:
                 "id": d.get("id"),
                 "hostname": d.get("hostname"),
                 "name": (d.get("name") or "").rstrip("."),
-                "online": bool(d.get("online", False)),
+                "online": bool(d.get("connectedToControl", False)),
                 "last_seen": d.get("lastSeen"),
             }
-            for d in self._tagged_devices()
+            for d in self._tagged_devices(all_fields=True)
         ]
 
     def delete_node(self, node_id: str) -> None:

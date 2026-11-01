@@ -87,7 +87,7 @@ class TokenTests(unittest.TestCase):
 
     def test_requests_carry_the_bearer_token(self):
         api, http = make([token_route(), ("GET", DEVICES, reply(200, {"devices": []}))])
-        api.list_sbx_nodes()
+        api.find_nodes("host")
         self.assertEqual(http.calls[1]["headers"]["Authorization"], "Bearer " + TOKEN)
 
 
@@ -122,12 +122,12 @@ class FindNodesTests(unittest.TestCase):
 class ListSbxNodesTests(unittest.TestCase):
     def test_lists_only_tagged_devices_in_the_documented_shape(self):
         body = {"devices": [
-            device("1", "ds9-sp1-local", name="ds9-sp1-local-2.tail1234.ts.net.", online=True,
+            device("1", "ds9-sp1-local", name="ds9-sp1-local-2.tail1234.ts.net.", connectedToControl=True,
                    lastSeen="2026-11-01T10:00:00Z"),
             device("2", "laptop", tags=[]),
             device("3", "ds9-sp2"),
         ]}
-        api, _ = make([token_route(), ("GET", DEVICES, reply(200, body))])
+        api, _ = make([token_route(), ("GET", DEVICES + "?fields=all", reply(200, body))])
         self.assertEqual(api.list_sbx_nodes(), [
             {"id": "1", "hostname": "ds9-sp1-local", "name": "ds9-sp1-local-2.tail1234.ts.net",
              "online": True, "last_seen": "2026-11-01T10:00:00Z"},
