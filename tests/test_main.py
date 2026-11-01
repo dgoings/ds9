@@ -9,10 +9,11 @@ from ds9.__main__ import COMMANDS, main
 from ds9 import qr
 from ds9.config import Config
 from ds9.manage import RemoveError, RemoveReport
+from ds9.move import MoveError
 from ds9.run import CommandError, Result
 from tests.sticky import StickyRunner
 
-STUBS = [c for c in COMMANDS if c not in ("create", "link", "ls", "pair", "stop", "rm")]
+STUBS = [c for c in COMMANDS if c not in ("create", "link", "ls", "pair", "move", "stop", "rm")]
 DESCRIPTION = {
     "host": "ds9-workbook-ab12", "sbx_name": "ds9-workbook-ab12", "side": "local",
     "url": "https://ds9-workbook-ab12.tail.ts.net", "environmentId": "env-1",
@@ -299,6 +300,53 @@ class RmCommandTests(_CliCase):
         code, out, err = run_main(["rm", "ds9-a"])
         self.assertEqual((code, out), (1, ""))
         self.assertIn("--force", err)
+
+
+class MoveCommandTests(_CliCase):
+    DONE = {"host": "ds9-a", "sbx_name": "ds9-a-zq9", "side": "cloud", "url": "https://ds9-a.t.ts.net",
+            "template_id": "tmpl_1", "notified": ["t1"], "warnings": []}
+
+    def patches(self):
+        return dict(BASE, move_to_cloud={"return_value": dict(self.DONE)})
+
+    def test_json_is_the_result_dict(self):
+        code, out, _ = run_main(["move", "ds9-a", "--to", "cloud", "--json"])
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out), self.DONE)
+        args, _ = self.mocks["move_to_cloud"].call_args
+        self.assertEqual(args[3], "ds9-a")
+
+    def test_text_names_the_new_sandbox_and_the_url(self):
+        code, out, _ = run_main(["move", "ds9-a", "--to", "cloud"])
+        self.assertEqual(code, 0)
+        self.assertIn("ds9-a-zq9", out)
+        self.assertIn("https://ds9-a.t.ts.net", out)
+
+    def test_to_local_exits_2_and_makes_no_call_at_all(self):
+        code, out, err = run_main(["move", "ds9-a", "--to", "local"])
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("Moving to local isn't built yet.", err)
+        self.mocks["move_to_cloud"].assert_not_called()
+        self.mocks["load_config"].assert_not_called()
+        self.mocks["Runner"].assert_not_called()
+        self.mocks["TailscaleAPI"].from_keychain.assert_not_called()
+
+    def test_to_is_required(self):
+        with self.assertRaises(SystemExit) as caught:
+            run_main(["move", "ds9-a"])
+        self.assertEqual(caught.exception.code, 2)
+
+    def test_a_failure_exits_1_with_the_message_on_stderr(self):
+        self.mocks["move_to_cloud"].side_effect = MoveError("unpacking failed\nds9 create o/r --cloud --host ds9-a")
+        code, out, err = run_main(["move", "ds9-a", "--to", "cloud"])
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("--host ds9-a", err)
+
+    def test_a_refusal_exits_1(self):
+        self.mocks["move_to_cloud"].side_effect = ValueError("ds9-a is already in cloud")
+        code, _, err = run_main(["move", "ds9-a", "--to", "cloud"])
+        self.assertEqual(code, 1)
+        self.assertIn("already in cloud", err)
 
 
 if __name__ == "__main__":

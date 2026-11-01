@@ -9,12 +9,13 @@ from ds9.config import load_config
 from ds9.create import LazyTailscaleAPI, create_worker, link, worker_url
 from ds9.inventory import format_ls, survey
 from ds9.manage import DEFAULT_DEVICE, PAIR_TTL, pair_worker, remove_worker, stop_worker
+from ds9.move import move_to_cloud
 from ds9.output import emit
 from ds9.run import Runner
 from ds9.tailscale_api import TailscaleAPI
 
 COMMANDS = ["create", "link", "ls", "pair", "move", "stop", "rm", "sweep"]
-IMPLEMENTED = ["create", "link", "ls", "pair", "stop", "rm"]
+IMPLEMENTED = ["create", "link", "ls", "pair", "move", "stop", "rm"]
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -52,6 +53,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("host")
     p.add_argument("--device", default=DEFAULT_DEVICE, help="label for the paired device (default: %(default)s)")
     p.add_argument("--json", action="store_true", help="machine-readable output: {url, appLink}")
+
+    p = sub.add_parser("move", help="move a worker between this machine and cloud (only --to cloud so far)")
+    p.add_argument("host")
+    p.add_argument("--to", required=True, choices=["cloud", "local"], help="where to move it")
+    p.add_argument("--json", action="store_true", help="machine-readable output")
 
     p = sub.add_parser("stop", help="stop a worker (its disk is kept)")
     p.add_argument("host")
@@ -128,6 +134,21 @@ def _pair(args) -> int:
     return 0
 
 
+def _move(args) -> int:
+    if args.to == "local":
+        # Checked before anything is loaded or run.
+        print("ds9 move: Moving to local isn't built yet.", file=sys.stderr)
+        return 2
+    cfg = load_config()
+    runner = Runner()
+    done = move_to_cloud(cfg, runner, _lazy_api(runner), args.host)
+    lines = ["moved %s to cloud as %s" % (args.host, done["sbx_name"]), "url:  " + done["url"]]
+    if done["notified"]:
+        lines.append("sent the resume message to %d thread(s)" % len(done["notified"]))
+    emit(done, args.json, "\n".join(lines))
+    return 0
+
+
 def _stop(args) -> int:
     side, name = stop_worker(load_config(), Runner(), args.host)
     emit({"host": args.host, "side": side, "sbx_name": name, "status": "stopped"}, args.json,
@@ -143,7 +164,7 @@ def _rm(args) -> int:
     return 0 if report.ok else 1
 
 
-_HANDLERS = {"create": _create, "link": _link, "ls": _ls, "pair": _pair, "stop": _stop, "rm": _rm}
+_HANDLERS = {"create": _create, "link": _link, "ls": _ls, "pair": _pair, "move": _move, "stop": _stop, "rm": _rm}
 
 
 def main(argv: Optional[List[str]] = None) -> int:
