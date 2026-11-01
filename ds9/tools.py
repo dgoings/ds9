@@ -35,12 +35,21 @@ class Sbx:
         if self.side != "cloud":
             raise ValueError("this is a cloud-only operation")
 
-    def create(self, name: str, image: str, kits: List[str], ttl: Optional[str] = None) -> None:
+    def create(
+        self,
+        name: str,
+        image: str,
+        kits: List[str],
+        ttl: Optional[str] = None,
+        env: Optional[Dict[str, str]] = None,
+    ) -> None:
         """Create a sandbox with no workspace mount.
 
         Egress comes from the kits' network rules, never ``--allow-network``.
         Cloud requires ``ttl``; local ignores it. stdin is closed so a prompt
-        fails fast instead of hanging.
+        fails fast instead of hanging. ``env`` is the whole environment for
+        the ``sbx`` process (``Runner.run`` replaces it, not merges), e.g.
+        ``dict(os.environ, BUILDX_BUILDER="ds9-builder")``.
         """
         args = ["create", "--name", name, "--cpus", "4", "--memory", "8g"]
         if self.side == "cloud":
@@ -50,7 +59,7 @@ class Sbx:
         args.append(image)
         for kit in kits:
             args += ["--kit", kit]
-        self.runner.run(self._argv(*args), input="")
+        self.runner.run(self._argv(*args), input="", env=env)
 
     def exec(
         self,

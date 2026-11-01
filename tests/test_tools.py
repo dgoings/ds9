@@ -51,6 +51,21 @@ class SbxCreateTests(unittest.TestCase):
         )
         self.assertEqual(stdin, "")
 
+    def test_create_passes_the_environment_through(self):
+        class Recording(FakeRunner):
+            def __init__(self):
+                super().__init__()
+                self.envs = []
+
+            def run(self, argv, **kw):
+                self.envs.append(kw.get("env"))
+                return super().run(argv, **kw)
+
+        runner = Recording()
+        Sbx(runner, "local").create("w1", self.IMAGE, self.KITS)
+        Sbx(runner, "local").create("w1", self.IMAGE, self.KITS, env={"A": "b"})
+        self.assertEqual(runner.envs, [None, {"A": "b"}])
+
     def test_create_never_allows_network_or_mounts_a_workspace(self):
         for side, ttl in (("local", None), ("cloud", "1h")):
             runner = FakeRunner()
