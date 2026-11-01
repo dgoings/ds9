@@ -16,7 +16,8 @@ HOME = "/home/agent"
 
 # Repos are the directories under HOME that have a `.git` (a directory, or a
 # file for a linked worktree).
-_FIND_REPOS = 'for d in %s/*/; do [ -e "$d.git" ] && echo "${d%%/}"; done' % HOME
+# It always exits 0: a non-repo directory or an empty HOME isn't an error.
+_FIND_REPOS = 'for d in %s/*/; do if [ -e "$d.git" ]; then echo "${d%%/}"; fi; done; true' % HOME
 
 
 class BackupError(Exception):
@@ -63,7 +64,7 @@ def _checkouts(sbx: Sbx, name: str, in_worker: ExecRunner) -> List[Tuple[str, Op
     listing = sbx.exec(name, ["sh", "-c", _FIND_REPOS]).stdout
     found: List[Tuple[str, Optional[str]]] = []
     seen = set()
-    for repo in listing.split():
+    for repo in listing.splitlines():
         for path, branch in Git(in_worker, repo).worktrees():
             if (path == HOME or path.startswith(HOME + "/")) and path not in seen:
                 seen.add(path)
@@ -75,10 +76,9 @@ def _back_up_checkout(
     git: Git, checkout: str, branch: Optional[str], host: str, message: str, report: BackupReport
 ) -> None:
     if branch is None or branch == git.default_branch():
-        # The default branch is never committed to or pushed: changes go to a
-        # new WIP branch. A clean default branch or detached HEAD has nothing
-        # to save.
-        if not git.is_dirty():
+        # The default branch is never committed to or pushed: changes, and
+        # commits that exist only here, go to a new WIP branch.
+        if not git.is_dirty() and not _commits_only_here(git, branch):
             report.skipped.append(checkout)
             return
         branch = _free_wip_name(git, host, detached=branch is None)
@@ -94,6 +94,14 @@ def _back_up_checkout(
     except CommandError as exc:
         raise BackupError(checkout, exc.result.stderr.strip() or exc.result.stdout.strip()) from None
     report.pushed.append("%s:%s" % (checkout, branch))
+
+
+def _commits_only_here(git: Git, branch: Optional[str]) -> bool:
+    """True if HEAD has commits no remote branch has (lost if the worker goes)."""
+    if branch is None:
+        result = git._run("branch", "-r", "--contains", "HEAD", check=False)
+        return result.code != 0 or not result.stdout.strip()
+    return git.unpushed(branch)
 
 
 def _free_wip_name(git: Git, host: str, detached: bool) -> str:

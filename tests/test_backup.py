@@ -242,12 +242,57 @@ class BackupWorkerTests(unittest.TestCase):
         self.assertIn(git(REPO, "commit", "-m", MESSAGE), argvs(runner))
         self.assertEqual(report.pushed, [REPO + ":ds9/box-wip-2"])
 
-    def test_clean_detached_head_is_skipped(self):
-        report, _, _ = run_backup(
+    def test_clean_detached_head_on_a_remote_branch_is_skipped(self):
+        report, runner, _ = run_backup(
             [ls(), discover(REPO)] + repo_state(REPO, [(REPO, None)])
+            + [(git(REPO, "branch", "-r", "--contains"), ok("  origin/main\n"))]
         )
         self.assertEqual(report.skipped, [REPO])
         self.assertEqual(report.pushed, [])
+        self.assertEqual([c for c in argvs(runner) if "push" in c], [])
+
+    def test_clean_detached_head_with_commits_on_no_remote_is_pushed(self):
+        report, runner, _ = run_backup(
+            [ls(), discover(REPO)] + repo_state(REPO, [(REPO, None)])
+            + [(git(REPO, "branch", "-r", "--contains"), ok(""))]
+            + name_free(REPO) + [never_pushed(REPO)]
+        )
+        self.assertEqual(report.pushed, [REPO + ":ds9/box-wip-2"])
+        self.assertEqual(report.wip_commits, [])
+        self.assertIn(git(REPO, "push", "-u", "origin", "ds9/box-wip-2"), argvs(runner))
+
+    def test_clean_default_branch_with_unpushed_commits_goes_to_a_wip_branch(self):
+        report, runner, _ = run_backup(
+            [ls(), discover(REPO)] + repo_state(REPO, [(REPO, "main")])
+            + [(git(REPO, "rev-list", "--count"), ok("2\n"))]
+            + name_free(REPO) + [never_pushed(REPO)]
+        )
+        self.assertEqual(report.pushed, [REPO + ":ds9/box-wip"])
+        pushes = [c for c in argvs(runner) if "push" in c]
+        self.assertEqual(pushes, [git(REPO, "push", "-u", "origin", "ds9/box-wip")])
+
+    def test_discovery_script_always_exits_zero(self):
+        import subprocess, tempfile, os
+        from ds9 import backup
+        with tempfile.TemporaryDirectory() as home:
+            os.makedirs(os.path.join(home, "a", ".git"))
+            os.makedirs(os.path.join(home, "my repo", ".git"))
+            os.makedirs(os.path.join(home, "z"))
+            script = backup._FIND_REPOS.replace(backup.HOME, home)
+            out = subprocess.run(["sh", "-c", script], capture_output=True, text=True)
+            self.assertEqual(out.returncode, 0)
+            self.assertEqual(out.stdout.splitlines(), [home + "/a", home + "/my repo"])
+        with tempfile.TemporaryDirectory() as empty:
+            out = subprocess.run(["sh", "-c", backup._FIND_REPOS.replace(backup.HOME, empty)],
+                                 capture_output=True, text=True)
+            self.assertEqual((out.returncode, out.stdout), (0, ""))
+
+    def test_repo_paths_with_spaces_survive_discovery(self):
+        spaced = "/home/agent/my repo"
+        report, runner, _ = run_backup(
+            [ls(), discover(spaced)] + repo_state(spaced, [(spaced, "main")])
+        )
+        self.assertEqual(report.skipped, [spaced])
 
     def test_stopped_worker_is_started_and_says_so(self):
         report, runner, stderr = run_backup([ls("stopped"), discover()])
