@@ -1,0 +1,18 @@
+[
+  {
+    "id": "tmpl_001m6992xezwkwtm4yxmnejjary",
+    "name": "kit3src-sbx-kit-set-sbx-kit-claude-13e0dc4a0b15-linux-arm64-4c8192m",
+    "status": "completed",
+    "source": "image",
+    "total_size_bytes": 19833,
+    "created_at": "2026-10-31T15:26:08.999448Z"
+  },
+  {
+    "id": "tmpl_001m6cm8qsnw2ypdbxz1e31f6va",
+    "name": "kit3src-sbx-kit-set-sbx-kit-claude-63d91554db4a-linux-arm64-4c8192m",
+    "status": "completed",
+    "source": "image",
+    "total_size_bytes": 7489,
+    "created_at": "2026-11-01T22:39:17.434618Z"
+  }
+]

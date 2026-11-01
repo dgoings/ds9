@@ -1,0 +1,275 @@
+"""Wrappers around ``sbx``, ``t3``, ``tailscale`` and ``git``.
+
+Argv building and output parsing only. Every process starts through the
+``Runner`` passed in, so tests use ``tests.fakes.FakeRunner`` and fixtures
+copied from real output. Inside a worker, ``T3`` and ``Git`` take an
+``ExecRunner`` and run through ``Sbx.exec``.
+"""
+from __future__ import annotations
+
+import json
+import re
+from typing import Any, Dict, List, Optional, Tuple
+
+from ds9.run import Result
+
+# `sbx move --to cloud` prints these lines (see docs/spikes.md, "sbx move").
+_MOVED_RE = re.compile(r"^Moved to cloud sandbox \S+ \((?P<id>\S+)\)\s*$", re.M)
+_TEMPLATE_RE = re.compile(r"^\s*Template:\s+(?P<id>tmpl_\S+)", re.M)
+
+
+class Sbx:
+    """The ``sbx`` CLI, local or cloud (``--cloud``)."""
+
+    def __init__(self, runner, side: str):
+        if side not in ("local", "cloud"):
+            raise ValueError("side must be 'local' or 'cloud', not %r" % (side,))
+        self.runner = runner
+        self.side = side
+
+    def _argv(self, *args: str) -> List[str]:
+        prefix = ["sbx", "--cloud"] if self.side == "cloud" else ["sbx"]
+        return prefix + list(args)
+
+    def _require_cloud(self) -> None:
+        if self.side != "cloud":
+            raise ValueError("this is a cloud-only operation")
+
+    def create(self, name: str, image: str, kits: List[str], ttl: Optional[str] = None) -> None:
+        """Create a sandbox with no workspace mount.
+
+        Egress comes from the kits' network rules, never ``--allow-network``.
+        Cloud requires ``ttl``; local ignores it. stdin is closed so a prompt
+        fails fast instead of hanging.
+        """
+        args = ["create", "--name", name, "--cpus", "4", "--memory", "8g"]
+        if self.side == "cloud":
+            if not ttl:
+                raise ValueError("a cloud sandbox needs a ttl")
+            args += ["--ttl", ttl, "--on-timeout", "stop", "--no-progress"]
+        args.append(image)
+        for kit in kits:
+            args += ["--kit", kit]
+        self.runner.run(self._argv(*args), input="")
+
+    def exec(
+        self,
+        name: str,
+        argv: List[str],
+        input: Optional[str] = None,
+        check: bool = True,
+        *,
+        cwd: Optional[str] = None,
+        timeout: Optional[float] = None,
+    ) -> Result:
+        # No --user: cloud rejects it. `-i` only when there is stdin to send.
+        args = ["exec"]
+        if input is not None:
+            args.append("-i")
+        if cwd is not None:
+            args += ["-w", cwd]
+        args += [name, "--"] + list(argv)
+        return self.runner.run(self._argv(*args), input=input, check=check, timeout=timeout)
+
+    def cp(self, src: str, dst: str) -> None:
+        self.runner.run(self._argv("cp", src, dst))
+
+    def stop(self, name: str) -> None:
+        self.runner.run(self._argv("stop", name))
+
+    def rm(self, name: str) -> None:
+        self.runner.run(self._argv("rm", "--force", name))
+
+    def ls(self) -> List[Dict[str, Any]]:
+        return _json_list(self.runner.run(self._argv("ls", "--json")).stdout)
+
+    def move_to_cloud(self, name: str, ttl: str) -> Tuple[str, str]:
+        """Move a local sandbox to cloud; return ``(new_name, template_id)``.
+
+        ``new_name`` is the cloud sandbox *ID* (``sbx_…``). ``sbx --cloud``
+        accepts the ID or the name, but the name may carry a suffix when it
+        collides, and the ID is unambiguous. The template backs the sandbox
+        and has to be removed after it (``template_rm``).
+        """
+        if self.side != "local":
+            raise ValueError("move_to_cloud runs on the local side")
+        out = self.runner.run(
+            self._argv("move", name, "--to", "cloud", "--ttl", ttl, "--on-timeout", "stop", "-f"),
+            input="",
+        ).stdout
+        moved = _MOVED_RE.search(out)
+        template = _TEMPLATE_RE.search(out)
+        if not moved or not template:
+            raise RuntimeError("could not read the new sandbox from `sbx move` output: %r" % out[-500:])
+        return moved.group("id"), template.group("id")
+
+    def templates(self) -> List[Dict[str, Any]]:
+        self._require_cloud()
+        return _json_list(self.runner.run(self._argv("template", "ls", "--json")).stdout)
+
+    def template_rm(self, template_id: str) -> None:
+        self._require_cloud()
+        self.runner.run(self._argv("template", "rm", "--force", template_id))
+
+
+class ExecRunner:
+    """A ``Runner`` that runs inside one sandbox, through ``Sbx.exec``."""
+
+    def __init__(self, sbx: Sbx, name: str):
+        self.sbx = sbx
+        self.name = name
+
+    def run(
+        self,
+        argv: List[str],
+        *,
+        input: Optional[str] = None,
+        check: bool = True,
+        cwd: Optional[str] = None,
+        env: Optional[Dict[str, str]] = None,
+        timeout: Optional[float] = None,
+    ) -> Result:
+        if env is not None:
+            # Environment values would end up in `sbx exec` argv.
+            raise ValueError("ExecRunner does not pass an environment")
+        return self.sbx.exec(self.name, argv, input=input, check=check, cwd=cwd, timeout=timeout)
+
+
+class T3:
+    def __init__(self, runner, cli: str):
+        self.runner = runner
+        self.cli = cli
+
+    def _run(self, *args: str, input: Optional[str] = None) -> Result:
+        return self.runner.run([self.cli] + list(args), input=input)
+
+    def environment_link(self, url: str, pairing_code: str) -> str:
+        """Link an environment and return its id.
+
+        ``t3 environment link`` reads the code only from ``--pairing-code``;
+        its help documents no stdin form. So the code is in argv for the life
+        of the process (and, through ``ExecRunner``, in ``sbx exec``'s argv).
+        The code is single-use and short-lived, and never logged here.
+        """
+        self._run("environment", "link", url, "--pairing-code", pairing_code, "--access", "full-access")
+        wanted = url.rstrip("/")
+        for env in self.environment_list():
+            if any(u.rstrip("/") == wanted for u in env.get("urls", [])):
+                return env["environmentId"]
+        raise RuntimeError("linked %s but it is not in `t3 environment list`" % url)
+
+    def environment_list(self) -> List[Dict[str, Any]]:
+        return _json_list(self._run("environment", "list", "--json").stdout)
+
+    def environment_unlink(self, environment_id: str) -> None:
+        self._run("environment", "unlink", environment_id)
+
+    def thread_list(self, project: str) -> List[Dict[str, Any]]:
+        return _json_list(self._run("thread", "list", "--project", project, "--json").stdout)
+
+    def thread_show(self, thread_id: str, messages: int = 1) -> Dict[str, Any]:
+        out = self._run("thread", "show", thread_id, "--messages", str(messages), "--json").stdout
+        return json.loads(out)
+
+    def thread_send(self, thread_id: str, message: str) -> None:
+        # `-` makes t3 read the message from stdin.
+        self._run("thread", "send", thread_id, "-", input=message)
+
+
+class Tailnet:
+    def __init__(self, runner):
+        self.runner = runner
+
+    def _status(self) -> Dict[str, Any]:
+        status = json.loads(self.runner.run(["tailscale", "status", "--json"]).stdout)
+        if not status.get("Self"):
+            raise RuntimeError("tailscale has no node here (state %s)" % status.get("BackendState"))
+        return status
+
+    def self_login(self) -> str:
+        status = self._status()
+        return status["User"][str(status["Self"]["UserID"])]["LoginName"]
+
+    def self_dns(self) -> str:
+        return self._status()["Self"]["DNSName"].rstrip(".")
+
+    def tailnet_suffix(self) -> str:
+        status = self._status()
+        suffix = status.get("MagicDNSSuffix")
+        if suffix:
+            return suffix
+        return status["Self"]["DNSName"].rstrip(".").partition(".")[2]
+
+
+class Git:
+    """Git in one directory. Uses ``-C`` so any ``Runner`` works."""
+
+    def __init__(self, runner, cwd: str):
+        self.runner = runner
+        self.cwd = cwd
+
+    def _run(self, *args: str, check: bool = True) -> Result:
+        return self.runner.run(["git", "-C", self.cwd] + list(args), check=check)
+
+    def worktrees(self) -> List[Tuple[str, Optional[str]]]:
+        """``(path, branch)`` for every worktree; ``branch`` is None if detached."""
+        out = self._run("worktree", "list", "--porcelain").stdout
+        found: List[Tuple[str, Optional[str]]] = []
+        path: Optional[str] = None
+        branch: Optional[str] = None
+        for line in out.splitlines() + [""]:
+            if line.startswith("worktree "):
+                path, branch = line[len("worktree "):], None
+            elif line.startswith("branch "):
+                ref = line[len("branch "):]
+                branch = ref[len("refs/heads/"):] if ref.startswith("refs/heads/") else ref
+            elif not line and path is not None:
+                found.append((path, branch))
+                path, branch = None, None
+        return found
+
+    def current_branch(self) -> Optional[str]:
+        return self._run("branch", "--show-current").stdout.strip() or None
+
+    def default_branch(self) -> str:
+        head = self._run("symbolic-ref", "--short", "refs/remotes/origin/HEAD", check=False)
+        if head.code == 0 and head.stdout.strip():
+            name = head.stdout.strip()
+            return name[len("origin/"):] if name.startswith("origin/") else name
+        for name in ("main", "master"):
+            if self._run("show-ref", "--verify", "--quiet", "refs/remotes/origin/" + name, check=False).code == 0:
+                return name
+        raise RuntimeError("cannot tell the default branch of %s" % self.cwd)
+
+    def is_dirty(self) -> bool:
+        return bool(self._run("status", "--porcelain").stdout.strip())
+
+    def commit_all(self, message: str) -> Optional[str]:
+        """Commit everything, untracked files included. None if nothing changed."""
+        if not self.is_dirty():
+            return None
+        self._run("add", "-A")
+        self._run("commit", "-m", message)
+        return self._run("rev-parse", "HEAD").stdout.strip()
+
+    def switch_new(self, branch: str, start: str) -> None:
+        self._run("switch", "-c", branch, start)
+
+    def push(self, branch: str) -> None:
+        self._run("push", "-u", "origin", branch)
+
+    def unpushed(self, branch: str) -> bool:
+        """True if ``branch`` has commits origin lacks, or origin has no such branch.
+
+        Compares against the remote-tracking ref, which a push updates, so it
+        needs no network.
+        """
+        remote = "refs/remotes/origin/" + branch
+        if self._run("rev-parse", "--verify", "--quiet", remote, check=False).code != 0:
+            return True
+        count = self._run("rev-list", "--count", "origin/%s..%s" % (branch, branch)).stdout.strip()
+        return int(count or "0") > 0
+
+
+def _json_list(text: str) -> List[Dict[str, Any]]:
+    return json.loads(text) if text.strip() else []
