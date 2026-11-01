@@ -6,10 +6,13 @@ from unittest import mock
 
 from ds9 import __main__ as cli
 from ds9.__main__ import COMMANDS, main
+from ds9 import qr
 from ds9.config import Config
+from ds9.manage import RemoveError, RemoveReport
 from ds9.run import CommandError, Result
+from tests.sticky import StickyRunner
 
-STUBS = [c for c in COMMANDS if c not in ("create", "link")]
+STUBS = [c for c in COMMANDS if c not in ("create", "link", "ls", "pair", "stop", "rm")]
 DESCRIPTION = {
     "host": "ds9-workbook-ab12", "sbx_name": "ds9-workbook-ab12", "side": "local",
     "url": "https://ds9-workbook-ab12.tail.ts.net", "environmentId": "env-1",
@@ -127,6 +130,175 @@ class LinkCommandTests(unittest.TestCase):
         code, _, err = run_main(["link", "ds9-h-0001"])
         self.assertEqual(code, 1)
         self.assertIn("no worker ds9-h-0001", err)
+
+
+class _CliCase(unittest.TestCase):
+    def setUp(self):
+        self.mocks = {}
+        for name, kwargs in self.patches().items():
+            p = mock.patch.object(cli, name, **kwargs)
+            self.mocks[name] = p.start()
+            self.addCleanup(p.stop)
+
+    def patches(self):
+        return {}
+
+
+BASE = {"load_config": {"return_value": Config()}, "Runner": {}, "TailscaleAPI": {}}
+
+
+class LsCommandTests(_CliCase):
+    SURVEY = {
+        "workers": [{"host": "ds9-a", "sbx_name": "ds9-a", "side": "local", "status": "running",
+                     "repo": "o/r", "branch": "b", "task_id": "T-1", "task_title": None, "age": "2h",
+                     "created_at": None, "linked": True, "link_status": "reachable", "link_expires": None,
+                     "url": "https://ds9-a.t.ts.net", "node_online": True}],
+        "sources": [], "templates": [],
+    }
+
+    def patches(self):
+        return dict(BASE, survey={"return_value": self.SURVEY})
+
+    def test_json_is_one_line_with_workers_sources_and_templates(self):
+        code, out, _ = run_main(["ls", "--json"])
+        self.assertEqual(code, 0)
+        self.assertEqual(len(out.strip().splitlines()), 1)
+        self.assertEqual(json.loads(out), self.SURVEY)
+
+    def test_text_is_the_table(self):
+        code, out, _ = run_main(["ls"])
+        self.assertEqual(code, 0)
+        self.assertIn("HOST", out.splitlines()[0])
+        self.assertIn("ds9-a", out)
+        with self.assertRaises(ValueError):
+            json.loads(out)
+
+    def test_the_keychain_is_read_only_if_the_api_is_used(self):
+        run_main(["ls"])
+        self.mocks["TailscaleAPI"].from_keychain.assert_not_called()
+        api = self.mocks["survey"].call_args[0][2]
+        api.list_sbx_nodes()
+        self.mocks["TailscaleAPI"].from_keychain.assert_called_once()
+
+
+class PairCommandTests(_CliCase):
+    DONE = {"url": "https://ds9-a.t.ts.net/pair#token=TOK", "appLink": "t3code://pair?pairingUrl=x"}
+
+    def patches(self):
+        return dict(BASE, pair_worker={"return_value": dict(self.DONE)})
+
+    def test_json_is_exactly_url_and_app_link(self):
+        code, out, err = run_main(["pair", "ds9-a", "--json"])
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out), self.DONE)
+        self.assertEqual(len(out.strip().splitlines()), 1)
+        self.assertEqual(err, "")
+
+    def test_text_has_the_url_the_app_link_and_the_qr_of_the_url(self):
+        code, out, err = run_main(["pair", "ds9-a"])
+        self.assertEqual(code, 0)
+        self.assertIn(self.DONE["url"], out)
+        self.assertIn(self.DONE["appLink"], out)
+        self.assertIn(qr.render(qr.encode(self.DONE["url"].encode())), out)
+        self.assertEqual(err, "")
+
+    def test_the_device_label_defaults_to_phone(self):
+        run_main(["pair", "ds9-a"])
+        self.assertEqual(self.mocks["pair_worker"].call_args[0][2:], ("ds9-a",))
+        self.assertEqual(self.mocks["pair_worker"].call_args[1], {"device": "phone"})
+        run_main(["pair", "ds9-a", "--device", "ipad"])
+        self.assertEqual(self.mocks["pair_worker"].call_args[1], {"device": "ipad"})
+
+    def test_a_failure_exits_1_with_the_message_on_stderr(self):
+        self.mocks["pair_worker"].side_effect = ValueError("no worker ds9-a on this machine or in cloud")
+        code, out, err = run_main(["pair", "ds9-a"])
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("no worker ds9-a", err)
+
+
+class PairEndToEndTests(unittest.TestCase):
+    def test_the_token_shows_up_only_in_the_urls_and_the_qr(self):
+        token = "SECRETTOKEN-abc_123"
+        suffix = "tailxxxxxx.ts.net"
+        runner = StickyRunner([
+            (["tailscale", "status", "--json"],
+             Result(0, json.dumps({"Self": {"DNSName": "hub.%s." % suffix, "UserID": 1},
+                                   "MagicDNSSuffix": suffix}), "")),
+            (["sbx", "ls"], Result(0, json.dumps([{"name": "ds9-a", "status": "running"}]), "")),
+            (["sbx", "exec", "ds9-a", "--", "t3", "pair"],
+             Result(0, "Server: x\nToken: %s\n" % token, "warn %s" % token)),
+        ])
+        with mock.patch.object(cli, "load_config", return_value=Config()), \
+                mock.patch.object(cli, "Runner", return_value=runner):
+            code, out, err = run_main(["pair", "ds9-a"])
+        self.assertEqual(code, 0)
+        self.assertEqual(err, "")
+        carrying = [line for line in out.splitlines() if token in line or "token%3D" in line]
+        self.assertEqual(len(carrying), 2, carrying)
+        self.assertTrue(any(line.strip().startswith("https://") for line in carrying))
+        self.assertTrue(any("t3code://" in line for line in carrying))
+        url = "https://ds9-a.%s/pair#token=%s" % (suffix, token)
+        self.assertIn(qr.render(qr.encode(url.encode())), out)
+        for argv, stdin in runner.calls:
+            self.assertNotIn(token, " ".join(argv) + (stdin or ""))
+
+
+class StopCommandTests(_CliCase):
+    def patches(self):
+        return dict(BASE, stop_worker={"return_value": ("cloud", "ds9-a")})
+
+    def test_stop_json_and_text(self):
+        code, out, _ = run_main(["stop", "ds9-a", "--json"])
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out), {"host": "ds9-a", "side": "cloud", "sbx_name": "ds9-a",
+                                           "status": "stopped"})
+        _, out, _ = run_main(["stop", "ds9-a"])
+        self.assertIn("stopped ds9-a", out)
+
+    def test_an_absent_worker_exits_1(self):
+        self.mocks["stop_worker"].side_effect = ValueError("no worker ds9-a on this machine or in cloud")
+        code, _, err = run_main(["stop", "ds9-a"])
+        self.assertEqual(code, 1)
+        self.assertIn("ds9-a", err)
+
+
+class RmCommandTests(_CliCase):
+    def report(self, **kw):
+        report = RemoveReport("ds9-a")
+        report.removed.append("local sandbox ds9-a")
+        for key, value in kw.items():
+            setattr(report, key, value)
+        return report
+
+    def patches(self):
+        return dict(BASE, remove_worker={"return_value": self.report()})
+
+    def test_success_exits_0_and_prints_what_was_removed(self):
+        code, out, _ = run_main(["rm", "ds9-a"])
+        self.assertEqual(code, 0)
+        self.assertIn("local sandbox ds9-a", out)
+        _, kwargs = self.mocks["remove_worker"].call_args
+        self.assertEqual(kwargs["force"], False)
+
+    def test_force_is_passed_on(self):
+        run_main(["rm", "ds9-a", "--force"])
+        self.assertEqual(self.mocks["remove_worker"].call_args[1]["force"], True)
+
+    def test_a_failed_step_exits_1_but_still_reports(self):
+        self.mocks["remove_worker"].return_value = self.report(failed=["T3 link e1: boom"])
+        code, out, _ = run_main(["rm", "ds9-a"])
+        self.assertEqual(code, 1)
+        self.assertIn("T3 link e1", out)
+        code, out, _ = run_main(["rm", "ds9-a", "--json"])
+        self.assertEqual(code, 1)
+        data = json.loads(out)
+        self.assertEqual((data["ok"], data["failed"]), (False, ["T3 link e1: boom"]))
+
+    def test_a_backup_failure_exits_1_with_the_message_on_stderr(self):
+        self.mocks["remove_worker"].side_effect = RemoveError("push failed\nNothing was removed. ds9 rm --force")
+        code, out, err = run_main(["rm", "ds9-a"])
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("--force", err)
 
 
 if __name__ == "__main__":
