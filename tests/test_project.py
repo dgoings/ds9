@@ -118,7 +118,7 @@ class FreshProjectTests(unittest.TestCase):
         self.assertFalse([a for a in argvs(runner) if "switch" in a])
 
     def test_bad_repo_is_rejected_before_any_call(self):
-        for bad in ("workbook", "a/b/c", "../x", "a/..", "a b/c"):
+        for bad in ("workbook", "a/b/c", "../x", "a/..", "a b/c", "a/b\n"):
             runner = FakeRunner()
             with self.assertRaises(ValueError, msg=bad):
                 prepare(runner, repo=bad)
@@ -198,7 +198,7 @@ class BranchTests(unittest.TestCase):
 
     def test_unsafe_branch_names_are_rejected_before_any_call(self):
         for bad in ("-x", "--discard-changes", "a b", "feat*", "a..b", "a//b", "a/", "x.lock",
-                    "/abs", ".hidden"):
+                    "/abs", ".hidden", "x\n"):
             runner = FakeRunner()
             with self.assertRaises(ValueError, msg=bad):
                 prepare(runner, branch=bad)

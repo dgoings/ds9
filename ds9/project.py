@@ -40,7 +40,7 @@ def prepare_project(
     the default branch, so a backup never pushes to the default branch.
     """
     owner, _, repo_name = repo.partition("/")
-    if (not _REPO_RE.match(repo) or repo_name in (".", "..") or owner in (".", "..")
+    if (not _REPO_RE.fullmatch(repo) or repo_name in (".", "..") or owner in (".", "..")
             or owner.startswith("-") or repo_name.startswith("-")):
         raise ValueError("repo must look like owner/name, not %r" % (repo,))
     validate_host(host)
@@ -62,7 +62,7 @@ def prepare_project(
 
 
 def _check_branch(branch: str) -> None:
-    if (not _BRANCH_RE.match(branch) or ".." in branch or "//" in branch
+    if (not _BRANCH_RE.fullmatch(branch) or ".." in branch or "//" in branch
             or branch.endswith(("/", ".", ".lock"))):
         raise ValueError("not a usable branch name: %r" % (branch,))
 
