@@ -11,10 +11,10 @@ import json
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
-from ds9.run import Result
+from ds9.run import CommandError, Result
 
 # `sbx move --to cloud` prints these lines (see docs/spikes.md, "sbx move").
-_MOVED_RE = re.compile(r"^Moved to cloud sandbox \S+ \((?P<id>\S+)\)\s*$", re.M)
+_MOVED_RE = re.compile(r"^Moved to cloud sandbox (?P<name>\S+) \((?P<id>\S+)\)\s*$", re.M)
 _TEMPLATE_RE = re.compile(r"^\s*Template:\s+(?P<id>tmpl_\S+)", re.M)
 
 
@@ -86,22 +86,23 @@ class Sbx:
     def move_to_cloud(self, name: str, ttl: str) -> Tuple[str, str]:
         """Move a local sandbox to cloud; return ``(new_name, template_id)``.
 
-        ``new_name`` is the cloud sandbox *ID* (``sbx_…``). ``sbx --cloud``
-        accepts the ID or the name, but the name may carry a suffix when it
-        collides, and the ID is unambiguous. The template backs the sandbox
-        and has to be removed after it (``template_rm``).
+        ``--name`` asks sbx to keep the name, as the move spike did.
+        ``new_name`` is the name sbx printed, so a suffix it added on a
+        collision is kept. The template backs the sandbox and has to be
+        removed after it (``template_rm``).
         """
         if self.side != "local":
             raise ValueError("move_to_cloud runs on the local side")
         out = self.runner.run(
-            self._argv("move", name, "--to", "cloud", "--ttl", ttl, "--on-timeout", "stop", "-f"),
+            self._argv("move", name, "--to", "cloud", "--ttl", ttl, "--on-timeout", "stop", "-f",
+                       "--name", name),
             input="",
         ).stdout
         moved = _MOVED_RE.search(out)
         template = _TEMPLATE_RE.search(out)
         if not moved or not template:
             raise RuntimeError("could not read the new sandbox from `sbx move` output: %r" % out[-500:])
-        return moved.group("id"), template.group("id")
+        return moved.group("name"), template.group("id")
 
     def templates(self) -> List[Dict[str, Any]]:
         self._require_cloud()
@@ -151,7 +152,10 @@ class T3:
         of the process (and, through ``ExecRunner``, in ``sbx exec``'s argv).
         The code is single-use and short-lived, and never logged here.
         """
-        self._run("environment", "link", url, "--pairing-code", pairing_code, "--access", "full-access")
+        try:
+            self._run("environment", "link", url, "--pairing-code", pairing_code, "--access", "full-access")
+        except CommandError as exc:
+            raise _redacted(exc, pairing_code) from None
         wanted = url.rstrip("/")
         for env in self.environment_list():
             if any(u.rstrip("/") == wanted for u in env.get("urls", [])):
@@ -174,6 +178,16 @@ class T3:
     def thread_send(self, thread_id: str, message: str) -> None:
         # `-` makes t3 read the message from stdin.
         self._run("thread", "send", thread_id, "-", input=message)
+
+
+def _redacted(exc: CommandError, secret: str) -> CommandError:
+    """The same failure with ``secret`` removed from argv and output."""
+
+    def scrub(text: str) -> str:
+        return text.replace(secret, "<redacted>")
+
+    result = Result(exc.result.code, scrub(exc.result.stdout), scrub(exc.result.stderr))
+    return CommandError([scrub(a) for a in exc.argv], result)
 
 
 class Tailnet:

@@ -148,17 +148,20 @@ class SbxMoveTests(unittest.TestCase):
     def test_move_to_cloud_parses_fixture(self):
         runner = FakeRunner([(["sbx"], ok(fixture("sbx_move_to_cloud.txt")))])
         new_name, template_id = Sbx(runner, "local").move_to_cloud("ds9-move-spike", "4h")
-        # The ID, not the name: sbx adds a suffix to a taken cloud name, and
-        # `sbx --cloud exec` takes either.
-        self.assertEqual(new_name, "sbx_001m69tbky7p3qr4aw4px5ayskn")
+        self.assertEqual(new_name, "ds9-move-spike")
         self.assertEqual(template_id, "tmpl_001m69t8b40ettey6kzc2gtgs7m")
         argv, stdin = one_call(runner)
         self.assertEqual(
             argv,
             ["sbx", "move", "ds9-move-spike", "--to", "cloud", "--ttl", "4h",
-             "--on-timeout", "stop", "-f"],
+             "--on-timeout", "stop", "-f", "--name", "ds9-move-spike"],
         )
         self.assertEqual(stdin, "")
+
+    def test_move_to_cloud_keeps_a_suffixed_name(self):
+        out = "Moved to cloud sandbox w1-2 (sbx_x)\n  Template:     tmpl_y backs it\n"
+        runner = FakeRunner([(["sbx"], ok(out))])
+        self.assertEqual(Sbx(runner, "local").move_to_cloud("w1", "4h"), ("w1-2", "tmpl_y"))
 
     def test_move_to_cloud_unparseable_output(self):
         runner = FakeRunner([(["sbx"], ok("something else\n"))])
@@ -223,6 +226,18 @@ class T3Tests(unittest.TestCase):
         with self.assertRaises(RuntimeError) as cm:
             T3(runner, self.CLI).environment_link("https://x.ts.net", "CODE123")
         self.assertNotIn("CODE123", str(cm.exception))
+
+    def test_environment_link_failure_redacts_the_code(self):
+        failed = Result(1, "", "invalid pairing code CODE123\n")
+        runner = FakeRunner([([self.CLI, "environment", "link"], failed)])
+        with self.assertRaises(CommandError) as cm:
+            T3(runner, self.CLI).environment_link("https://x.ts.net", "CODE123")
+        exc = cm.exception
+        for text in (str(exc), repr(exc), " ".join(exc.argv), exc.result.stderr):
+            self.assertNotIn("CODE123", text)
+        self.assertIn("<redacted>", exc.argv)
+        self.assertIsNone(exc.__cause__)
+        self.assertTrue(exc.__suppress_context__)
 
     def test_environment_unlink(self):
         runner = FakeRunner()
