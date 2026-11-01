@@ -10,18 +10,13 @@
 schemaVersion: "3"
 displayName: DS9 harness
 description: >-
-  T3 Code runtime, Workbook CLI, and agent context for sandboxes that run T3 Code threads
-  delegated from a planning environment.
-sourceUrl: https://github.com/dgoings/workbook
+  T3 Code runtime, GitHub egress, and agent context for sandboxes that run T3 Code threads
+  delegated from a planning environment. Project tools come from the project's own kit.
+sourceUrl: https://github.com/dgoings/ds9
 
 kind: mixin
 
 args:
-  workbookVersion:
-    default: "0.6.1"
-    pattern: '^[0-9]+\.[0-9]+\.[0-9]+$'
-    description: Workbook CLI release to install
-    buildArg: WORKBOOK_VERSION
   t3Version:
     default: "0.1.5"
     pattern: '^[0-9]+\.[0-9]+\.[0-9]+$'
@@ -36,7 +31,6 @@ args:
     env: T3CODE_TELEMETRY_ENABLED
 
 provides:
-  - "workbook@${{ kit.args.workbookVersion }}"
   - "t3@${{ kit.args.t3Version }}"
 
 capabilities:
@@ -44,7 +38,7 @@ capabilities:
     config:
       runtime:
         allow:
-          # Workbook state lives in refs/workbook/* and syncs over git.
+          # Git over HTTPS, and `gh` for pull requests.
           - github.com:443
           - api.github.com:443
           # T3's SSH launcher downloads its runtime for the desktop's
@@ -55,15 +49,14 @@ capabilities:
           # `sbx move`; --allow-network rules don't.
           - downloads.claude.ai:443
 
-  # Workbook records each change as a git commit under refs/workbook/*, and
-  # agents commit code, so both need an author. Without this a sandbox has
+  # Agents commit code, so they need an author. Without this a sandbox has
   # no global identity: a local one only works when the mounted repo's own
   # .git/config sets one, and a cloud clone has none. The runtime supplies
   # the user's name/email as global git defaults; repo-local config still
   # takes precedence.
   - type: com.docker.sandbox/git-identity@1
     optional: true
-    description: Attribute Workbook changes and commits to the user's Git identity
+    description: Attribute commits to the user's Git identity
 
   # No github credential here: the sandbox already surfaces the host's
   # `sbx secret set github` token as a proxy-managed GH_TOKEN, and a second
@@ -73,20 +66,13 @@ capabilities:
     optional: true
     config: &agent-context
       content: |
-        # T3 Code and Workbook
+        # T3 Code
 
         `t3` (T3 Code) is on PATH. This sandbox is driven by a T3 Code client;
         do not stop or restart the t3 server.
 
-        This repository tracks work with the Workbook CLI (`workbook`, on PATH).
-        Task state lives in git refs under `refs/workbook/*`; `workbook sync`
-        fetches and pushes them through the sandbox's GitHub credential.
-
-        - `workbook next --claim` takes the next task; `workbook show <id>` reads one.
-        - Update the task as you go (`workbook update <id> ...`) and run
-          `workbook push` before you finish so the planning environment sees it.
-        - Push code on a branch and open a PR with `gh pr create`; never push
-          to the default branch.
+        Push code on a branch and open a PR with `gh pr create`; never push
+        to the default branch.
 
   - type: com.docker.sandbox/agent-context@2
     optional: true

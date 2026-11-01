@@ -7,10 +7,17 @@ driven from a planning thread on the laptop's T3 environment.
 
 | Kit | What it adds |
 |---|---|
-| `kits/harness` | `t3` runtime at `/opt/t3`, `workbook` CLI (both release archives, checksum-verified), system `libatomic1`, GitHub egress, agent context for the Workbook flow |
+| `kits/harness` | `t3` runtime at `/opt/t3` (release archive, checksum-verified), system `libatomic1`, GitHub egress, Git identity, agent context for T3 |
 | `kits/tailnet` | `tailscaled` (userspace networking), `t3 serve --tailscale-serve` startup hook, `ds9-tailscale-login`, a state volume, `*.tailscale.com` egress. Opt-in. |
 
-Both are v3 mixins for the v3 claude workload. Don't add Docker's `t3code-kit`: it's a v2 mixin, and with it every install step fails ("exec failed").
+A repo adds its own tools with a project kit, declared in `.ds9/sandbox.json`
+in the repo: `{"kits": ["./.ds9/kit", "registry/name:tag"]}`. An entry is a kit
+reference (passed to sbx as is) or a `./` folder inside the repo, which `ds9`
+fetches at the worker's ref into `~/.ds9/cache/kits/`. With no file, a worker
+gets the base kits alone. This repo's `.ds9/kit` installs the `workbook` CLI
+(release archive, checksum-verified) and its agent context.
+
+All three are v3 mixins for the v3 claude workload. Don't add Docker's `t3code-kit`: it's a v2 mixin, and with it every install step fails ("exec failed").
 
 ```fish
 # Local kit builds need a buildx builder that can export OCI.
