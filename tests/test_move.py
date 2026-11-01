@@ -214,9 +214,11 @@ class TailscaledWaitTests(unittest.TestCase):
 class UrlFirstTests(unittest.TestCase):
     def test_a_url_failure_stops_before_the_backup_with_nothing_moved(self):
         runner = world(extra=[(["tailscale", "status", "--json"], Result(1, "", "tailscaled is not running"))])
+        backup = mock.Mock(return_value=BackupReport())
         with self.assertRaises(MoveError) as caught:
-            do_move(runner)
+            do_move(runner, backup=backup)
         self.assertIn("Nothing was moved", str(caught.exception))
+        backup.assert_not_called()
         self.assertEqual(runner.called("sbx", "move"), [])
         self.assertEqual(state_changing(runner), [])
 
@@ -234,6 +236,29 @@ class ScriptTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as home:
             out = self.run_script(move.PACK_SCRIPT, home)
             self.assertEqual((out.returncode, out.stdout.strip()), (0, "none"))
+
+    def test_a_claude_folder_that_cant_be_entered_fails_the_pack(self):
+        import os, tempfile
+        with tempfile.TemporaryDirectory() as home:
+            claude = os.path.join(home, ".claude")
+            os.makedirs(os.path.join(claude, "projects"))
+            os.chmod(claude, 0)
+            try:
+                out = self.run_script(move.PACK_SCRIPT, home)
+            finally:
+                os.chmod(claude, 0o700)
+            self.assertNotEqual(out.returncode, 0)
+            self.assertNotIn("none", out.stdout)
+
+    def test_a_carry_folder_that_cant_be_made_fails_the_pack(self):
+        import os, tempfile
+        with tempfile.TemporaryDirectory() as home:
+            os.makedirs(os.path.join(home, ".claude", "projects"))
+            with open(os.path.join(home, ".ds9"), "w") as f:
+                f.write("not a folder")
+            out = self.run_script(move.PACK_SCRIPT, home)
+            self.assertNotEqual(out.returncode, 0)
+            self.assertNotIn("none", out.stdout)
 
     def test_only_existing_folders_are_packed_over_a_stale_archive_and_unpack_restores_them(self):
         import os, tempfile

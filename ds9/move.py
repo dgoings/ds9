@@ -36,11 +36,15 @@ RESUME_MESSAGE = (
 # prints "packed" when it made an archive and "none" when no folder existed.
 PACK_SCRIPT = (
     "umask 077; "
-    "mkdir -p /home/agent/.ds9/carry && rm -f %(carry)s && "
-    "{ [ -d /home/agent/.claude ] || { echo none; exit 0; }; } && cd /home/agent/.claude && "
-    "set -- && for d in %(folders)s; do [ -e \"$d\" ] && set -- \"$@\" \"$d\"; done; "
-    # tar exits 1 when a file changed while it was read: an agent mid-task
-    # appends to its transcript, and the archive is still good.
+    "mkdir -p /home/agent/.ds9/carry || exit 1; rm -f %(carry)s || exit 1; "
+    "[ -d /home/agent/.claude ] || { echo none; exit 0; }; "
+    # A ~/.claude that's there but can't be entered fails the pack, so the
+    # move never goes ahead without the transcripts.
+    "cd /home/agent/.claude || exit 1; "
+    "set --; for d in %(folders)s; do [ -e \"$d\" ] && set -- \"$@\" \"$d\"; done; "
+    # GNU tar (the sandbox's) exits 1 when a file changed while it was read:
+    # an agent mid-task appends to its transcript, and the archive is still
+    # good. Fatal errors are 2.
     "if [ \"$#\" -eq 0 ]; then echo none; else tar czf %(carry)s \"$@\"; rc=$?; "
     "if [ \"$rc\" -le 1 ]; then echo packed; else exit \"$rc\"; fi; fi"
 ) % {"carry": CARRY, "folders": " ".join(FOLDERS)}
