@@ -16,7 +16,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from ds9.backup import BackupError, backup_worker
 from ds9.config import Config
-from ds9.create import CreateError, _https_up, _poll, worker_url
+from ds9.create import CreateError, _https_up, _poll, _tailscale_state, worker_url
 from ds9.names import validate_host
 from ds9.run import CommandError
 from ds9.tools import ExecRunner, Sbx, T3
@@ -138,6 +138,11 @@ def _after_move(cfg, runner, api, host, new_name, template_id, packed, meta, war
             raise fail("unpacking the Claude folders", exc,
                        "\nThe transcripts are still at %s in the worker." % CARRY) from None
 
+    try:
+        # The copy's hooks start tailscaled; `tailscale up` fails until it answers.
+        _poll("tailscaled", host, lambda: _tailscale_state(cloud, new_name))
+    except CreateError as exc:
+        raise fail("waiting for tailscaled", RuntimeError(str(exc).splitlines()[0])) from None
     try:
         # The old node holding this hostname must go, or the new one becomes <host>-1.
         api.free_hostname(host)

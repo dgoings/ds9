@@ -83,6 +83,7 @@ def world(local=((HOST, "running"),), cloud=(), meta=META, threads=None, pack="p
          ok(json.dumps(meta)) if meta is not None else Result(1, "", "cat: No such file or directory")),
         (LOCAL + ["exec", HOST, "--", "sh", "-c", move.PACK_SCRIPT], ok(pack)),
         (LOCAL + ["move"], ok(MOVE_OUT)),
+        (CLOUD + ["exec", NEW, "--", "tailscale", "status"], ok(json.dumps({"BackendState": "NeedsLogin"}))),
         (CLOUD + ["exec", NEW, "--", "t3", "thread", "list"],
          ok(json.dumps(threads if threads is not None else []))),
         (["curl"], ok("200")),
@@ -186,6 +187,28 @@ class OrderTests(unittest.TestCase):
         done, backup = do_move(runner)
         self.assertEqual(done["sbx_name"], NEW)
         backup.assert_called_once()
+
+
+class TailscaledWaitTests(unittest.TestCase):
+    def test_the_login_waits_for_tailscaled_in_the_copy_after_the_unpack(self):
+        states = iter(["NoState", "Starting", "NeedsLogin"])
+        status = lambda argv, input: ok(json.dumps({"BackendState": next(states)}))
+        runner = world(extra=[(CLOUD + ["exec", NEW, "--", "tailscale", "status"], status)])
+        do_move(runner)
+        polls = [i for i, a in enumerate(argvs(runner)) if a[:6] == CLOUD + ["exec", NEW, "--", "tailscale"]]
+        self.assertEqual(len(polls), 3)
+        self.assertLess(index(runner, *unpack_argv()), polls[0])
+        self.assertLess(polls[-1], index(runner, "api", "free_hostname"))
+
+    def test_tailscaled_never_answering_is_a_move_error_before_any_tailnet_call(self):
+        runner = world(extra=[(CLOUD + ["exec", NEW, "--", "tailscale", "status"], Result(1, "", "not running"))])
+        clock = iter(range(0, 10000, 60))
+        with mock.patch.object(create, "_clock", lambda: next(clock)):
+            with self.assertRaises(MoveError) as cm:
+                do_move(runner)
+        self.assertIn("waiting for tailscaled", str(cm.exception))
+        self.assertIn("--cloud --host %s" % HOST, str(cm.exception))
+        self.assertEqual([a for a in argvs(runner) if a[:1] == ["api"]], [])
 
 
 class RefusalTests(unittest.TestCase):
