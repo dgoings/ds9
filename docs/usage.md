@@ -147,10 +147,27 @@ removes it, or `ds9 rm <host>` does. `--to local` isn't built: it prints
 If a step after the move fails, the error says the worker is now in cloud and
 what to run to finish.
 
+### `ds9 start <host>`
+
+```fish
+ds9 start ds9-myrepo-k3x9
+```
+
+Starts a stopped worker (one you stopped, or the sweep stopped for idling) and
+waits until it is back on the tailnet and answering over HTTPS. Its threads
+keep their history. A cloud worker's time limit starts again at the full
+`cloud_ttl`. A worker that is still stopping is waited for, up to two minutes.
+If it is already running, it says so and exits 0. `--json` prints
+`{host, sbx_name, side, url}`.
+
+If tailscaled comes back needing a login, `ds9 start` doesn't log in: it prints
+the `ds9 create <repo> --host <host>` that finishes the worker.
+`ds9 create --host <host>` on a stopped worker refuses and points here.
+
 ### `ds9 stop <host>`
 
-Stops the worker and keeps its disk. A stopped worker starts again when
-something runs in it (`ds9 rm` and `ds9 move` do, to back it up).
+Stops the worker and keeps its disk. `ds9 start <host>` starts it again.
+`ds9 rm` and `ds9 move` start a stopped worker themselves, to back it up.
 
 ### `ds9 rm <host>`
 

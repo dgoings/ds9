@@ -109,6 +109,12 @@ reply. The delegation then completes normally. So read the thread before you
 re-delegate. Re-delegate only if the thread failed: start a new delegation to
 the same worker, and put the task and what was done so far in it.
 
+A stopped worker (one the sweep stopped for idling, say) comes back with
+`ds9 start <host>`. Its threads keep their history. It waits until the worker
+is reachable again, then prints `{host, sbx_name, side, url}` with `--json`.
+If it says tailscaled needs a login, run the `ds9 create <repo> --host <host>`
+it names.
+
 ## Afterwards
 
 - Remove the worker when its work has landed: `ds9 rm <host>`. It backs up

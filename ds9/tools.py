@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from typing import Any, Dict, List, Optional, Tuple
 
 from ds9.run import CommandError, Result
@@ -18,8 +19,15 @@ _MOVED_RE = re.compile(r"^Moved to cloud sandbox (?P<name>\S+) \((?P<id>\S+)\)\s
 _TEMPLATE_RE = re.compile(r"^\s*Template:\s+(?P<id>tmpl_\S+)", re.M)
 
 
+# Patched by tests.
+_sleep = time.sleep
+_clock = time.monotonic
+
 # `sbx create` (a cloud one uploads the kits) and `sbx move` can take minutes.
 LONG_CALL_TIMEOUT = 1800
+START_STOPPING_WAIT = 120
+START_POLL = 5
+START_EXEC_TIMEOUT = 120
 
 
 class SbxTimeout(RuntimeError):
@@ -99,6 +107,27 @@ class Sbx:
 
     def cp(self, src: str, dst: str) -> None:
         self.runner.run(self._argv("cp", src, dst))
+
+    def start(self, name: str) -> None:
+        """Start a stopped sandbox.
+
+        ``sbx`` has no start command: an exec starts a stopped sandbox (about
+        a second; its progress goes to stderr). One that is still ``stopping``
+        refuses exec, so that is waited out first, up to two minutes. A cloud
+        sandbox's TTL begins again at its original TTL when it starts.
+        """
+        deadline = _clock() + START_STOPPING_WAIT
+        while self._status(name) == "stopping":
+            if _clock() >= deadline:
+                raise RuntimeError(
+                    "%s is still stopping after %ds; try again in a minute" % (name, START_STOPPING_WAIT)
+                )
+            _sleep(START_POLL)
+        self.exec(name, ["true"], timeout=START_EXEC_TIMEOUT)
+
+    def _status(self, name: str) -> Optional[str]:
+        row = next((r for r in self.ls() if r.get("name") == name), None)
+        return row.get("status") if row else None
 
     def stop(self, name: str) -> None:
         self.runner.run(self._argv("stop", name))

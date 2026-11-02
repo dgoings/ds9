@@ -10,14 +10,15 @@ from ds9.config import load_config
 from ds9.create import LazyTailscaleAPI, create_worker, link, worker_url
 from ds9.inventory import format_ls, survey
 from ds9.launchd import DEFAULT_PYTHON, PASSED_ENV, install_sweep, repo_root, uninstall_sweep
-from ds9.manage import DEFAULT_DEVICE, PAIR_TTL, pair_worker, remove_worker, stop_worker
+from ds9.manage import DEFAULT_DEVICE, PAIR_TTL, pair_worker, remove_worker, start_worker, stop_worker
 from ds9.move import move_to_cloud
 from ds9.output import emit
 from ds9.run import Runner
 from ds9.sweep import run_sweep
 from ds9.tailscale_api import TailscaleAPI
 
-COMMANDS = ["create", "link", "ls", "pair", "move", "stop", "rm", "sweep", "install-sweep", "uninstall-sweep"]
+COMMANDS = ["create", "link", "ls", "pair", "move", "start", "stop", "rm", "sweep", "install-sweep",
+            "uninstall-sweep"]
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -54,6 +55,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("host")
     p.add_argument("--to", required=True, choices=["cloud", "local"], help="where to move it")
     p.add_argument("--json", action="store_true", help="machine-readable output")
+
+    p = sub.add_parser("start", help="start a stopped worker and wait until it is reachable")
+    p.add_argument("host")
+    p.add_argument("--json", action="store_true", help="machine-readable output: {host, sbx_name, side, url}")
 
     p = sub.add_parser("stop", help="stop a worker (its disk is kept)")
     p.add_argument("host")
@@ -157,6 +162,14 @@ def _move(args) -> int:
     return 0
 
 
+def _start(args) -> int:
+    info, started = start_worker(load_config(), Runner(), args.host, log=_progress("start"))
+    text = ("started %s (%s): %s" if started else "%s is already running (%s): %s") % (
+        args.host, info["side"], info["url"])
+    emit(info, args.json, text)
+    return 0
+
+
 def _stop(args) -> int:
     side, name = stop_worker(load_config(), Runner(), args.host)
     emit({"host": args.host, "side": side, "sbx_name": name, "status": "stopped"}, args.json,
@@ -209,7 +222,7 @@ def _uninstall_sweep(args) -> int:
     return 0
 
 
-_HANDLERS = {"create": _create, "link": _link, "ls": _ls, "pair": _pair, "move": _move, "stop": _stop, "rm": _rm,
+_HANDLERS = {"create": _create, "link": _link, "ls": _ls, "pair": _pair, "move": _move, "start": _start, "stop": _stop, "rm": _rm,
              "sweep": _sweep, "install-sweep": _install_sweep, "uninstall-sweep": _uninstall_sweep}
 
 

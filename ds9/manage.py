@@ -12,10 +12,11 @@ from urllib.parse import quote
 
 from ds9.backup import BackupError, BackupReport, backup_worker
 from ds9.config import Config
+from ds9.create import CreateError, _https_up, _poll, _tailscale_state, worker_url
 from ds9.inventory import environments_for
 from ds9.names import validate_host
 from ds9.tools import Sbx, T3, Tailnet
-from ds9.worker import find_worker
+from ds9.worker import find_worker, read_meta
 
 DEFAULT_DEVICE = "phone"
 PAIR_TTL = "10m"
@@ -28,6 +29,10 @@ _DEVICE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,39}")
 
 class RemoveError(RuntimeError):
     """``ds9 rm`` stopped before removing anything."""
+
+
+class StartError(RuntimeError):
+    """``ds9 start`` started the sandbox but the worker isn't reachable."""
 
 
 # -- pair -------------------------------------------------------------------
@@ -75,6 +80,64 @@ def stop_worker(cfg: Config, runner, host: str) -> Tuple[str, str]:
     side, name = found
     Sbx(runner, side).stop(name)
     return side, name
+
+
+# -- start ------------------------------------------------------------------
+
+
+def start_worker(
+    cfg: Config, runner, host: str, *, log: Optional[Callable[[str], None]] = None
+) -> Tuple[Dict[str, str], bool]:
+    """Start a stopped worker; return ``({host, sbx_name, side, url}, started)``.
+
+    ``started`` is False when it was running already. Once the sandbox is
+    up this waits for tailscaled and for HTTPS at the worker's URL. A node
+    that needs a login is not logged in here: ``ds9 create --host`` does
+    that, and a ``StartError`` says so. Its threads keep their history.
+    """
+    validate_host(host)
+    log = log or (lambda message: None)
+    found = find_worker(cfg, runner, host)
+    if found is None:
+        raise ValueError("no worker %s on this machine or in cloud" % host)
+    side, name = found
+    sbx = Sbx(runner, side)
+    row = next((r for r in sbx.ls() if r.get("name") == name), None)
+    status = row.get("status") if row is not None else None
+    url = worker_url(runner, host)
+    info = {"host": host, "sbx_name": name, "side": side, "url": url}
+    if status == "running":
+        return info, False
+    if status not in ("stopped", "stopping"):
+        raise ValueError("%s is %s: only a stopped worker can be started" % (host, status or "not listed"))
+
+    log("starting %s sandbox %s" % (side, name))
+    sbx.start(name)
+    try:
+        log("waiting for tailscaled")
+        state = _poll("tailscaled", host, lambda: _tailscale_state(sbx, name))
+        if state != "Running":
+            raise StartError(
+                "%s is running but tailscaled there is %s, so it isn't on the tailnet. "
+                "`ds9 create %s --host %s` finishes it."
+                % (host, state, _repo_of(sbx, name), host)
+            )
+        log("waiting for HTTPS at %s" % url)
+        _poll("HTTPS at %s" % url, host, lambda: _https_up(runner, url))
+    except CreateError as exc:
+        raise StartError(
+            "%s\n%s is running; `ds9 start %s` checks again, `ds9 rm %s` removes it."
+            % (exc.detail, host, host, host)
+        ) from None
+    return info, True
+
+
+def _repo_of(sbx: Sbx, name: str) -> str:
+    try:
+        meta = read_meta(sbx, name, timeout=MINT_TIMEOUT)
+    except Exception:
+        meta = None
+    return meta.repo if meta is not None else "<repo>"
 
 
 # -- rm ---------------------------------------------------------------------

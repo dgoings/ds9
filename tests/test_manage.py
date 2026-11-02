@@ -2,10 +2,10 @@ import json
 import unittest
 from unittest import mock
 
-from ds9 import manage
+from ds9 import create, manage, tools
 from ds9.backup import BackupError, BackupReport
 from ds9.config import Config
-from ds9.manage import RemoveError, pair_worker, remove_worker, stop_worker
+from ds9.manage import RemoveError, StartError, pair_worker, remove_worker, start_worker, stop_worker
 from ds9.run import Result
 from tests.sticky import StickyRunner
 
@@ -165,6 +165,125 @@ class StopTests(unittest.TestCase):
             stop_worker(CFG, runner, "ds9-zzz")
         self.assertIn("ds9-zzz", str(caught.exception))
         self.assertEqual(runner.called("sbx", "stop"), [])
+
+
+# -- start ------------------------------------------------------------------
+
+STATE = ["sbx", "exec", "ds9-a", "--", "tailscale", "status", "--json"]
+
+
+def start(runner, host="ds9-a", log=None):
+    with mock.patch.object(create, "_sleep"), mock.patch.object(tools, "_sleep"):
+        return start_worker(CFG, runner, host, log=log)
+
+
+def start_world(state="Running", curl="200", side="local", status="stopped", meta=None):
+    prefix = ["sbx", "--cloud"] if side == "cloud" else ["sbx"]
+    extra = [
+        (prefix + ["exec", "ds9-a", "--", "tailscale", "status", "--json"],
+         ok(json.dumps({"BackendState": state}))),
+        (prefix + ["exec", "ds9-a", "--", "cat"],
+         ok(json.dumps(meta)) if meta else Result(1, "", "cat: No such file or directory")),
+        (["curl"], ok(curl)),
+    ]
+    kw = {"local" if side == "local" else "cloud": [("ds9-a", status)]}
+    return world(extra=extra, **kw)
+
+
+class StartTests(unittest.TestCase):
+    URL = "https://ds9-a.%s" % SUFFIX
+
+    def test_a_stopped_worker_is_started_then_waited_for(self):
+        for side, prefix in (("local", ["sbx"]), ("cloud", ["sbx", "--cloud"])):
+            runner = start_world(side=side)
+            info, started = start(runner)
+            self.assertTrue(started)
+            self.assertEqual(info, {"host": "ds9-a", "sbx_name": "ds9-a", "side": side, "url": self.URL})
+            seq = [a for a in argvs(runner) if a[len(prefix):][:1] == ["exec"] or a[0] == "curl"]
+            self.assertEqual(seq[0], prefix + ["exec", "ds9-a", "--", "true"])
+            self.assertEqual(seq[1], prefix + ["exec", "ds9-a", "--", "tailscale", "status", "--json"])
+            self.assertEqual(seq[2][0], "curl")
+            self.assertEqual(seq[2][-1], self.URL + "/")
+
+    def test_a_running_worker_is_left_alone(self):
+        runner = start_world(status="running")
+        info, started = start(runner)
+        self.assertFalse(started)
+        self.assertEqual(info["url"], self.URL)
+        self.assertEqual(runner.called("sbx", "exec"), [])
+        self.assertEqual(runner.called("curl"), [])
+
+    def test_an_unknown_worker_is_an_error_naming_the_host(self):
+        runner = world()
+        with self.assertRaises(ValueError) as caught:
+            start(runner, "ds9-zzz")
+        self.assertIn("ds9-zzz", str(caught.exception))
+        self.assertEqual(runner.called("sbx", "exec"), [])
+
+    def test_a_worker_in_some_other_state_is_refused(self):
+        runner = start_world(status="creating")
+        with self.assertRaises(ValueError) as caught:
+            start(runner)
+        self.assertIn("creating", str(caught.exception))
+        self.assertEqual(runner.called("sbx", "exec"), [])
+
+    def test_a_stopping_worker_is_waited_out_before_the_exec(self):
+        seen = []
+
+        def ls(argv, stdin):
+            if argv == ["sbx", "ls", "--json"]:
+                seen.append(1)
+            # find_worker lists first, then start_worker, then Sbx.start polls.
+            status = "stopping" if len(seen) <= 3 else "stopped"
+            return rows(("ds9-a", status))
+
+        runner = start_world()
+        runner.answers.insert(0, (["sbx", "ls"], ls))
+        info, started = start(runner)
+        self.assertTrue(started)
+        self.assertEqual(len(runner.called("sbx", "exec", "ds9-a", "--", "true")), 1)
+
+    def test_a_tailscaled_that_is_not_running_is_not_logged_in(self):
+        for state in ("NeedsLogin", "NeedsMachineAuth", "Stopped"):
+            runner = start_world(state=state, meta={"repo": "dgoings/workbook", "host": "ds9-a", "owner": "o",
+                                                    "branch": "b", "created_at": "t"})
+            with self.assertRaises(StartError) as caught:
+                start(runner)
+            message = str(caught.exception)
+            self.assertIn("ds9 create dgoings/workbook --host ds9-a", message, state)
+            self.assertIn(state, message)
+            self.assertEqual(runner.called("sbx", "exec", "ds9-a", "--", "ds9-tailscale-login"), [])
+            self.assertEqual([c for c in runner.calls if c[0][0] == "api"], [])
+            self.assertEqual(runner.called("curl"), [])
+
+    def test_the_repo_placeholder_is_used_when_worker_json_is_unreadable(self):
+        runner = start_world(state="NeedsLogin")
+        with self.assertRaises(StartError) as caught:
+            start(runner)
+        self.assertIn("ds9 create <repo> --host ds9-a", str(caught.exception))
+
+    def test_https_that_never_comes_up_is_an_error_naming_the_step(self):
+        runner = start_world(curl="502")
+        ticks = iter(range(0, 10000, 100))
+        with mock.patch.object(create, "_sleep"), mock.patch.object(create, "_clock", side_effect=lambda: next(ticks)):
+            with self.assertRaises(StartError) as caught:
+                start_worker(CFG, runner, "ds9-a")
+        message = str(caught.exception)
+        self.assertIn("HTTPS", message)
+        self.assertIn("ds9-a", message)
+
+    def test_a_failed_start_raises_and_waits_for_nothing(self):
+        runner = start_world()
+        runner.answers.insert(0, (["sbx", "exec", "ds9-a", "--", "true"], Result(125, "", "no room")))
+        with self.assertRaises(Exception) as caught:
+            start(runner)
+        self.assertIn("no room", str(caught.exception))
+        self.assertEqual(runner.called("curl"), [])
+
+    def test_logs_its_steps(self):
+        lines = []
+        start(start_world(), log=lines.append)
+        self.assertTrue(any("starting" in line for line in lines))
 
 
 # -- rm ---------------------------------------------------------------------

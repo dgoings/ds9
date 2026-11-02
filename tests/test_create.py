@@ -613,6 +613,7 @@ class ExistingHostTests(unittest.TestCase):
         with self.assertRaises(ValueError) as cm:
             run_create(runner, host=HOST)
         self.assertIn("stopped", str(cm.exception))
+        self.assertIn("`ds9 start %s` starts it" % HOST, str(cm.exception))
         self.assertTrue(all(a.startswith("ls") for a in labels(runner)))
 
     def test_a_worker_for_another_repo_is_refused(self):

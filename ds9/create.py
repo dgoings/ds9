@@ -43,6 +43,7 @@ class CreateError(RuntimeError):
 
     def __init__(self, host: str, detail: str):
         self.host = host
+        self.detail = detail
         super().__init__(
             "%s\nWorker %s exists: `ds9 rm %s` removes it, or re-run with --host %s to finish it."
             % (detail, host, host, host)
@@ -129,7 +130,9 @@ def create_worker(
             % (host, other, side, other)
         )
     if existing is not None and existing.get("status") != "running":
-        raise ValueError("%s is %s. `ds9 rm %s` removes it." % (host, existing.get("status"), host))
+        start_hint = " `ds9 start %s` starts it, or" % host if existing.get("status") == "stopped" else ""
+        raise ValueError("%s is %s.%s `ds9 rm %s` removes it."
+                         % (host, existing.get("status"), start_hint, host))
     if side == "local":
         _check_capacity(cfg, listings["local"], host)
 

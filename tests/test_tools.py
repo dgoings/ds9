@@ -2,6 +2,9 @@ import json
 import os
 import unittest
 
+from unittest import mock
+
+from ds9 import tools
 from ds9.run import CommandError, Result
 from ds9.tools import ExecRunner, Git, Sbx, SbxTimeout, T3, Tailnet
 from tests.fakes import FakeRunner
@@ -134,6 +137,57 @@ class SbxCreateTests(unittest.TestCase):
         runner = FakeRunner([(["sbx"], Result(1, "", "boom"))])
         with self.assertRaises(CommandError):
             Sbx(runner, "local").create("w1", self.IMAGE, [])
+
+
+class SbxStartTests(unittest.TestCase):
+    def runner(self, *statuses, exec_result=None):
+        """`sbx ls` answers the given statuses in turn; `exec` answers ``exec_result``."""
+        responses = [(["sbx", "ls"], ok(json.dumps([{"name": "w1", "status": status}])))
+                     for status in statuses]
+        if exec_result is not None:
+            responses.append((["sbx", "exec"], exec_result))
+        return TimeoutRecorder(responses)
+
+    def test_a_stopped_sandbox_is_started_by_an_exec_of_true(self):
+        for side, prefix in (("local", ["sbx"]), ("cloud", ["sbx", "--cloud"])):
+            runner = self.runner("stopped")
+            runner.responses[0] = (prefix + ["ls"], runner.responses[0][1])
+            with mock.patch.object(tools, "_sleep") as sleep:
+                Sbx(runner, side).start("w1")
+            self.assertEqual([a for a, _ in runner.calls],
+                             [prefix + ["ls", "--json"], prefix + ["exec", "w1", "--", "true"]])
+            self.assertEqual(runner.timeouts, [None, 120])
+            sleep.assert_not_called()
+
+    def test_a_stopping_sandbox_is_waited_for_every_5s_until_stopped(self):
+        runner = self.runner("stopping", "stopping", "stopped")
+        with mock.patch.object(tools, "_sleep") as sleep:
+            Sbx(runner, "local").start("w1")
+        self.assertEqual([c.args for c in sleep.call_args_list], [(5,), (5,)])
+        self.assertEqual(runner.calls[-1][0], ["sbx", "exec", "w1", "--", "true"])
+
+    def test_a_sandbox_still_stopping_after_120s_is_an_error_and_is_not_exec_d(self):
+        now = [0.0]
+        runner = FakeRunner()
+
+        def run(argv, **kw):
+            runner.calls.append((list(argv), kw.get("input")))
+            return ok(json.dumps([{"name": "w1", "status": "stopping"}]))
+
+        runner.run = run
+        with mock.patch.object(tools, "_sleep", side_effect=lambda n: now.__setitem__(0, now[0] + n)), \
+                mock.patch.object(tools, "_clock", side_effect=lambda: now[0]):
+            with self.assertRaises(RuntimeError) as ctx:
+                Sbx(runner, "local").start("w1")
+        self.assertIn("w1", str(ctx.exception))
+        self.assertIn("stopping", str(ctx.exception))
+        self.assertTrue(all(a[1] == "ls" for a, _ in runner.calls))
+        self.assertLessEqual(len(runner.calls), 26)
+
+    def test_a_failing_exec_raises(self):
+        runner = self.runner("stopped", exec_result=Result(125, "", "boom"))
+        with self.assertRaises(CommandError):
+            Sbx(runner, "local").start("w1")
 
 
 class SbxCommandTests(unittest.TestCase):

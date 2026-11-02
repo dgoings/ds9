@@ -30,12 +30,12 @@ def run_main(argv):
 
 class CommandTests(unittest.TestCase):
     MINIMAL = {"create": ["o/r"], "link": ["ds9-a-1234"], "pair": ["ds9-a-1234"],
-               "move": ["ds9-a-1234", "--to", "cloud"], "stop": ["ds9-a-1234"], "rm": ["ds9-a-1234"]}
+               "move": ["ds9-a-1234", "--to", "cloud"], "start": ["ds9-a-1234"], "stop": ["ds9-a-1234"], "rm": ["ds9-a-1234"]}
 
     def test_the_commands(self):
         self.assertEqual(
-            COMMANDS, ["create", "link", "ls", "pair", "move", "stop", "rm", "sweep", "install-sweep",
-                       "uninstall-sweep"]
+            COMMANDS, ["create", "link", "ls", "pair", "move", "start", "stop", "rm", "sweep",
+                       "install-sweep", "uninstall-sweep"]
         )
         self.assertEqual(sorted(cli._HANDLERS), sorted(COMMANDS))
 
@@ -249,6 +249,37 @@ class PairEndToEndTests(unittest.TestCase):
         self.assertIn(qr.render(qr.encode(url.encode())), out)
         for argv, stdin in runner.calls:
             self.assertNotIn(token, " ".join(argv) + (stdin or ""))
+
+
+class StartCommandTests(_CliCase):
+    INFO = {"host": "ds9-a", "sbx_name": "ds9-a", "side": "local", "url": "https://ds9-a.t.ts.net"}
+
+    def patches(self):
+        return dict(BASE, start_worker={"return_value": (dict(self.INFO), True)})
+
+    def test_json_is_host_sbx_name_side_and_url(self):
+        code, out, _ = run_main(["start", "ds9-a", "--json"])
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out), self.INFO)
+
+    def test_text_says_what_happened(self):
+        _, out, _ = run_main(["start", "ds9-a"])
+        self.assertIn("started ds9-a", out)
+        self.assertIn(self.INFO["url"], out)
+
+    def test_an_already_running_worker_says_so_and_exits_0(self):
+        self.mocks["start_worker"].return_value = (dict(self.INFO), False)
+        code, out, _ = run_main(["start", "ds9-a"])
+        self.assertEqual(code, 0)
+        self.assertIn("already running", out)
+        code, out, _ = run_main(["start", "ds9-a", "--json"])
+        self.assertEqual(json.loads(out), self.INFO)
+
+    def test_a_failure_exits_1(self):
+        self.mocks["start_worker"].side_effect = ValueError("no worker ds9-a on this machine or in cloud")
+        code, _, err = run_main(["start", "ds9-a"])
+        self.assertEqual(code, 1)
+        self.assertIn("ds9-a", err)
 
 
 class StopCommandTests(_CliCase):
