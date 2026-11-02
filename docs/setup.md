@@ -70,11 +70,10 @@ Check, from any folder:
 
 ```fish
 ds9 --help
-ds9 ls
 ```
 
-`ds9 ls` prints a table, or `no workers`. It needs sbx signed in (step 3) and
-Tailscale running.
+It prints the list of commands. (`ds9 ls` needs the later steps; step 12
+runs it.)
 
 ## 3. Sign in to sbx and GitHub
 
@@ -134,8 +133,11 @@ rules, such as `api.anthropic.com:443` (the agent needs it).
 ## 5. Tailnet policy: `tag:sbx`
 
 Workers join your tailnet as nodes tagged `tag:sbx`. In the admin console, go
-to **Access controls** and edit the policy file. Add all three parts, merged
-with what is already there:
+to **Access controls** and edit the policy file. Add these three parts to what
+is already there. Don't replace your existing rules: a policy with only the
+rule below would cut your other devices off from each other. If your policy
+uses `grants` instead of `acls`, add the same rule as a grant
+(`{"src": ["autogroup:member"], "dst": ["tag:sbx"], "ip": ["443"]}`).
 
 ```json
 {
@@ -212,12 +214,11 @@ end
 ```
 
 Then check they work. This gets a token, lists your `tag:sbx` nodes, and mints
-one login key without printing it (the key expires unused in 10 minutes). Run
-it from the ds9 checkout:
+one real login key without printing it. The key is single use and expires
+unused in 10 minutes.
 
 ```fish
-cd ~/source/ds9
-env PYTHONPATH=(pwd) python3 -c '
+env PYTHONPATH=$HOME/source/ds9 python3 -c '
 from ds9.run import Runner
 from ds9.tailscale_api import TailscaleAPI
 api = TailscaleAPI.from_keychain(Runner())
@@ -227,9 +228,9 @@ print("minted a login key")
 '
 ```
 
-The first time, macOS asks whether `security` may use the keychain items.
-Choose **Always Allow**. If you don't, the hourly job in step 11 waits on a
-prompt nobody sees and fails after 15 seconds.
+If macOS asks whether `security` may use the keychain items, choose
+**Always Allow**. Otherwise the hourly job in step 11 can wait on a prompt
+nobody sees; ds9 gives up on the keychain after 15 seconds.
 
 If you made a reusable auth key for an earlier version of ds9 (keychain item
 `ds9-tailscale-authkey`), nothing uses it now. Delete the key in the admin
@@ -278,8 +279,10 @@ must be a JSON object, and an unknown key is an error. Example:
 
 ```fish
 mkdir -p ~/.ds9
-echo '{"cloud_ttl": "8h", "max_local_workers": 3}' > ~/.ds9/config.json
+test -e ~/.ds9/config.json; or echo '{"cloud_ttl": "8h", "max_local_workers": 3}' > ~/.ds9/config.json
 ```
+
+That writes the file only if it doesn't exist; edit an existing one instead.
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -364,7 +367,7 @@ ds9 uninstall-sweep
 
 Check: `launchctl print gui/(id -u)/com.ds9.sweep` prints the job.
 
-## 12. Try it
+## 12. Optional: a first run
 
 ```fish
 ds9 create <owner/repo> --json

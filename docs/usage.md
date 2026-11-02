@@ -90,8 +90,8 @@ what is missing.
 ### `ds9 link <host>`
 
 Links the worker to the hub's T3. `create` already does this. Run it again to
-renew a link: links expire after about 30 days, and `ds9 sweep` renews any with
-under 7 days left.
+renew a link: T3 links expire 30 days after linking (`ds9 ls` shows `expired`),
+and `ds9 sweep` renews any with under 7 days left.
 
 ### `ds9 ls`
 
@@ -230,6 +230,28 @@ CLI and its agent context) as a starting point. Rules that matter:
 
 Local kit folders are built on the hub with the `ds9-builder` builder. A cloud
 create uploads them, which is most of its three minutes.
+
+### Notes for kit authors
+
+Found while building the base kits (2026-10-29 to 31):
+- **Hooks see only the env vars they declare.** A lifecycle hook that needs
+  the proxy, the CA or other sandbox variables has to list them. Hooks also
+  get the image's bare `PATH`, without `~/.local/bin` (where `claude` lives),
+  so set `PATH` in the hook.
+- **A credential belongs to one kit.** The base sandbox already owns
+  `github`; a second kit that declares it is a composition conflict.
+- **`t3 pair --tailscale` doesn't work in a sandbox.** It probes the node's
+  own `ts.net` URL, which the egress proxy refuses. The tailnet kit's
+  `ds9-t3-pair` uses plain `t3 pair` and builds the tailnet URL itself.
+- **Tailscale Serve needs Let's Encrypt egress** for its HTTPS certificate;
+  the tailnet kit allows it.
+- **The Claude CLI version is set at create.** Current models need `2.1.293`
+  or later. `docker/sbx-kit-claude:latest` is republished with each release,
+  and the CLI updates itself in the background as long as
+  `downloads.claude.ai` is allowed (the harness kit allows it).
+- **Git identity.** A worker has none unless something sets it. If it has
+  none, `ds9 create` copies the hub's global `user.name` and `user.email`
+  (and warns when the hub has no `user.email`).
 
 ## When something goes wrong
 
