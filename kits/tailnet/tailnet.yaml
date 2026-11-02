@@ -7,15 +7,11 @@
 #     --kit ./kits/harness --kit ./kits/tailnet
 #
 # The auth key never lives in the kit or the sandbox environment (sbx has
-# no custom secret services). Log the node in once, from the host:
-#
-#   op read op://…/tailscale-authkey | sbx exec -i <name> ds9-tailscale-login
+# no custom secret services). `ds9 create` and `ds9 move` mint a short-lived
+# login key and pipe it to `ds9-tailscale-login <hostname>` on stdin, inside
+# the sandbox.
 #
 # Node state persists on a volume, so restarts reconnect without the key.
-#
-# UNVERIFIED: tailscaled must reach the control plane and DERP through the
-# sandbox's TLS-terminating egress proxy (no TUN device, no direct UDP).
-# Step 2 of the plan exists to prove or disprove this.
 schemaVersion: "3"
 displayName: DS9 tailnet
 description: >-
