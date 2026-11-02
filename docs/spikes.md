@@ -159,7 +159,7 @@ Reviewed and accepted by Dylan on 2026-11-01:
 **Tailnet:** ds9 deletes the old node through the Tailscale API, then logs
 the new copy in under the same hostname, using a one-time key minted by the
 same API client. A Tailscale OAuth client on the home laptop does both. The
-setup is in `docs/tailscale-oauth.md`. No secret enters a sandbox except a
+setup is in `docs/setup.md`. No secret enters a sandbox except a
 single-use, 10-minute key.
 
 **Moving to cloud (`ds9 move <host> --to cloud`), with the sandbox running:**
@@ -426,3 +426,211 @@ needed.
   `/usr/libexec/ApplicationFirewall/socketfilterfw --getappblocked
   <sys.executable>`, which prints "is permitted" or "is blocked", and logs a
   clear error if it's blocked.
+
+## Cloning into a linked worker (2026-11-01)
+
+Workbook task: "Spike: clone a repo into a linked worker".
+
+### Setup
+
+- `ao-laptop` was the hub, in a T3 thread in runtime mode "auto".
+- Workers were built with `scripts/provision.sh` (a patched temp copy;
+  see the bug below):
+  - `ds9-sp1-local`, local, with kits cached;
+  - `ds9-sp1-cloud`, cloud, with `--ttl 2h`.
+- The repo was `dgoings/workbook`.
+
+### Worker timings
+
+| Step | Local | Cloud |
+|---|---|---|
+| sandbox create (cloud: kit upload, template, create) | ~6s | 2m06s |
+| tailscaled up | 1s | 2s |
+| tailnet login | 7s | 8s |
+| Serve published | 7s | 6s |
+| first HTTPS 200 (Let's Encrypt cert) | 31s | 34s |
+| link and environment lookup | 13s | 15s |
+| **total** | **65s** | **3m11s** |
+
+The HTTPS wait is the largest fixed cost, about 30s for each new hostname.
+Cloud creation is dominated by uploading the kits.
+
+In cloud, the create warned that:
+- kit storage (`/var/lib/tailscale`, `~/.claude/projects` and so on)
+  isn't provisioned, so those paths live on the sandbox's own disk;
+- Anthropic credentials aren't routed for uploaded kit images.
+
+A delegated task in the cloud worker still ran normally; the cloud secret
+store supplies the auth. The cloud worker has no Git identity
+(`user.email` is empty), so ds9 has to set one.
+
+### `t3_project_clone` from the hub is refused in auto mode
+
+From the hub thread, `t3_project_clone` on the worker's environment
+returned `capability_denied`: "Changing projects or environment settings
+needs a live full-access/default calling thread or a full-access client."
+The tool also only clones; registering is a separate `t3_project_create`.
+
+### The CLI route works and registers the project fully
+
+Inside the worker:
+
+```sh
+git clone https://github.com/dgoings/workbook.git /home/agent/workbook
+t3 project add --base-dir /home/agent/.t3 --title workbook /home/agent/workbook
+# Added project <uuid> (workbook) at /home/agent/workbook.
+```
+
+- Each step takes about 1s locally; both together take 3.5s in cloud,
+  through one `sbx --cloud exec`.
+- The hub's `t3_project_list` on the worker's environment then shows the
+  project with `repositoryIdentity` `github.com/dgoings/workbook`
+  (provider github, remote origin). That's the same registration a T3
+  clone produces.
+- The earlier "half-registered" result most likely came from
+  `project add` without `--base-dir`, which writes to a different data
+  directory than the running server reads.
+- There's no `t3 project list` subcommand. The project ID comes from the
+  `project add` output line, or from the hub's project list tool.
+- `git switch -c ds9/<host>` from outside T3, before any thread starts,
+  is clean.
+
+### Delegating to the cloned project works
+
+`delegate_task` with `target: {environmentId, projectId}` from the
+auto-mode hub thread is allowed. It returns `remoteChild {environmentId,
+threadId}`, and the result arrives as a normal completion. This held for
+both workers. One call failed with `ECONNRESET` and created no thread;
+a retry worked.
+
+### provision.sh bug
+
+The default-name line, `tr -dc … </dev/urandom | head -c 4`, dies with
+SIGPIPE (exit 141) under `set -o pipefail`. It runs before arguments are
+parsed, so `--name` doesn't avoid it. ds9 generates names in Python.
+
+### Decision
+
+**`ds9 create` clones and registers the project itself.** After linking,
+it:
+1. runs `git clone`;
+2. runs `t3 project add --base-dir /home/agent/.t3 --title <repo> <path>`;
+3. switches to the worker branch;
+4. records the project ID from the `project add` output in
+   `/home/agent/.ds9/worker.json`.
+
+All of this goes through `sbx exec`. The orchestrator doesn't need a
+full-access thread, and `ds9 adopt` folds into create. The JSON output
+gains `projectId`, so the orchestrator can delegate straight away.
+
+Create also sets the worker's Git identity, which cloud doesn't supply.
+
+## Delegating to linked workers (2026-11-01)
+
+Workbook task: "Spike: delegate a task from a hub thread to a linked
+worker".
+
+### Setup
+
+- `ao-laptop` was the hub, in an auto-mode T3 thread.
+- The workers came from the clone spike: `ds9-sp1-local` (local, then
+  moved to cloud) and `ds9-sp1-cloud`.
+- Each test task was small and read-only.
+
+### Delegation works, local and cloud
+
+- `delegate_task` with `target: {environmentId, projectId}` runs in the
+  worker. Its result comes back as an ordinary completion notification.
+- The child ran as `agent`, on the worker's branch, with `workbook` on PATH.
+- In cloud, Claude authenticated through the cloud secret store, despite
+  sbx's warning that kit credentials aren't routed for uploaded kit images.
+- One call failed with `ECONNRESET` and created no thread. A retry worked.
+  The orchestrator should check `t3_thread_list` for the worker's project
+  before retrying, so it doesn't start a duplicate.
+
+### Follow-ups run in the same thread
+
+`t3_thread_send` to a finished worker thread starts a new run there (3s)
+in the same checkout and branch. It returns no task ID and sends no
+notification, so the orchestrator reads the thread for the reply.
+
+### A completion isn't always the final answer
+
+- The worker's Claude Code blocks a foreground `sleep`, so the child ran it
+  in the background and ended its turn to wait.
+- Each background completion then woke a new run. The task finished over 4
+  runs.
+- The hub got one completion notification, carrying an interim "waiting
+  for the background task" message. It arrived only after the final run,
+  and the final answer wasn't in it.
+
+So a completion means the worker's turn ended, not that its task is done.
+After a completion the orchestrator reads the worker thread. It needs
+`activeRunId` to be null and the last assistant message to be a final
+answer, not an interim "waiting" one. Task text should ask workers to run
+long commands in the foreground, with a timeout, and to end only with the
+final answer.
+
+### Stopping a worker mid-task
+
+- `sbx stop` returned at once. The hub's delegation status stayed `running`
+  with no error, so the hub can't see a stopped worker through T3. Live sbx
+  state (`ds9 ls`) shows it.
+- `sbx start` took 2s, and HTTPS was back 12s later. Tailscale login, Serve
+  and the hub's link all survived without re-pairing.
+- After the restart, T3 started a new run in the thread by itself. The
+  agent noticed its background command had been killed, restarted it, and
+  finished the task.
+
+### Moving a worker mid-task
+
+This used a raw `sbx move --to cloud`, without ds9's steps:
+- The move took 1m37s.
+- The copy arrived logged out of the tailnet, because `/var/lib/tailscale`
+  is a volume and volumes don't travel (as the move spike found).
+- After the old node was deleted and the copy logged in again with a minted
+  key (Task 3's API client, used live), Serve came back by itself.
+  `ds9-t3-serve` waits for a login, then starts `t3 serve`. HTTPS answered
+  about 40s after login.
+- The hub's link showed `reachable`, with the same `environmentId`, without
+  re-linking. **A link survives a move.**
+
+What happened to the thread:
+- The in-flight run was marked `cancelled` when `t3 serve` restarted in
+  cloud.
+- T3 started a new run, which failed in 1.5s. A follow-up failed too.
+- `~/.claude/projects` was empty, the same "No conversation found" cause as
+  in the move spike.
+- The hub's delegation status still said `running`. Its failure
+  notification ("No conversation found with session ID …") arrived only
+  after the follow-up failed.
+- A **new** delegation to the moved worker worked at once, on the same
+  branch.
+
+### Re-linking renews a link
+
+Running `t3 environment link` again on a linked worker, with a fresh code:
+- exits 0;
+- keeps the `environmentId`;
+- renews the expiry to 30 days from then.
+
+So `ds9 link` is idempotent and is also how a link is renewed before it
+expires. The link label defaults to the worker server's own name (the sbx
+ID for cloud workers), so ds9 reports the host itself.
+
+### Decision
+
+- **Delegation to sandboxes is ordinary `delegate_task`.** The
+  `ds9-subagents` skill teaches the extra checks:
+  - after a completion, read the worker thread and check it's really
+    finished;
+  - after a stop or a move, don't trust the delegation's status; read the
+    thread;
+  - if the thread failed after a move, delegate again in a new thread,
+    with the task and what was already done;
+  - after a transport error, check for an existing thread before retrying.
+- **`ds9 move` must carry the Claude folders.** That's already in the move
+  design (pack before, unpack after), and it's what lets a thread continue
+  after a move. Without it, re-delegating is the fallback.
+- **`ds9 link` renews links.** `ds9 ls` shows each link's expiry, and sweep
+  renews any link with under 7 days left (my call).
