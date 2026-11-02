@@ -145,7 +145,7 @@ class PlanLeftoverTests(unittest.TestCase):
         self.assertIn("cloud", actions[0].reason)
 
     def test_an_unused_move_template_is_removed(self):
-        actions = plan(templates=[{"id": "tmpl_1", "name": "moved-%s-0123abcd4567" % A}])
+        actions = plan(templates=[{"id": "tmpl_1", "name": "moved-%s-0123abcd4567" % A, "created_at": ago(hours=2)}])
         self.assertEqual(kinds(actions), [("remove_template", "tmpl_1")])
         self.assertEqual(actions[0].side, "cloud")
 
@@ -165,10 +165,28 @@ class PlanLeftoverTests(unittest.TestCase):
                 worker(A, last_turn=ago(hours=9)),
             ],
             sources=[{"host": "ds9-src-1111", "sbx_name": "ds9-src-1111", "side": "local", "status": "stopped"}],
-            templates=[{"id": "tmpl_1", "name": "moved-%s-aa" % A}],
+            templates=[{"id": "tmpl_1", "name": "moved-%s-aa" % A, "created_at": ago(hours=2)}],
         )
         self.assertEqual([a.kind for a in actions],
                          ["stop", "renew", "remove", "remove_source", "remove_template"])
+
+
+class PlanTemplateAgeTests(unittest.TestCase):
+    NAME = "moved-%s-0123abcd4567" % A
+
+    def test_a_template_under_an_hour_old_is_left_for_the_move_in_progress(self):
+        for age in (timedelta(0), timedelta(minutes=59, seconds=59)):
+            self.assertEqual(plan(templates=[{"id": "tmpl_1", "name": self.NAME, "created_at": NOW - age}]), [],
+                             age)
+
+    def test_a_template_an_hour_old_or_more_is_removed(self):
+        for age in (timedelta(hours=1), timedelta(days=3)):
+            self.assertEqual(kinds(plan(templates=[{"id": "tmpl_1", "name": self.NAME, "created_at": NOW - age}])),
+                             [("remove_template", "tmpl_1")], age)
+
+    def test_a_template_of_unknown_age_is_kept(self):
+        self.assertEqual(plan(templates=[{"id": "tmpl_1", "name": self.NAME, "created_at": None}]), [])
+        self.assertEqual(plan(templates=[{"id": "tmpl_1", "name": self.NAME}]), [])
 
 
 class PlanHandMadeTests(unittest.TestCase):
@@ -182,10 +200,10 @@ class PlanHandMadeTests(unittest.TestCase):
             worker("ds9-sp1-cloud", side="cloud", status="stopped", created_at=old),
         ]
         sources = [{"host": "ds9-tail", "sbx_name": "ds9-tail", "side": "local", "status": "stopped"}]
-        templates = [{"id": "tmpl_1", "name": "moved-ds9-tail-0123abcd4567"},
-                     {"id": "tmpl_2", "name": "moved-ds9-move-spike-0123abcd"},
-                     {"id": "tmpl_3", "name": "moved-"},
-                     {"id": "tmpl_4", "name": None}]
+        templates = [{"id": "tmpl_1", "name": "moved-ds9-tail-0123abcd4567", "created_at": ago(hours=2)},
+                     {"id": "tmpl_2", "name": "moved-ds9-move-spike-0123abcd", "created_at": ago(hours=2)},
+                     {"id": "tmpl_3", "name": "moved-", "created_at": ago(hours=2)},
+                     {"id": "tmpl_4", "name": None, "created_at": ago(hours=2)}]
         self.assertEqual(plan(workers, sources, templates), [])
 
     def test_a_generated_name_is_acted_on(self):
@@ -194,7 +212,7 @@ class PlanHandMadeTests(unittest.TestCase):
 
     def test_a_template_of_a_generated_name_is_acted_on(self):
         for name in ("moved-ds9-workbook-ab12-0123abcd4567", "moved-ds9-workbook-ab12"):
-            self.assertEqual(kinds(plan(templates=[{"id": "tmpl_1", "name": name}])),
+            self.assertEqual(kinds(plan(templates=[{"id": "tmpl_1", "name": name, "created_at": ago(hours=2)}])),
                              [("remove_template", "tmpl_1")], name)
 
 
@@ -457,8 +475,8 @@ class HandMadeSandboxTests(unittest.TestCase):
                    row("ds9-move-spike", "stopped", last_used_at=old)],
             cloud=[row("ds9-tail", "running", created=ago(days=30)),
                    row("ds9-sp1-cloud", "stopped", created=ago(days=30), expires_at=old, template="tmpl_s")],
-            templates=[{"id": "tmpl_h", "name": "moved-ds9-tail-0123abcd4567"},
-                       {"id": "tmpl_s", "name": "moved-ds9-sp1-cloud-0123abcd4567"}],
+            templates=[{"id": "tmpl_h", "name": "moved-ds9-tail-0123abcd4567", "created_at": iso(ago(hours=2))},
+                       {"id": "tmpl_s", "name": "moved-ds9-sp1-cloud-0123abcd4567", "created_at": iso(ago(hours=2))}],
             envs=[env("ds9-tail", expires=ago(days=1))],
             threads={"ds9-tail": [thread(updated=ago(hours=30))]},
         )
@@ -575,15 +593,27 @@ class RemovalTests(unittest.TestCase):
         self.assertEqual(runner.called("sbx", "--cloud", "rm"), [])
 
     def test_an_unused_move_template_is_removed(self):
-        runner = world(templates=[{"id": "tmpl_old", "name": "moved-%s-0123abcd4567" % A}])
+        runner = world(templates=[{"id": "tmpl_old", "name": "moved-%s-0123abcd4567" % A, "created_at": iso(ago(hours=2))}])
         result = sweep_(runner)
         self.assertEqual([(a.kind, a.sbx_name, a.side, a.done) for a in result.actions],
                          [("remove_template", "tmpl_old", "cloud", True)])
         self.assertEqual(len(runner.called("sbx", "--cloud", "template", "rm", "--force", "tmpl_old")), 1)
 
+    def test_a_young_or_undated_template_is_kept_and_an_old_one_removed(self):
+        runner = world(templates=[
+            {"id": "tmpl_young", "name": "moved-%s-0123abcd4567" % A, "created_at": iso(ago(minutes=30))},
+            {"id": "tmpl_undated", "name": "moved-%s-0123abcd4567" % B},
+            {"id": "tmpl_bad", "name": "moved-%s-0123abcd4567" % B, "created_at": "yesterday"},
+            {"id": "tmpl_old", "name": "moved-%s-0123abcd4567" % C, "created_at": iso(ago(hours=2))},
+        ])
+        result = sweep_(runner)
+        self.assertEqual([(a.kind, a.sbx_name) for a in result.actions], [("remove_template", "tmpl_old")])
+        self.assertEqual(result.warnings, [])
+        self.assertEqual([c[0][-1] for c in runner.called("sbx", "--cloud", "template", "rm")], ["tmpl_old"])
+
     def test_a_template_a_sandbox_uses_is_kept(self):
         runner = world(cloud=[row(A, "running", template="tmpl_used")],
-                       templates=[{"id": "tmpl_used", "name": "moved-%s-0123abcd4567" % A}])
+                       templates=[{"id": "tmpl_used", "name": "moved-%s-0123abcd4567" % A, "created_at": iso(ago(hours=2))}])
         self.assertEqual(sweep_(runner).actions, [])
 
     def test_a_removal_error_skips_that_worker_and_names_it(self):
@@ -642,7 +672,7 @@ class RemovalTests(unittest.TestCase):
     def test_a_cloud_removal_end_to_end_frees_the_node_unlinks_and_removes_the_template(self):
         runner = world(
             cloud=[row(A, "stopped", created=ago(hours=30), template="tmpl_1")],
-            templates=[{"id": "tmpl_1", "name": "moved-%s-0123abcd4567" % A}],
+            templates=[{"id": "tmpl_1", "name": "moved-%s-0123abcd4567" % A, "created_at": iso(ago(hours=2))}],
             envs=[env(A)],
         )
         api = FakeAPI()
@@ -700,6 +730,32 @@ class RenewTests(unittest.TestCase):
         self.assertEqual([(a.sbx_name, a.done) for a in result.actions], [(A, False), (B, True)])
         self.assertIn("pairing failed", result.actions[0].error)
         self.assertEqual(len([w for w in result.warnings if A in w]), 1)
+
+    def test_a_worker_that_stopped_before_its_renewal_is_not_renewed(self):
+        # The survey saw it running; by the action it is stopped, and `link` would start it.
+        listings = [ok(json.dumps([row(A)])), ok(json.dumps([row(A)])),
+                    ok(json.dumps([row(A, "stopped", last_used_at=iso(ago(hours=1)))]))]
+        runner = world(local=[row(A)], envs=[env(A, expires=ahead(days=1))],
+                       threads={A: [thread(updated=ago(hours=1))]},
+                       extra=[(["sbx", "ls"], lambda argv, stdin: listings.pop(0) if len(listings) > 1 else listings[0])])
+        link = mock.Mock()
+        with mock.patch.object(sweep, "link", link):
+            result = sweep_(runner)
+        link.assert_not_called()
+        self.assertEqual([(a.kind, a.done) for a in result.actions], [("renew", False)])
+        self.assertIn("stopped now", result.actions[0].error)
+        self.assertTrue(any(A in w for w in result.warnings))
+
+    def test_a_worker_gone_before_its_renewal_is_not_renewed(self):
+        listings = [ok(json.dumps([row(A)])), ok(json.dumps([row(A)])), ok("[]")]
+        runner = world(local=[row(A)], envs=[env(A, expires=ahead(days=1))],
+                       threads={A: [thread(updated=ago(hours=1))]},
+                       extra=[(["sbx", "ls"], lambda argv, stdin: listings.pop(0) if len(listings) > 1 else listings[0])])
+        link = mock.Mock()
+        with mock.patch.object(sweep, "link", link):
+            result = sweep_(runner)
+        link.assert_not_called()
+        self.assertIn("gone", result.actions[0].error)
 
     def test_a_worker_idle_stopped_in_this_sweep_is_not_renewed(self):
         runner = world(local=[row(A)], envs=[env(A, expires=ahead(days=1))],
@@ -872,7 +928,7 @@ class BoundedCallTests(unittest.TestCase):
 
     def test_stop_and_template_removal_are_bounded_too(self):
         runner = world(local=[row(A)], threads={A: [thread(updated=ago(hours=9))]},
-                       templates=[{"id": "tmpl_old", "name": "moved-%s-0123abcd4567" % B}])
+                       templates=[{"id": "tmpl_old", "name": "moved-%s-0123abcd4567" % B, "created_at": iso(ago(hours=2))}])
         sweep_(runner)
         self.assertEqual(runner.timeouts[("sbx", "stop", A)], 300)
         self.assertEqual(runner.timeouts[("sbx", "--cloud", "template", "rm", "--force", "tmpl_old")], 300)
@@ -956,7 +1012,7 @@ class DryRunTests(unittest.TestCase):
             local=[row(A), row(B, "stopped", last_used_at=iso(ago(hours=100))),
                    row(C, "stopped", last_used_at=iso(ago(hours=1)))],
             cloud=[row(C, "running"), row("ds9-delta-0a1b", "stopped", created=ago(hours=40))],
-            templates=[{"id": "tmpl_old", "name": "moved-%s-0123abcd4567" % C}],
+            templates=[{"id": "tmpl_old", "name": "moved-%s-0123abcd4567" % C, "created_at": iso(ago(hours=2))}],
             envs=[env(A, expires=ahead(days=1))],
             threads={A: [thread(updated=ago(hours=9))]},
         )

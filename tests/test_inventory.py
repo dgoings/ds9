@@ -225,12 +225,13 @@ class LeftoverTests(unittest.TestCase):
             metas={("cloud", "ds9-c"): meta("ds9-c")},
             templates=[
                 {"id": "tmpl_used", "name": "moved-ds9-c-1a2b"},
-                {"id": "tmpl_old", "name": "moved-ds9-gone-3c4d"},
+                {"id": "tmpl_old", "name": "moved-ds9-gone-3c4d", "created_at": "2026-11-01T22:39:17.434618Z"},
                 {"id": "tmpl_kit", "name": "kit3src-sbx-kit-set-abc"},
             ],
         )
         result, _ = quiet_survey(runner, FakeAPI())
-        self.assertEqual(result["templates"], [{"id": "tmpl_old", "name": "moved-ds9-gone-3c4d"}])
+        self.assertEqual(result["templates"], [{"id": "tmpl_old", "name": "moved-ds9-gone-3c4d",
+                                                    "created_at": "2026-11-01T22:39:17.434618Z"}])
 
 
 class DegradingTests(unittest.TestCase):

@@ -33,6 +33,8 @@ from ds9.worker import find_worker, read_meta
 
 # Renew a link that expires within this long.
 RENEW_WITHIN = timedelta(days=7)
+# A `moved-*` template this young may belong to a move still in progress.
+TEMPLATE_MIN_AGE = timedelta(hours=1)
 # Seconds to wait for worker.json, and for one `t3 thread list`, inside a sandbox.
 META_TIMEOUT = 15
 THREAD_TIMEOUT = 30
@@ -120,7 +122,8 @@ def plan_sweep(
     ``inventory`` is ``{"workers": [...], "sources": [...], "templates": [...]}``.
     A worker is ``{host, sbx_name, side, status, busy, last_turn, stopped_since,
     created_at, link_expires}`` with times as aware datetimes or None (unknown).
-    A source is ``{host, sbx_name}``; a template is ``{id, name}``. Anything
+    A source is ``{host, sbx_name}``; a template is ``{id, name, created_at}``
+    (a datetime, or None if unknown). Anything
     whose name isn't one ds9 generated is ignored. An unknown time never
     causes a stop or a removal. A host that has a local worker (not a move
     source) and a cloud sandbox too is left alone on both sides, with a
@@ -164,9 +167,18 @@ def plan_sweep(
     templates = [
         Action("remove_template", t["name"], t["id"], "cloud", "unused move template %s" % t["name"])
         for t in sorted(inventory.get("templates", []), key=lambda t: t.get("name") or "")
-        if _MOVED_TEMPLATE_RE.fullmatch(t.get("name") or "") and t.get("id")
+        if _MOVED_TEMPLATE_RE.fullmatch(t.get("name") or "") and t.get("id") and _old_enough(t, now)
     ]
     return stops + renews + removes + sources + templates
+
+
+def _old_enough(template: Dict[str, Any], now: datetime) -> bool:
+    """A move creates its template before the sandbox that uses it, so a young one may be in use.
+
+    An unknown age counts as young.
+    """
+    created = template.get("created_at")
+    return created is not None and now - created >= TEMPLATE_MIN_AGE
 
 
 def _is_worker(name: Any) -> bool:
@@ -358,7 +370,8 @@ def _build_inventory(cfg: Config, runner, now: datetime, warn: "_Warnings") -> D
         workers.append(item)
 
     sources = [s for s in found["sources"] if _is_worker(s["sbx_name"])]
-    return {"workers": workers, "sources": sources, "templates": found["templates"]}
+    templates = [dict(t, created_at=_parse_time(t.get("created_at"))) for t in found["templates"]]
+    return {"workers": workers, "sources": sources, "templates": templates}
 
 
 def _stopped_times(item: Dict[str, Any], row: Dict[str, Any], now: datetime, warn: Callable[[str], None]) -> None:
@@ -457,18 +470,19 @@ def _execute(cfg: Config, runner, api, action: Action, warn: Callable[[str], Non
 def _recheck(cfg: Config, runner, action: Action) -> Optional[str]:
     """Why the action must not run now, or None. State may have changed since the survey.
 
-    A stop needs its sandbox still running. A removal or a source removal needs it
+    A stop or a renewal needs its sandbox still running (``link`` would start a
+    stopped one). A removal or a source removal needs it
     still stopped, and ``remove_worker`` (which resolves the host itself, preferring
     a running local sandbox) must resolve to exactly this sandbox.
     """
-    if action.kind not in ("stop", "remove", "remove_source"):
+    if action.kind not in ("stop", "renew", "remove", "remove_source"):
         return None
     rows = Sbx(runner, action.side).ls()
     row = next((r for r in rows if r.get("name") == action.sbx_name), None)
     if row is None:
         return "%s sandbox %s is gone" % (action.side, action.sbx_name)
     status = row.get("status")
-    if action.kind == "stop":
+    if action.kind in ("stop", "renew"):
         return None if status == "running" else "%s is %s now, not running" % (action.sbx_name, status)
     if status not in STOPPED_STATUSES:
         return "%s is %s now, not stopped" % (action.sbx_name, status)

@@ -224,7 +224,7 @@ def _move_templates(runner, cloud_rows: List[Dict[str, Any]], warn: Warn) -> Lis
         return []
     in_use = {row.get("template") for row in cloud_rows}
     return [
-        {"id": t.get("id"), "name": t.get("name")}
+        {"id": t.get("id"), "name": t.get("name"), "created_at": t.get("created_at")}
         for t in templates
         if (t.get("name") or "").startswith("moved-") and t.get("id") not in in_use
     ]
