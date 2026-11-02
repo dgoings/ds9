@@ -1,5 +1,6 @@
 """The ``ds9`` command line."""
 import argparse
+import os
 import sys
 import time
 from typing import Dict, List, Optional
@@ -8,14 +9,16 @@ from ds9 import qr
 from ds9.config import load_config
 from ds9.create import LazyTailscaleAPI, create_worker, link, worker_url
 from ds9.inventory import format_ls, survey
+from ds9.launchd import DEFAULT_PYTHON, install_sweep, repo_root, uninstall_sweep
 from ds9.manage import DEFAULT_DEVICE, PAIR_TTL, pair_worker, remove_worker, stop_worker
 from ds9.move import move_to_cloud
 from ds9.output import emit
 from ds9.run import Runner
+from ds9.sweep import run_sweep
 from ds9.tailscale_api import TailscaleAPI
 
-COMMANDS = ["create", "link", "ls", "pair", "move", "stop", "rm", "sweep"]
-IMPLEMENTED = ["create", "link", "ls", "pair", "move", "stop", "rm"]
+COMMANDS = ["create", "link", "ls", "pair", "move", "stop", "rm", "sweep", "install-sweep", "uninstall-sweep"]
+IMPLEMENTED = list(COMMANDS)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -66,6 +69,18 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("rm", help="back up and remove a worker, its tailnet node and its link")
     p.add_argument("host")
     p.add_argument("--force", action="store_true", help="remove without a backup, losing unsaved work")
+    p.add_argument("--json", action="store_true", help="machine-readable output")
+
+    p = sub.add_parser("sweep", help="stop idle workers and remove finished ones (the hourly job runs this)")
+    p.add_argument("--dry-run", action="store_true", help="print what would happen; change nothing")
+    p.add_argument("--json", action="store_true", help="machine-readable output: {actions, warnings}")
+
+    p = sub.add_parser("install-sweep", help="install and load the hourly sweep job (launchd)")
+    p.add_argument("--dry-run", action="store_true", help="print the job file and the commands; change nothing")
+    p.add_argument("--json", action="store_true", help="machine-readable output")
+
+    p = sub.add_parser("uninstall-sweep", help="unload and delete the hourly sweep job")
+    p.add_argument("--dry-run", action="store_true", help="print the commands; change nothing")
     p.add_argument("--json", action="store_true", help="machine-readable output")
     return parser
 
@@ -164,7 +179,44 @@ def _rm(args) -> int:
     return 0 if report.ok else 1
 
 
-_HANDLERS = {"create": _create, "link": _link, "ls": _ls, "pair": _pair, "move": _move, "stop": _stop, "rm": _rm}
+def _sweep(args) -> int:
+    cfg = load_config()
+    runner = Runner()
+    result = run_sweep(cfg, runner, _lazy_api(runner), dry_run=args.dry_run)
+    # A failure on one worker is a warning in the result; only a sweep that couldn't run exits 1.
+    emit(result.to_dict(), args.json, result.text())
+    return 0
+
+
+def _commands_text(commands) -> str:
+    return "\n".join("  " + " ".join(c) for c in commands)
+
+
+def _install_sweep(args) -> int:
+    done = install_sweep(Runner(), repo=repo_root(), path=os.environ.get("PATH", ""),
+                         home=os.path.expanduser("~"), uid=os.getuid(), python=DEFAULT_PYTHON,
+                         dry_run=args.dry_run)
+    if args.dry_run:
+        text = "%s\n\nWould write %s and run:\n%s\n(bootout runs only if the job is already loaded)" % (
+            done["content"].rstrip(), done["plist"], _commands_text(done["commands"]))
+    else:
+        text = "installed and loaded %s\nIt runs `ds9 sweep` every hour; the log is ~/.ds9/log/sweep.log" % done["plist"]
+    emit(done, args.json, text)
+    return 0
+
+
+def _uninstall_sweep(args) -> int:
+    done = uninstall_sweep(Runner(), home=os.path.expanduser("~"), uid=os.getuid(), dry_run=args.dry_run)
+    if args.dry_run:
+        text = "Would run:\n" + _commands_text(done["commands"])
+    else:
+        text = ("removed %s" if done["removed"] else "nothing to remove at %s") % done["plist"]
+    emit(done, args.json, text)
+    return 0
+
+
+_HANDLERS = {"create": _create, "link": _link, "ls": _ls, "pair": _pair, "move": _move, "stop": _stop, "rm": _rm,
+             "sweep": _sweep, "install-sweep": _install_sweep, "uninstall-sweep": _uninstall_sweep}
 
 
 def main(argv: Optional[List[str]] = None) -> int:

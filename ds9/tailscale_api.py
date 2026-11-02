@@ -23,6 +23,8 @@ SECRET_ITEM = "ds9-tailscale-oauth-secret"
 # Refresh the access token this long before it expires.
 _TOKEN_MARGIN = 60.0
 _BODY_LIMIT = 300
+# Seconds to wait for one `security find-generic-password`.
+_KEYCHAIN_TIMEOUT = 15
 # Anything shaped like a Tailscale key or token (api, auth, client).
 _KEY_RE = re.compile(r"tskey-[A-Za-z0-9_-]+")
 
@@ -228,8 +230,18 @@ class TailscaleAPI:
 
 
 def _keychain(runner, item: str) -> str:
-    """Read one generic password. Failure never includes the command's output."""
-    result = runner.run(["security", "find-generic-password", "-s", item, "-w"], check=False)
+    """Read one generic password. Failure never includes the command's output.
+
+    Bounded: a locked keychain can wait on a prompt nobody sees, and the
+    sweep runs from launchd.
+    """
+    result = runner.run(["security", "find-generic-password", "-s", item, "-w"], check=False,
+                        timeout=_KEYCHAIN_TIMEOUT)
+    if result.code == 124:  # Runner's code for a timeout
+        raise RuntimeError(
+            "reading keychain item %r timed out after %ds (is the keychain locked?)"
+            % (item, _KEYCHAIN_TIMEOUT)
+        )
     value = result.stdout.strip() if result.code == 0 else ""
     if not value:
         raise RuntimeError(

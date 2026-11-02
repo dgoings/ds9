@@ -13,7 +13,8 @@ from ds9.move import MoveError
 from ds9.run import CommandError, Result
 from tests.sticky import StickyRunner
 
-STUBS = [c for c in COMMANDS if c not in ("create", "link", "ls", "pair", "move", "stop", "rm")]
+STUBS = [c for c in COMMANDS if c not in ("create", "link", "ls", "pair", "move", "stop", "rm", "sweep",
+                                          "install-sweep", "uninstall-sweep")]
 DESCRIPTION = {
     "host": "ds9-workbook-ab12", "sbx_name": "ds9-workbook-ab12", "side": "local",
     "url": "https://ds9-workbook-ab12.tail.ts.net", "environmentId": "env-1",
@@ -31,8 +32,10 @@ def run_main(argv):
 class StubTests(unittest.TestCase):
     def test_commands_not_built_yet_are_stubs_exiting_2(self):
         self.assertEqual(
-            COMMANDS, ["create", "link", "ls", "pair", "move", "stop", "rm", "sweep"]
+            COMMANDS, ["create", "link", "ls", "pair", "move", "stop", "rm", "sweep", "install-sweep",
+                       "uninstall-sweep"]
         )
+        self.assertEqual(STUBS, [])
         for cmd in STUBS:
             for extra in ([], ["--json"]):
                 code, _, err = run_main([cmd] + extra)
@@ -351,3 +354,82 @@ class MoveCommandTests(_CliCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SweepCommandTests(_CliCase):
+    def result(self, dry_run=False):
+        from ds9.sweep import Action, SweepResult
+        stop = Action("stop", "ds9-a-ab12", "ds9-a-ab12", "local", "idle 5h (threshold 4h)", done=not dry_run)
+        gone = Action("remove", "ds9-b-cd34", "ds9-b-cd34", "local", "stopped 80h (limit 72h)",
+                      error="could not back up ds9-b-cd34")
+        return SweepResult([stop, gone], ["ds9-b-cd34: could not back up"], dry_run=dry_run)
+
+    def patches(self):
+        return dict(BASE, run_sweep={"return_value": self.result()})
+
+    def test_text_prints_a_line_per_action_and_the_warnings(self):
+        code, out, _ = run_main(["sweep"])
+        self.assertEqual(code, 0)  # a per-worker failure is a warning, not an exit code
+        self.assertIn("stop ds9-a-ab12: idle 5h (threshold 4h)", out)
+        self.assertIn("warning: ds9-b-cd34: could not back up", out)
+
+    def test_json_has_actions_and_warnings(self):
+        code, out, _ = run_main(["sweep", "--json"])
+        self.assertEqual(code, 0)
+        data = json.loads(out)
+        self.assertEqual(sorted(data), ["actions", "warnings"])
+        self.assertEqual(data["actions"][0]["kind"], "stop")
+
+    def test_dry_run_is_passed_on(self):
+        run_main(["sweep"])
+        self.assertFalse(self.mocks["run_sweep"].call_args[1]["dry_run"])
+        self.mocks["run_sweep"].return_value = self.result(dry_run=True)
+        code, out, _ = run_main(["sweep", "--dry-run"])
+        self.assertEqual(code, 0)
+        self.assertTrue(self.mocks["run_sweep"].call_args[1]["dry_run"])
+        self.assertIn("[dry run] stop ds9-a-ab12", out)
+
+    def test_a_sweep_that_cannot_run_exits_1(self):
+        self.mocks["run_sweep"].side_effect = CommandError(["sbx", "ls", "--json"], Result(1, "", "no daemon"))
+        code, out, err = run_main(["sweep"])
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("no daemon", err)
+
+
+class InstallSweepCommandTests(_CliCase):
+    DONE = {"plist": "/h/Library/LaunchAgents/com.ds9.sweep.plist", "content": "<plist/>", "written": True,
+            "loaded": True, "commands": [["launchctl", "bootstrap", "gui/501", "/h/x.plist"]]}
+
+    def patches(self):
+        return dict(BASE, install_sweep={"return_value": dict(self.DONE)},
+                    uninstall_sweep={"return_value": {"plist": "/h/x.plist", "removed": True,
+                                                      "commands": [["launchctl", "bootout", "gui/501/com.ds9.sweep"]]}})
+
+    def test_install_passes_the_path_of_this_shell(self):
+        with mock.patch.dict("os.environ", {"PATH": "/opt/homebrew/bin:/usr/bin"}):
+            code, out, _ = run_main(["install-sweep"])
+        self.assertEqual(code, 0)
+        kwargs = self.mocks["install_sweep"].call_args[1]
+        self.assertEqual(kwargs["path"], "/opt/homebrew/bin:/usr/bin")
+        self.assertFalse(kwargs["dry_run"])
+        self.assertTrue(kwargs["repo"].endswith("ds9-build") or kwargs["repo"].endswith("ds9"))
+        self.assertIn("com.ds9.sweep.plist", out)
+
+    def test_dry_run_prints_the_plist_and_the_commands(self):
+        self.mocks["install_sweep"].return_value = dict(self.DONE, written=False, loaded=False,
+                                                        content="<plist>FILLED</plist>")
+        code, out, _ = run_main(["install-sweep", "--dry-run"])
+        self.assertEqual(code, 0)
+        self.assertTrue(self.mocks["install_sweep"].call_args[1]["dry_run"])
+        self.assertIn("<plist>FILLED</plist>", out)
+        self.assertIn("launchctl bootstrap gui/501 /h/x.plist", out)
+
+    def test_json(self):
+        code, out, _ = run_main(["install-sweep", "--json"])
+        self.assertEqual(json.loads(out)["plist"], self.DONE["plist"])
+
+    def test_uninstall(self):
+        code, out, _ = run_main(["uninstall-sweep", "--dry-run", "--json"])
+        self.assertEqual(code, 0)
+        self.assertTrue(self.mocks["uninstall_sweep"].call_args[1]["dry_run"])
+        self.assertTrue(json.loads(out)["removed"])

@@ -223,6 +223,30 @@ class KeychainTests(unittest.TestCase):
         self.assertIn("tag:sbx", msg)
         self.assertNotIn("tailscale-oauth.md", msg)
 
+    def test_every_keychain_read_has_a_timeout(self):
+        # A locked keychain can sit on a prompt; a launchd job must not hang on it.
+        timeouts = []
+
+        class Spy(FakeRunner):
+            def run(self, argv, **kw):
+                timeouts.append(kw.get("timeout"))
+                return super().run(argv, **kw)
+
+        runner = Spy([
+            (["security", "find-generic-password", "-s", self.ID_ITEM, "-w"], Result(0, "the-id\n", "")),
+            (["security", "find-generic-password", "-s", self.SECRET_ITEM, "-w"], Result(0, SECRET + "\n", "")),
+        ])
+        TailscaleAPI.from_keychain(runner, http=FakeHTTP([]))
+        self.assertEqual(timeouts, [15, 15])
+
+    def test_a_timed_out_read_says_so_instead_of_claiming_the_item_is_missing(self):
+        runner = self.runner(Result(124, "", "timed out after 15s"), Result(0, SECRET, ""))
+        with self.assertRaises(RuntimeError) as cm:
+            TailscaleAPI.from_keychain(runner)
+        self.assertIn("timed out", str(cm.exception))
+        self.assertIn("locked", str(cm.exception))
+        self.assertNotIn("add-generic-password", str(cm.exception))
+
     def test_empty_item_counts_as_missing(self):
         runner = self.runner(Result(0, "\n", ""), Result(0, SECRET, ""))
         with self.assertRaises(RuntimeError) as cm:
