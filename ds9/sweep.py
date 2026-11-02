@@ -15,24 +15,35 @@ belong to them. Hand-made sandboxes such as ``ds9-tail`` are left alone.
 """
 from __future__ import annotations
 
+import fcntl
+import os
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from ds9.config import Config
+from ds9.config import Config, ds9_home
 from ds9.create import _WORKER_NAME_RE, link
 from ds9.inventory import survey
 from ds9.manage import RemoveError, remove_worker
 from ds9.move import _parse_time
+from ds9.run import Result
 from ds9.tools import ExecRunner, Sbx, T3
-from ds9.worker import read_meta
+from ds9.worker import find_worker, read_meta
 
 # Renew a link that expires within this long.
 RENEW_WITHIN = timedelta(days=7)
 # Seconds to wait for worker.json, and for one `t3 thread list`, inside a sandbox.
 META_TIMEOUT = 15
 THREAD_TIMEOUT = 30
+# Default seconds for a host-side call that sets none: listings, and everything else
+# (`sbx rm`, `sbx stop`, a backup's pushes).
+LISTING_TIMEOUT = 60
+ACTION_TIMEOUT = 300
+# The only sandbox statuses the sweep treats as "not running, so removable".
+STOPPED_STATUSES = frozenset({"stopped"})
+LOCK_NAME = "sweep.lock"
+LOCKED_MESSAGE = "another sweep is running"
 
 # `moved-<sandbox name>-<hash>`, for a sandbox name ds9 generated.
 _MOVED_TEMPLATE_RE = re.compile(r"^moved-ds9-[a-z0-9-]+-[a-z0-9]{4}(?:-[a-z0-9]+)?$")
@@ -74,11 +85,14 @@ class SweepResult:
     actions: List[Action] = field(default_factory=list)
     warnings: List[str] = field(default_factory=list)
     dry_run: bool = False
+    locked: bool = False
 
     def to_dict(self) -> Dict[str, Any]:
         return {"actions": [a.to_dict() for a in self.actions], "warnings": list(self.warnings)}
 
     def text(self) -> str:
+        if self.locked:
+            return LOCKED_MESSAGE
         lines = []
         for a in self.actions:
             line = "%s %s: %s" % (_VERBS.get(a.kind, a.kind), a.host, a.reason)
@@ -177,7 +191,7 @@ def _span(delta: timedelta) -> str:
 
 def _removal(cfg: Config, w: Dict[str, Any], now: datetime) -> Optional[Action]:
     side = w["side"]
-    if side == "local" and w["status"] != "stopped":
+    if w["status"] not in STOPPED_STATUSES:
         return None
     stopped_since = w.get("stopped_since")
     if stopped_since is not None and now - stopped_since >= timedelta(hours=cfg.stopped_max_age_hours):
@@ -211,6 +225,27 @@ class _Warnings(list):
             self.append(message)
 
 
+class _BoundedRunner:
+    """Wraps a runner so no host-side call can hang the job: a call that sets no
+    timeout gets 60s for a listing and 300s otherwise. A call that times out
+    comes back as code 124, which fails that step."""
+
+    def __init__(self, runner):
+        self._runner = runner
+
+    def run(self, argv, *, input=None, check=True, cwd=None, env=None, timeout=None) -> Result:
+        if timeout is None:
+            timeout = LISTING_TIMEOUT if _is_listing(argv) else ACTION_TIMEOUT
+        return self._runner.run(argv, input=input, check=check, cwd=cwd, env=env, timeout=timeout)
+
+
+def _is_listing(argv: List[str]) -> bool:
+    rest = argv[2:] if argv[:2] == ["sbx", "--cloud"] else argv[1:] if argv[:1] == ["sbx"] else None
+    if rest is not None:
+        return rest[:1] == ["ls"] or rest[:2] == ["template", "ls"]
+    return argv[:2] == ["tailscale", "status"] or argv[1:3] == ["environment", "list"]
+
+
 class _BoundedExec(ExecRunner):
     """An ``ExecRunner`` whose calls time out, so one hung sandbox can't hang the job."""
 
@@ -226,14 +261,41 @@ def run_sweep(
     *,
     dry_run: bool = False,
     now: Optional[datetime] = None,
+    home: Optional[str] = None,
 ) -> SweepResult:
     """Survey, plan, and (unless ``dry_run``) carry out the plan.
 
     Raises only if the sweep can't run at all (``sbx ls`` fails). A dry run
-    makes listing and read calls only. ``api`` is the Tailscale API client
+    makes listing and read calls only, and takes no lock. A real run holds an
+    exclusive lock on ``<ds9 home>/sweep.lock``; if another sweep holds it,
+    this one does nothing and says so. ``api`` is the Tailscale API client
     that ``remove_worker`` frees nodes with.
     """
+    if dry_run:
+        return _sweep(cfg, runner, api, dry_run, now)
+    lock = _take_lock(ds9_home(home))
+    if lock is None:
+        return SweepResult([], [LOCKED_MESSAGE], dry_run=False, locked=True)
+    try:
+        return _sweep(cfg, runner, api, dry_run, now)
+    finally:
+        lock.close()  # releases the flock
+
+
+def _take_lock(directory: str):
+    os.makedirs(directory, exist_ok=True)
+    lock = open(os.path.join(directory, LOCK_NAME), "a")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:  # BlockingIOError: someone else has it
+        lock.close()
+        return None
+    return lock
+
+
+def _sweep(cfg: Config, runner, api, dry_run: bool, now: Optional[datetime]) -> SweepResult:
     now = now or datetime.now(timezone.utc)
+    runner = _BoundedRunner(runner)
     warn = _Warnings()
     inventory = _build_inventory(cfg, runner, now, warn)
     actions = plan_sweep(cfg, inventory, now)
@@ -314,8 +376,12 @@ def _last_turn(runner, name: str, warn: Callable[[str], None]) -> Tuple[bool, Op
         return False, None
     threads = [t for t in threads if isinstance(t, dict)]
     if not threads:
-        warn("%s: not stopping it for idleness: it has no threads yet" % name)
-        return False, None
+        # A worker nobody has used yet is as idle as it is old.
+        created = _parse_time(meta.created_at)
+        if created is None:
+            warn("%s: not stopping it for idleness: it has no threads and worker.json has no usable "
+                 "created_at" % name)
+        return False, created
     busy = any(t.get("status") == "running" for t in threads)
     times = [_parse_time(t.get("updatedAt")) for t in threads]
     if any(t is None for t in times):
@@ -327,6 +393,11 @@ def _last_turn(runner, name: str, warn: Callable[[str], None]) -> Tuple[bool, Op
 
 def _execute(cfg: Config, runner, api, action: Action, warn: Callable[[str], None]) -> None:
     try:
+        problem = _recheck(cfg, runner, action)
+        if problem is not None:
+            action.error = "skipped: " + problem
+            warn("%s: skipped, %s" % (action.host, problem))
+            return
         if action.kind == "stop":
             Sbx(runner, "local").stop(action.sbx_name)
             action.done = True
@@ -335,7 +406,8 @@ def _execute(cfg: Config, runner, api, action: Action, warn: Callable[[str], Non
             action.done = True
         elif action.kind == "remove":
             report = remove_worker(cfg, runner, api, action.host, force=False, warn=warn)
-            action.done = any(_REMOVED_SANDBOX_RE.match(item) for item in report.removed)
+            removed = any(_REMOVED_SANDBOX_RE.match(item) for item in report.removed)
+            action.done = removed and not report.failed
             if report.failed:
                 action.error = "; ".join(report.failed)
                 for step in report.failed:
@@ -353,6 +425,32 @@ def _execute(cfg: Config, runner, api, action: Action, warn: Callable[[str], Non
     except Exception as exc:  # API, keychain and network errors included: skip this action
         action.error = _brief(exc)
         warn("%s: %s failed: %s" % (action.host, _VERBS.get(action.kind, action.kind), action.error))
+
+
+def _recheck(cfg: Config, runner, action: Action) -> Optional[str]:
+    """Why the action must not run now, or None. State may have changed since the survey.
+
+    A stop needs its sandbox still running. A removal or a source removal needs it
+    still stopped, and ``remove_worker`` (which resolves the host itself, preferring
+    a running local sandbox) must resolve to exactly this sandbox.
+    """
+    if action.kind not in ("stop", "remove", "remove_source"):
+        return None
+    rows = Sbx(runner, action.side).ls()
+    row = next((r for r in rows if r.get("name") == action.sbx_name), None)
+    if row is None:
+        return "%s sandbox %s is gone" % (action.side, action.sbx_name)
+    status = row.get("status")
+    if action.kind == "stop":
+        return None if status == "running" else "%s is %s now, not running" % (action.sbx_name, status)
+    if status not in STOPPED_STATUSES:
+        return "%s is %s now, not stopped" % (action.sbx_name, status)
+    if action.kind == "remove":
+        found = find_worker(cfg, runner, action.host)
+        if found != (action.side, action.sbx_name):
+            return "%s resolves to %s now, not the %s sandbox %s" % (
+                action.host, "%s sandbox %s" % found if found else "nothing", action.side, action.sbx_name)
+    return None
 
 
 def _brief(exc: BaseException) -> str:

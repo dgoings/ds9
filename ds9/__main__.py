@@ -9,7 +9,7 @@ from ds9 import qr
 from ds9.config import load_config
 from ds9.create import LazyTailscaleAPI, create_worker, link, worker_url
 from ds9.inventory import format_ls, survey
-from ds9.launchd import DEFAULT_PYTHON, install_sweep, repo_root, uninstall_sweep
+from ds9.launchd import DEFAULT_PYTHON, PASSED_ENV, install_sweep, repo_root, uninstall_sweep
 from ds9.manage import DEFAULT_DEVICE, PAIR_TTL, pair_worker, remove_worker, stop_worker
 from ds9.move import move_to_cloud
 from ds9.output import emit
@@ -18,18 +18,11 @@ from ds9.sweep import run_sweep
 from ds9.tailscale_api import TailscaleAPI
 
 COMMANDS = ["create", "link", "ls", "pair", "move", "stop", "rm", "sweep", "install-sweep", "uninstall-sweep"]
-IMPLEMENTED = list(COMMANDS)
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="ds9", description="Run subagents in Docker sandboxes.")
     sub = parser.add_subparsers(dest="command", metavar="command")
-    for name in COMMANDS:
-        if name in IMPLEMENTED:
-            continue
-        p = sub.add_parser(name, help="(not implemented yet)")
-        p.add_argument("--json", action="store_true", help="machine-readable output")
-
     p = sub.add_parser("create", help="create a worker sandbox, ready for delegation")
     p.add_argument("repo", help="GitHub repo, owner/name")
     p.add_argument("--branch", help="branch to work on (default: a new ds9/<host> branch)")
@@ -195,6 +188,7 @@ def _commands_text(commands) -> str:
 def _install_sweep(args) -> int:
     done = install_sweep(Runner(), repo=repo_root(), path=os.environ.get("PATH", ""),
                          home=os.path.expanduser("~"), uid=os.getuid(), python=DEFAULT_PYTHON,
+                         extra_env={k: os.environ[k] for k in PASSED_ENV if os.environ.get(k)},
                          dry_run=args.dry_run)
     if args.dry_run:
         text = "%s\n\nWould write %s and run:\n%s\n(bootout runs only if the job is already loaded)" % (
@@ -225,12 +219,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.command is None:
         parser.print_help()
         return 2
-    handler = _HANDLERS.get(args.command)
-    if handler is None:
-        print("ds9 %s: not implemented" % args.command, file=sys.stderr)
-        return 2
     try:
-        return handler(args)
+        return _HANDLERS[args.command](args)
     except Exception as exc:  # the message is the report; CreateError names the cleanup
         print("ds9 %s: %s" % (args.command, exc), file=sys.stderr)
         return 1

@@ -8,13 +8,12 @@ from ds9 import __main__ as cli
 from ds9.__main__ import COMMANDS, main
 from ds9 import qr
 from ds9.config import Config
+from ds9.launchd import repo_root
 from ds9.manage import RemoveError, RemoveReport
 from ds9.move import MoveError
 from ds9.run import CommandError, Result
 from tests.sticky import StickyRunner
 
-STUBS = [c for c in COMMANDS if c not in ("create", "link", "ls", "pair", "move", "stop", "rm", "sweep",
-                                          "install-sweep", "uninstall-sweep")]
 DESCRIPTION = {
     "host": "ds9-workbook-ab12", "sbx_name": "ds9-workbook-ab12", "side": "local",
     "url": "https://ds9-workbook-ab12.tail.ts.net", "environmentId": "env-1",
@@ -29,18 +28,23 @@ def run_main(argv):
     return code, out.getvalue(), err.getvalue()
 
 
-class StubTests(unittest.TestCase):
-    def test_commands_not_built_yet_are_stubs_exiting_2(self):
+class CommandTests(unittest.TestCase):
+    MINIMAL = {"create": ["o/r"], "link": ["ds9-a-1234"], "pair": ["ds9-a-1234"],
+               "move": ["ds9-a-1234", "--to", "cloud"], "stop": ["ds9-a-1234"], "rm": ["ds9-a-1234"]}
+
+    def test_the_commands(self):
         self.assertEqual(
             COMMANDS, ["create", "link", "ls", "pair", "move", "stop", "rm", "sweep", "install-sweep",
                        "uninstall-sweep"]
         )
-        self.assertEqual(STUBS, [])
-        for cmd in STUBS:
-            for extra in ([], ["--json"]):
-                code, _, err = run_main([cmd] + extra)
-                self.assertEqual(code, 2, cmd)
-                self.assertIn("not implemented", err)
+        self.assertEqual(sorted(cli._HANDLERS), sorted(COMMANDS))
+
+    def test_every_command_parses_with_its_json_flag(self):
+        parser = cli.build_parser()
+        for cmd in COMMANDS:
+            args = parser.parse_args([cmd] + self.MINIMAL.get(cmd, []) + ["--json"])
+            self.assertEqual(args.command, cmd)
+            self.assertTrue(args.json, cmd)
 
 
 class CreateCommandTests(unittest.TestCase):
@@ -352,10 +356,6 @@ class MoveCommandTests(_CliCase):
         self.assertIn("already in cloud", err)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class SweepCommandTests(_CliCase):
     def result(self, dry_run=False):
         from ds9.sweep import Action, SweepResult
@@ -412,8 +412,17 @@ class InstallSweepCommandTests(_CliCase):
         kwargs = self.mocks["install_sweep"].call_args[1]
         self.assertEqual(kwargs["path"], "/opt/homebrew/bin:/usr/bin")
         self.assertFalse(kwargs["dry_run"])
-        self.assertTrue(kwargs["repo"].endswith("ds9-build") or kwargs["repo"].endswith("ds9"))
+        self.assertEqual(kwargs["repo"], repo_root())
+        self.assertEqual(kwargs["extra_env"], {})
         self.assertIn("com.ds9.sweep.plist", out)
+
+    def test_the_ds9_settings_of_this_shell_are_passed_on(self):
+        env = {"PATH": "/usr/bin", "DS9_HOME": "/h/ds9", "DS9_T3_CLI": "/bin/t3", "DS9_CLAUDE_IMAGE": "img",
+               "DS9_OTHER": "no"}
+        with mock.patch.dict("os.environ", env, clear=True):
+            run_main(["install-sweep"])
+        self.assertEqual(self.mocks["install_sweep"].call_args[1]["extra_env"],
+                         {"DS9_HOME": "/h/ds9", "DS9_T3_CLI": "/bin/t3", "DS9_CLAUDE_IMAGE": "img"})
 
     def test_dry_run_prints_the_plist_and_the_commands(self):
         self.mocks["install_sweep"].return_value = dict(self.DONE, written=False, loaded=False,
@@ -433,3 +442,7 @@ class InstallSweepCommandTests(_CliCase):
         self.assertEqual(code, 0)
         self.assertTrue(self.mocks["uninstall_sweep"].call_args[1]["dry_run"])
         self.assertTrue(json.loads(out)["removed"])
+
+
+if __name__ == "__main__":
+    unittest.main()

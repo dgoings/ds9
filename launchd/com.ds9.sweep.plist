@@ -25,7 +25,7 @@
         <key>PYTHONPATH</key>
         <string>__REPO__</string>
         <key>PATH</key>
-        <string>__PATH__</string>
+        <string>__PATH__</string>__EXTRA_ENV__
     </dict>
 </dict>
 </plist>

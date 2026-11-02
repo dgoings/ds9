@@ -1,4 +1,7 @@
+import fcntl
 import json
+import os
+import tempfile
 import unittest
 import urllib.error
 from datetime import datetime, timedelta, timezone
@@ -111,9 +114,12 @@ class PlanRemoveTests(unittest.TestCase):
     def test_a_stopped_cloud_worker_inside_the_ceiling_is_kept(self):
         self.assertEqual(plan([worker(side="cloud", status="stopped", created_at=ago(hours=23))]), [])
 
-    def test_a_cloud_worker_that_is_not_running_counts_whatever_its_status(self):
-        self.assertEqual(kinds(plan([worker(side="cloud", status="exited", created_at=ago(hours=30))])),
-                         [("remove", A)])
+    def test_only_a_known_stopped_status_is_removable(self):
+        for side in ("local", "cloud"):
+            for status in ("exited", "starting", "creating", None, ""):
+                self.assertEqual(
+                    plan([worker(side=side, status=status, created_at=ago(days=9), stopped_since=ago(days=9))]),
+                    [], (side, status))
 
     def test_a_cloud_worker_stopped_for_the_stopped_limit_is_removed_even_if_young(self):
         # created_at is unknown, but the stopped-since time is past the limit.
@@ -310,8 +316,15 @@ class FakeAPI:
         return ["node-1"]
 
 
-def sweep_(runner, api=None, dry_run=False, cfg=CFG):
-    return run_sweep(cfg, runner, api or FakeAPI(), dry_run=dry_run, now=NOW)
+_HOME = tempfile.TemporaryDirectory()
+
+
+def tearDownModule():
+    _HOME.cleanup()
+
+
+def sweep_(runner, api=None, dry_run=False, cfg=CFG, home=None):
+    return run_sweep(cfg, runner, api or FakeAPI(), dry_run=dry_run, now=NOW, home=home or _HOME.name)
 
 
 def by_kind(result, kind):
@@ -370,8 +383,21 @@ class IdleStopTests(unittest.TestCase):
     def test_a_timed_out_listing_means_unknown(self):
         self.assert_kept_with_a_warning(world(local=[row(A)], threads={A: Result(124, "", "timed out after 30s")}))
 
-    def test_an_empty_listing_means_unknown(self):
-        self.assert_kept_with_a_warning(world(local=[row(A)], threads={A: []}))
+    def test_an_empty_listing_counts_from_when_the_worker_was_created(self):
+        created = iso(ago(hours=9))
+        runner = world(local=[row(A)], threads={A: []}, metas={A: meta(A, created_at=created)})
+        result = sweep_(runner)
+        self.assertEqual([(a.kind, a.reason) for a in result.actions], [("stop", "idle 9h (threshold 4h)")])
+        self.assertEqual(result.warnings, [])
+
+    def test_a_young_worker_with_no_threads_is_kept_quietly(self):
+        runner = world(local=[row(A)], threads={A: []}, metas={A: meta(A, created_at=iso(ago(hours=1)))})
+        result = sweep_(runner)
+        self.assertEqual((result.actions, result.warnings), ([], []))
+
+    def test_an_empty_listing_with_no_usable_creation_time_means_unknown(self):
+        self.assert_kept_with_a_warning(
+            world(local=[row(A)], threads={A: []}, metas={A: meta(A, created_at="soon")}))
 
     def test_unparseable_output_means_unknown(self):
         self.assert_kept_with_a_warning(world(local=[row(A)], threads={A: Result(0, "not json", "")}))
@@ -447,7 +473,7 @@ class RemovalTests(unittest.TestCase):
         self.assertEqual([(a.kind, a.done, a.error) for a in result.actions], [("remove", True, None)])
         self.assertEqual(result.actions[0].reason, "stopped 100h (limit 72h)")
         args, kwargs = remove.call_args
-        self.assertEqual(args[1:4], (runner, api, A))
+        self.assertEqual((args[0], args[2], args[3]), (CFG, api, A))
         self.assertFalse(kwargs["force"])
 
     def test_a_stopped_local_worker_without_a_time_is_kept_with_a_warning(self):
@@ -583,7 +609,7 @@ class RemovalTests(unittest.TestCase):
         report = RemoveReport(A, removed=["local sandbox " + A], failed=["tailnet node for %s: boom" % A])
         result = self.run_with(runner, mock.Mock(return_value=report))
         action = result.actions[0]
-        self.assertTrue(action.done)
+        self.assertFalse(action.done)
         self.assertIn("tailnet node", action.error)
         self.assertEqual(len([w for w in result.warnings if A in w and "tailnet node" in w]), 1)
 
@@ -627,7 +653,7 @@ class RenewTests(unittest.TestCase):
         with mock.patch.object(sweep, "link", link):
             result = sweep_(runner)
         self.assertEqual([(a.kind, a.host, a.done) for a in result.actions], [("renew", A, True)])
-        link.assert_called_once_with(CFG, runner, A)
+        link.assert_called_once_with(CFG, mock.ANY, A)
 
     def test_a_link_with_time_left_is_not_renewed(self):
         runner = world(local=[row(A)], envs=[env(A, expires=ahead(days=20))],
@@ -664,6 +690,156 @@ class RenewTests(unittest.TestCase):
             result = sweep_(runner)
         self.assertEqual([a.kind for a in result.actions], ["stop"])
         link.assert_not_called()
+
+
+class RecheckTests(unittest.TestCase):
+    """State can change between the survey and the action."""
+
+    def test_a_cloud_removal_never_reaches_a_running_local_sandbox_of_the_same_host(self):
+        # remove_worker resolves a host to its running local sandbox first.
+        runner = world(local=[row(A, "running")], cloud=[row(A, "stopped", created=ago(hours=30))],
+                       threads={A: [thread(updated=ago(hours=1))]})
+        remove = mock.Mock()
+        with mock.patch.object(sweep, "remove_worker", remove):
+            result = sweep_(runner)
+        remove.assert_not_called()
+        self.assertEqual([(a.kind, a.done) for a in result.actions], [("remove", False)])
+        self.assertTrue(any(A in w for w in result.warnings))
+        self.assertEqual(runner.called("sbx", "rm"), [])
+        self.assertEqual(runner.called("sbx", "--cloud", "rm"), [])
+
+    def test_the_same_with_the_real_remove_worker(self):
+        runner = world(local=[row(A, "running")], cloud=[row(A, "stopped", created=ago(hours=30))],
+                       threads={A: [thread(updated=ago(hours=1))]})
+        backup = mock.Mock(return_value=BackupReport())
+        with mock.patch.object(manage, "backup_worker", backup):
+            result = sweep_(runner)
+        backup.assert_not_called()
+        self.assertEqual(runner.called("sbx", "rm"), [])
+        self.assertEqual(runner.called("sbx", "--cloud", "rm"), [])
+        self.assertTrue(any(A in w for w in result.warnings))
+
+    def test_a_worker_that_started_again_is_not_removed(self):
+        # The survey saw it stopped; by the action it is running.
+        old = iso(ago(hours=100))
+        listings = [ok(json.dumps([row(A, "stopped", last_used_at=old)])),
+                    ok(json.dumps([row(A, "running", last_used_at=old)]))]
+        runner = world(local=[row(A, "stopped", last_used_at=old)],
+                       extra=[(["sbx", "ls"], lambda argv, stdin: listings.pop(0) if len(listings) > 1 else listings[0])])
+        remove = mock.Mock()
+        with mock.patch.object(sweep, "remove_worker", remove):
+            result = sweep_(runner)
+        remove.assert_not_called()
+        self.assertFalse(result.actions[0].done)
+        self.assertTrue(any(A in w for w in result.warnings))
+
+    def test_a_source_that_is_running_again_is_not_removed(self):
+        listings = [ok(json.dumps([row(A, "stopped")])), ok(json.dumps([row(A, "stopped")])),
+                    ok(json.dumps([row(A, "running")]))]
+        runner = world(local=[row(A, "stopped")], cloud=[row(A, "running")],
+                       extra=[(["sbx", "ls"], lambda argv, stdin: listings.pop(0) if len(listings) > 1 else listings[0])])
+        result = sweep_(runner)
+        self.assertEqual([(a.kind, a.done) for a in result.actions], [("remove_source", False)])
+        self.assertEqual(runner.called("sbx", "rm"), [])
+        self.assertTrue(any(A in w for w in result.warnings))
+
+    def test_a_worker_that_stopped_by_itself_is_not_stopped_again(self):
+        listings = [ok(json.dumps([row(A, "running")])), ok(json.dumps([row(A, "running")])),
+                    ok(json.dumps([row(A, "stopped")]))]
+        runner = world(local=[row(A)], threads={A: [thread(updated=ago(hours=9))]},
+                       extra=[(["sbx", "ls"], lambda argv, stdin: listings.pop(0) if len(listings) > 1 else listings[0])])
+        result = sweep_(runner)
+        self.assertEqual(runner.called("sbx", "stop"), [])
+        self.assertFalse(result.actions[0].done)
+
+    def test_a_vanished_sandbox_is_skipped(self):
+        listings = [ok(json.dumps([row(A, "stopped", last_used_at=iso(ago(hours=100)))])),
+                    ok(json.dumps([row(A, "stopped", last_used_at=iso(ago(hours=100)))])), ok("[]")]
+        runner = world(local=[row(A, "stopped", last_used_at=iso(ago(hours=100)))],
+                       extra=[(["sbx", "ls"], lambda argv, stdin: listings.pop(0) if len(listings) > 1 else listings[0])])
+        remove = mock.Mock()
+        with mock.patch.object(sweep, "remove_worker", remove):
+            result = sweep_(runner)
+        remove.assert_not_called()
+        self.assertIn("gone", result.actions[0].error)
+
+
+class BoundedCallTests(unittest.TestCase):
+    def test_host_calls_without_a_timeout_get_one(self):
+        runner = world(local=[row(A, "stopped")], cloud=[row(A, "running")])
+        sweep_(runner)
+        self.assertEqual(runner.timeouts[("sbx", "rm", "--force", A)], 300)
+        self.assertEqual(runner.timeouts[("sbx", "ls", "--json")], 60)
+        self.assertEqual(runner.timeouts[("sbx", "--cloud", "ls", "--json")], 60)
+        self.assertEqual(runner.timeouts[("sbx", "--cloud", "template", "ls", "--json")], 60)
+        self.assertEqual(runner.timeouts[("tailscale", "status", "--json")], 60)
+        self.assertEqual(runner.timeouts[(T3, "environment", "list", "--json")], 60)
+
+    def test_stop_and_template_removal_are_bounded_too(self):
+        runner = world(local=[row(A)], threads={A: [thread(updated=ago(hours=9))]},
+                       templates=[{"id": "tmpl_old", "name": "moved-%s-0123abcd4567" % B}])
+        sweep_(runner)
+        self.assertEqual(runner.timeouts[("sbx", "stop", A)], 300)
+        self.assertEqual(runner.timeouts[("sbx", "--cloud", "template", "rm", "--force", "tmpl_old")], 300)
+
+    def test_a_timeout_is_that_steps_failure_and_a_warning(self):
+        runner = world(local=[row(A), row(B)],
+                       threads={A: [thread(updated=ago(hours=9))], B: [thread(updated=ago(hours=9))]},
+                       extra=[(["sbx", "stop", A], Result(124, "", "timed out after 300s"))])
+        result = sweep_(runner)
+        by_name = {a.sbx_name: a for a in result.actions}
+        self.assertFalse(by_name[A].done)
+        self.assertIn("timed out", by_name[A].error)
+        self.assertTrue(by_name[B].done)
+        self.assertTrue(any(A in w and "timed out" in w for w in result.warnings))
+
+    def test_an_explicit_timeout_is_kept(self):
+        runner = world(local=[row(A)], threads={A: [thread(updated=ago(hours=1))]})
+        sweep_(runner)
+        self.assertEqual(runner.timeouts[tuple(exec_prefix("local", A) + ["cat", META_PATH])], 15)
+
+
+class LockTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = tmp.name
+
+    def hold(self):
+        held = open(os.path.join(self.home, "sweep.lock"), "a")
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        self.addCleanup(held.close)
+        return held
+
+    def test_a_held_lock_means_no_work_and_a_message(self):
+        self.hold()
+        runner = world(local=[row(A)], threads={A: [thread(updated=ago(hours=9))]})
+        result = sweep_(runner, home=self.home)
+        self.assertEqual(runner.calls, [])
+        self.assertEqual(result.actions, [])
+        self.assertEqual(result.text(), "another sweep is running")
+        self.assertEqual(result.to_dict(), {"actions": [], "warnings": ["another sweep is running"]})
+
+    def test_the_lock_is_released_after_a_sweep(self):
+        sweep_(world(), home=self.home)
+        self.hold()  # would fail if the sweep still held it
+
+    def test_the_lock_is_released_when_the_sweep_fails(self):
+        runner = world(extra=[(["sbx", "ls"], Result(1, "", "no daemon"))])
+        with self.assertRaises(Exception):
+            sweep_(runner, home=self.home)
+        self.hold()
+
+    def test_a_dry_run_takes_no_lock(self):
+        self.hold()
+        runner = world(local=[row(A)], threads={A: [thread(updated=ago(hours=9))]})
+        result = sweep_(runner, home=self.home, dry_run=True)
+        self.assertEqual([a.kind for a in result.actions], ["stop"])
+        self.assertFalse(result.locked)
+
+    def test_the_lock_lives_in_the_ds9_home(self):
+        sweep_(world(), home=self.home)
+        self.assertTrue(os.path.exists(os.path.join(self.home, "sweep.lock")))
 
 
 def is_read(argv):
@@ -741,6 +917,7 @@ class FailureHandlingTests(unittest.TestCase):
             with mock.patch.object(manage, "backup_worker", mock.Mock(return_value=BackupReport())):
                 result = sweep_(runner, api=FakeAPI(error=error))
             self.assertEqual(len(result.actions), 1, error)
+            self.assertFalse(result.actions[0].done)
             self.assertTrue(result.warnings, error)
             self.assertIn(A, " ".join(result.warnings))
             self.assertEqual(len(runner.called("sbx", "rm", "--force", A)), 1)  # the rest still ran

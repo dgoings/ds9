@@ -2,6 +2,7 @@ import os
 import plistlib
 import tempfile
 import unittest
+from unittest import mock
 
 from ds9 import launchd
 from ds9.run import Result
@@ -17,7 +18,7 @@ class TemplateTests(unittest.TestCase):
     def test_the_template_is_in_the_repo_with_its_placeholders(self):
         with open(TEMPLATE) as f:
             text = f.read()
-        for placeholder in ("__REPO__", "__PYTHON__", "__PATH__", "__HOME__"):
+        for placeholder in ("__REPO__", "__PYTHON__", "__PATH__", "__HOME__", "__EXTRA_ENV__"):
             self.assertIn(placeholder, text)
 
 
@@ -42,6 +43,11 @@ class RenderTests(unittest.TestCase):
     def test_the_environment_has_the_repo_and_the_installing_shells_path(self):
         plist = self.render()
         self.assertEqual(plist["EnvironmentVariables"], {"PYTHONPATH": "/src/ds9", "PATH": PATH})
+
+    def test_extra_environment_variables_are_added(self):
+        extra = {"DS9_HOME": "/h/ds9", "DS9_T3_CLI": "/opt/t3 & co/t3", "DS9_CLAUDE_IMAGE": "img:1"}
+        plist = self.render(extra_env=extra)
+        self.assertEqual(plist["EnvironmentVariables"], dict({"PYTHONPATH": "/src/ds9", "PATH": PATH}, **extra))
 
     def test_no_placeholder_is_left(self):
         text = launchd.render_plist(TEMPLATE, repo="/r", python="/p", path="/a", home="/h")
@@ -106,10 +112,49 @@ class InstallTests(unittest.TestCase):
         self.assertIn("launchctl bootstrap gui/501 " + self.plist, joined)
         self.assertTrue(any(c.startswith("launchctl bootout") for c in joined))
 
+    def test_the_environment_of_the_installing_shell_goes_into_the_job(self):
+        runner = StickyRunner([(["launchctl", "print"], Result(113, "", ""))])
+        self.install(runner, extra_env={"DS9_HOME": "/h/ds9"})
+        with open(self.plist, "rb") as f:
+            self.assertEqual(plistlib.load(f)["EnvironmentVariables"],
+                             {"PYTHONPATH": REPO, "PATH": PATH, "DS9_HOME": "/h/ds9"})
+
+    def bootstrap_runner(self, codes):
+        codes = list(codes)
+        return StickyRunner([
+            (["launchctl", "print"], Result(113, "", "")),
+            (["launchctl", "bootstrap"], lambda argv, stdin: Result(codes.pop(0), "", "Bootstrap failed: %d" % 5)),
+        ])
+
+    def test_bootstrap_is_retried_when_it_exits_5(self):
+        runner = self.bootstrap_runner([5, 5, 0])
+        with mock.patch.object(launchd, "_sleep") as sleep:
+            done = self.install(runner)
+        self.assertEqual(len(runner.called("launchctl", "bootstrap")), 3)
+        self.assertEqual([c.args for c in sleep.call_args_list], [(1,), (1,)])
+        self.assertTrue(done["loaded"])
+
+    def test_bootstrap_gives_up_after_three_tries(self):
+        runner = self.bootstrap_runner([5, 5, 5])
+        with mock.patch.object(launchd, "_sleep") as sleep:
+            with self.assertRaises(Exception) as caught:
+                self.install(runner)
+        self.assertEqual(len(runner.called("launchctl", "bootstrap")), 3)
+        self.assertEqual(sleep.call_count, 2)
+        self.assertIn("Bootstrap failed", str(caught.exception))
+
+    def test_another_exit_code_is_not_retried(self):
+        runner = self.bootstrap_runner([1])
+        with mock.patch.object(launchd, "_sleep") as sleep:
+            with self.assertRaises(Exception):
+                self.install(runner)
+        self.assertEqual(len(runner.called("launchctl", "bootstrap")), 1)
+        sleep.assert_not_called()
+
     def test_a_failed_bootstrap_is_an_error(self):
         runner = StickyRunner([(["launchctl", "print"], Result(113, "", "")),
                                (["launchctl", "bootstrap"], Result(5, "", "Bootstrap failed: 5"))])
-        with self.assertRaises(Exception) as caught:
+        with mock.patch.object(launchd, "_sleep"), self.assertRaises(Exception) as caught:
             self.install(runner)
         self.assertIn("Bootstrap failed", str(caught.exception))
 
