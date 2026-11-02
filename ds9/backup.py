@@ -29,6 +29,15 @@ class BackupError(Exception):
         super().__init__("could not push %s: %s" % (checkout, stderr))
 
 
+class BackupStartError(BackupError):
+    """A stopped worker would not start, so there was nothing to back up from."""
+
+    def __init__(self, name: str, detail: str):
+        self.checkout = name
+        self.stderr = detail
+        Exception.__init__(self, "could not start stopped worker %s to back it up: %s" % (name, detail))
+
+
 @dataclass
 class BackupReport:
     pushed: List[str] = field(default_factory=list)       # "<checkout>:<branch>"
@@ -48,9 +57,16 @@ def backup_worker(runner, sbx: Sbx, name: str, *, host: str, reason: str) -> Bac
     """
     report = BackupReport()
     row = next((r for r in sbx.ls() if r.get("name") == name), None)
-    if row is not None and row.get("status") == "stopped":
+    if row is not None and row.get("status") in ("stopped", "stopping"):
         report.started = True
         print("ds9: starting stopped worker %s to back it up" % name, file=sys.stderr)
+        # Not left to the first exec: a failure to start is its own error.
+        try:
+            sbx.start(name)
+        except CommandError as exc:
+            raise BackupStartError(name, exc.result.stderr.strip() or exc.result.stdout.strip()) from None
+        except RuntimeError as exc:  # still stopping after the wait
+            raise BackupStartError(name, str(exc)) from None
 
     in_worker = ExecRunner(sbx, name)
     message = "ds9: WIP before " + reason

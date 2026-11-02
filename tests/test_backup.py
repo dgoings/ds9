@@ -3,7 +3,7 @@ import io
 import json
 import unittest
 
-from ds9.backup import BackupError, BackupReport, backup_worker
+from ds9.backup import BackupError, BackupReport, BackupStartError, backup_worker
 from ds9.run import Result
 from ds9.tools import Sbx
 from tests.fakes import FakeRunner
@@ -309,10 +309,46 @@ class BackupWorkerTests(unittest.TestCase):
         self.assertEqual(report.skipped, [spaced])
 
     def test_stopped_worker_is_started_and_says_so(self):
-        report, runner, stderr = run_backup([ls("stopped"), discover()])
+        report, runner, stderr = run_backup([ls("stopped"), ls("stopped"), discover()])
         self.assertTrue(report.started)
         self.assertEqual(stderr, "ds9: starting stopped worker w1 to back it up\n")
-        self.assertEqual(argvs(runner)[0], ["sbx", "ls", "--json"])  # read before the first exec
+        calls = argvs(runner)
+        self.assertEqual(calls[0], ["sbx", "ls", "--json"])  # read before the first exec
+        # Started explicitly, before any other exec.
+        self.assertEqual(calls[2], EX + ["true"])
+        self.assertEqual(calls[3][:len(EX) + 2], EX + ["sh", "-c"])
+
+    def test_a_stopped_cloud_worker_is_started_explicitly_too(self):
+        cloud_ex = ["sbx", "--cloud", "exec", "w1", "--"]
+        runner = FakeRunner([
+            (["sbx", "--cloud", "ls"], ok(json.dumps([{"name": "w1", "status": "stopped"}]))),
+            (["sbx", "--cloud", "ls"], ok(json.dumps([{"name": "w1", "status": "stopped"}]))),
+            (cloud_ex + ["sh", "-c"], ok("")),
+        ])
+        with contextlib.redirect_stderr(io.StringIO()):
+            report = backup_worker(runner, Sbx(runner, "cloud"), "w1", host="box", reason=REASON)
+        self.assertTrue(report.started)
+        calls = argvs(runner)
+        self.assertEqual(calls[2], cloud_ex + ["true"])
+        self.assertEqual(calls[3][:len(cloud_ex) + 2], cloud_ex + ["sh", "-c"])
+
+    def test_a_start_failure_stops_the_backup_with_a_backup_error(self):
+        for side, prefix in (("local", ["sbx"]), ("cloud", ["sbx", "--cloud"])):
+            runner = FakeRunner([
+                (prefix + ["ls"], ok(json.dumps([{"name": "w1", "status": "stopped"}]))),
+                (prefix + ["ls"], ok(json.dumps([{"name": "w1", "status": "stopped"}]))),
+                (prefix + ["exec", "w1", "--", "true"], fail("no capacity", 125)),
+            ])
+            with contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(BackupError) as ctx:
+                    backup_worker(runner, Sbx(runner, side), "w1", host="box", reason=REASON)
+            self.assertIsInstance(ctx.exception, BackupStartError)
+            self.assertIn("w1", str(ctx.exception))
+            self.assertIn("no capacity", str(ctx.exception))
+            self.assertIn("start", str(ctx.exception))
+            # Nothing else ran in the worker.
+            self.assertEqual([a for a in argvs(runner) if a[len(prefix):][:1] == ["exec"]],
+                             [prefix + ["exec", "w1", "--", "true"]])
 
     def test_running_worker_is_not_reported_started(self):
         report, _, stderr = run_backup([ls("running"), discover()])
