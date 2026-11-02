@@ -331,6 +331,14 @@ class RemoveTests(unittest.TestCase):
         json.dumps(data)
         self.assertIn("ds9-a", report.text())
 
+    def test_the_text_says_what_the_backup_did(self):
+        clean = manage.RemoveReport("ds9-a", backup=BackupReport())
+        self.assertIn("backup: nothing to push", clean.text())
+        pushed = manage.RemoveReport("ds9-a", backup=BackupReport(pushed=["/home/agent/w:ds9/ds9-a"]))
+        self.assertIn("backed up: /home/agent/w:ds9/ds9-a", pushed.text())
+        forced = manage.RemoveReport("ds9-a", backup_skipped=True)
+        self.assertIn("backup: skipped (--force)", forced.text())
+
     def test_a_bad_host_is_refused_before_any_command(self):
         runner = world()
         with self.assertRaises(ValueError):

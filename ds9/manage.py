@@ -111,8 +111,11 @@ class RemoveReport:
         lines = []
         if self.already_gone:
             lines.append("%s: the sandbox was already gone; cleaned up what was left" % self.host)
-        if self.backup is not None and self.backup.pushed:
-            lines.append("backed up: " + ", ".join(self.backup.pushed))
+        if self.backup is not None:
+            lines.append("backed up: " + ", ".join(self.backup.pushed) if self.backup.pushed
+                         else "backup: nothing to push")
+        elif self.backup_skipped:
+            lines.append("backup: skipped (--force)")
         lines += ["removed: " + item for item in self.removed]
         lines += ["note: " + item for item in self.notes]
         lines += ["FAILED: " + item for item in self.failed]

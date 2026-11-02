@@ -39,8 +39,9 @@ Otherwise ordinary subagents are fine.
    ds9 create <owner/repo> [--cloud] [--task-id <id> --task-title <title>] --json
    ```
 
-   It prints `{host, sbx_name, side, url, environmentId, projectId, repo,
-   branch}`. It takes from one to a few minutes.
+   It prints progress lines on stderr, then
+   `{host, sbx_name, side, url, environmentId, projectId, repo, branch}` on
+   stdout. It takes one to a few minutes (about 1.5 locally).
 
    A local create refuses when the laptop already has as many workers as it
    allows. Tell the user, who can choose `--cloud` or stop a worker
@@ -62,11 +63,17 @@ Otherwise ordinary subagents are fine.
 
    Never put a secret in the task. The worker has its own credentials.
 
+   Its result has `remoteChild: {environmentId, threadId}`: that's the
+   worker thread. Keep both; reading or following up on the thread needs
+   both. Some T3 tools (`t3_thread_read`, `t3_thread_send`, `t3_thread_list`)
+   may be deferred: load them with ToolSearch before the first call.
+
    On a transport error (such as `ECONNRESET`), call `t3_thread_list` and
    look for a thread in the worker's project before you try again. The failed
    call may have created nothing, or a thread you would duplicate.
 3. Follow the result through the task notification, as for any delegated
-   child. Then check it (below).
+   child: it arrives by itself, so end your turn rather than poll. Then
+   check it (below).
 
 Several workers can run in parallel, as with subagents: one `ds9 create` and
 one `delegate_task` each.
@@ -76,7 +83,8 @@ one `delegate_task` each.
 A completion means the worker's turn ended. It does not mean the task is
 done. A notification can be an interim message, and it can arrive before the
 final run has finished. After one, read the worker thread with
-`t3_thread_read`:
+`t3_thread_read`, passing the `environmentId` and `threadId` from
+`remoteChild`:
 - `activeRunId` must be null;
 - the last assistant message must be a final answer, not an interim one such
   as "waiting for the background task".
@@ -104,8 +112,9 @@ the same worker, and put the task and what was done so far in it.
 ## Afterwards
 
 - Remove the worker when its work has landed: `ds9 rm <host>`. It backs up
-  first (pushes the branch, with a WIP commit for uncommitted work). If the
-  backup fails, it refuses. Report why and leave the worker alone. Never use
+  first (pushes the branch, with a WIP commit for uncommitted work), and its
+  output says what the backup did ("backup: nothing to push" for a worker
+  with no new work). If the backup fails, it refuses. Report why and leave the worker alone. Never use
   `--force` unless the user says to lose the unsaved work.
 - Keep the worker while follow-ups on the same task are likely.
 - Move it when the user says they're stepping away, or when the work will
