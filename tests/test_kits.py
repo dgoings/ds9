@@ -16,6 +16,10 @@ BASE = [os.path.join(KITS_DIR, "harness"), os.path.join(KITS_DIR, "tailnet")]
 DECLARATION = ["gh", "api", "repos/%s/contents/.ds9/sandbox.json" % REPO]
 
 
+def branch_check(branch):
+    return ["gh", "api", "repos/%s/branches/%s" % (REPO, branch)]
+
+
 def declaration_at(branch):
     return ["gh", "api", DECLARATION[2] + "?ref=" + branch]
 
@@ -94,7 +98,42 @@ class ResolveKitsTests(unittest.TestCase):
         self.assertEqual(runner.calls[0][0], DECLARATION)
         runner = FakeRunner([(declaration_at("feature/x"), declaration([]))])
         resolve_kits(self.cfg, runner, REPO, "feature/x")
-        self.assertEqual(runner.calls[0][0], declaration_at("feature/x"))
+        self.assertEqual(runner.calls[0][0], branch_check("feature/x"))
+        self.assertEqual(runner.calls[1][0], declaration_at("feature/x"))
+
+    def test_a_missing_branch_reads_the_default_branchs_kits(self):
+        # The worker's new branch will be created from the default branch.
+        runner = KitRunner(
+            [(branch_check("brand-new"), Result(1, '{"message":"Branch not found"}', "gh: Branch not found (HTTP 404)")),
+             (DECLARATION, declaration(["./.ds9/kit"])),
+             (["gh", "api", "repos/%s/commits/HEAD" % REPO], Result(0, SHA, ""))],
+            folders=(".ds9/kit",),
+        )
+        kits = resolve_kits(self.cfg, runner, REPO, "brand-new")
+        self.assertEqual(kits, BASE + [self.cache_dir()])
+        asked = [argv for argv, _ in runner.calls if argv[:1] == ["gh"]]
+        self.assertEqual(asked[0], branch_check("brand-new"))
+        self.assertEqual(asked[1], DECLARATION)  # no ?ref=
+        self.assertEqual(asked[2][:3], ["gh", "api", "repos/%s/commits/HEAD" % REPO])
+
+    def test_an_existing_branch_with_no_declaration_gets_base_kits(self):
+        runner = FakeRunner([(declaration_at("dev"), Result(1, "", "gh: Not Found (HTTP 404)"))])
+        self.assertEqual(resolve_kits(self.cfg, runner, REPO, "dev"), BASE)
+        self.assertEqual(len(runner.calls), 2)
+
+    def test_a_failing_branch_check_is_an_error(self):
+        runner = FakeRunner([(branch_check("dev"), Result(1, "", "gh: HTTP 401: Bad credentials"))])
+        with self.assertRaises(KitError) as ctx:
+            resolve_kits(self.cfg, runner, REPO, "dev")
+        self.assertIn(REPO, str(ctx.exception))
+        self.assertIn("Bad credentials", str(ctx.exception))
+        self.assertEqual(len(runner.calls), 1)
+
+    def test_a_trailing_newline_in_the_repo_is_rejected(self):
+        runner = FakeRunner()
+        with self.assertRaises(KitError):
+            resolve_kits(self.cfg, runner, REPO + "\n")
+        self.assertEqual(runner.calls, [])
 
     def test_a_kit_reference_passes_through_unchanged(self):
         ref = "docker.io/dgoings/workbook-kit:1.2"
@@ -116,7 +155,7 @@ class ResolveKitsTests(unittest.TestCase):
         kits = resolve_kits(self.cfg, runner, REPO, "main")
         self.assertEqual(kits, BASE + [self.cache_dir()])
         self.assertTrue(os.path.isfile(os.path.join(self.cache_dir(), "kit.yaml")))
-        commits = runner.calls[1][0]
+        commits = runner.calls[2][0]
         self.assertEqual(commits[-2:], ["--jq", ".sha"])
         fetch = [a for a in runner.git_calls() if "fetch" in a][0]
         self.assertIn("--depth", fetch)

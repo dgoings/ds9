@@ -44,9 +44,13 @@ def resolve_kits(cfg: Config, runner, repo: str, branch: Optional[str] = None) -
 
     ``branch`` None means the repo's default branch.
     """
-    if not _REPO_RE.match(repo):
+    if not _REPO_RE.fullmatch(repo):
         raise KitError("%r is not an owner/name GitHub repo" % repo)
     kits = base_kits()
+    if branch and not _branch_exists(runner, repo, branch):
+        # The worker creates the branch from the default branch, so that
+        # branch's declaration is the one that applies.
+        branch = None
     entries = _read_declaration(runner, repo, branch)
     if not entries:
         return kits
@@ -61,6 +65,16 @@ def resolve_kits(cfg: Config, runner, repo: str, branch: Optional[str] = None) -
             sha = _commit_sha(runner, repo, branch)
         kits.append(_fetch_folder(runner, repo, sha, entry, value))
     return kits
+
+
+def _branch_exists(runner, repo: str, branch: str) -> bool:
+    result = runner.run(["gh", "api", "repos/%s/branches/%s" % (repo, quote(branch, safe="/"))], check=False)
+    if result.code == 0:
+        return True
+    detail = result.stderr + result.stdout
+    if "Not Found" in detail or "HTTP 404" in detail or "Branch not found" in detail:
+        return False
+    raise KitError("%s: could not check branch %s: %s" % (repo, branch, detail.strip() or "gh failed"))
 
 
 def _read_declaration(runner, repo: str, branch: Optional[str]) -> List[str]:
