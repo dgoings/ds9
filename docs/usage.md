@@ -119,7 +119,9 @@ ds9 pair ds9-myrepo-k3x9 --device laptop
 Prints a pairing URL, an app link and a QR code of the URL. `--device` is the
 label for the paired device (default `phone`). The worker must be running. The
 app link (`t3code://…`) doesn't open the app from a phone: use the QR code or
-the URL. `--json` prints `{url, appLink}`.
+the URL. The QR code has colour codes only when the output is a terminal.
+`--json` prints `{url, appLink, qr}`, where `qr` is the QR code as plain text
+(for a code block in a chat).
 
 ### `ds9 move <host> --to cloud`
 

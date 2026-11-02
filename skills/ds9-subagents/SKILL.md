@@ -140,10 +140,9 @@ it names.
 
 - What's running and where: `ds9 ls` (or `ds9 ls --json`). Give host, side,
   repo and branch, task, and status.
-- To open a worker directly, run `ds9 pair <host>`, without `--json`. It
-  prints the https pairing URL, an app link and a QR code of the URL. Post
-  the QR code block and the https URL, as printed, only in Dylan's own
-  thread. Leave out the app link: it doesn't open the app from a phone.
+- To open a worker directly, run `ds9 pair <host> --json`. Post `qr` inside a
+  fenced code block, and the `url`, only in Dylan's own thread. Leave out
+  `appLink`: it doesn't open the app from a phone.
 - The pairing URL is a credential. Never put it anywhere else: not in a task
   prompt, a commit, a PR, a file, or a log. It's single use and expires in
   10 minutes; if it has expired, run `ds9 pair` again for a new one.

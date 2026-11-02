@@ -107,6 +107,19 @@ class RenderTests(unittest.TestCase):
             self.assertTrue(line.startswith("\x1b[30;47m"))
             self.assertTrue(line.endswith("\x1b[0m"))
 
+    def test_color_false_is_plain_text_with_no_escapes(self):
+        matrix = qr.encode(b"HELLO")
+        plain = qr.render(matrix, color=False)
+        self.assertNotIn("\x1b", plain)
+        # Same characters as the colored rendering, minus its escapes.
+        colored = qr.render(matrix)
+        self.assertEqual(plain, colored.replace("\x1b[30;47m", "").replace("\x1b[0m", ""))
+        self.assertEqual(qr.render(matrix, color=True), colored)
+        # Dark modules are block characters, light ones spaces.
+        lines = plain.split("\n")
+        self.assertEqual(lines[0], " " * (len(matrix) + 8))
+        self.assertTrue(set("".join(lines)) <= set(" █▀▄"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -63,12 +63,14 @@ def encode(data: bytes, mask: Optional[int] = None) -> Matrix:
     return best
 
 
-def render(matrix: Matrix) -> str:
+def render(matrix: Matrix, color: bool = True) -> str:
     """Terminal text for ``matrix`` with a 4-module quiet zone.
 
     Two module rows share one line of half blocks, so the code is about
-    square. Colors are set explicitly (black on white), so it scans on dark
-    and light terminals alike.
+    square. With ``color`` the colors are set explicitly (black on white), so
+    it scans on dark and light terminals alike. Without it the text has no
+    escape codes: dark modules are block characters and light ones spaces,
+    for a place that draws them on its own background (a chat's code block).
     """
     quiet = 4
     width = len(matrix) + 2 * quiet
@@ -81,7 +83,7 @@ def render(matrix: Matrix) -> str:
     lines = []
     for y in range(0, len(grid), 2):
         row = "".join(glyphs[(a, b)] for a, b in zip(grid[y], grid[y + 1]))
-        lines.append("\x1b[30;47m" + row + "\x1b[0m")
+        lines.append("\x1b[30;47m" + row + "\x1b[0m" if color else row)
     return "\n".join(lines)
 
 

@@ -195,10 +195,13 @@ class PairCommandTests(_CliCase):
     def patches(self):
         return dict(BASE, pair_worker={"return_value": dict(self.DONE)})
 
-    def test_json_is_exactly_url_and_app_link(self):
+    PLAIN_QR = qr.render(qr.encode(DONE["url"].encode()), color=False)
+
+    def test_json_is_url_app_link_and_the_plain_qr(self):
         code, out, err = run_main(["pair", "ds9-a", "--json"])
         self.assertEqual(code, 0)
-        self.assertEqual(json.loads(out), self.DONE)
+        self.assertEqual(json.loads(out), dict(self.DONE, qr=self.PLAIN_QR))
+        self.assertNotIn("\x1b", json.loads(out)["qr"])
         self.assertEqual(len(out.strip().splitlines()), 1)
         self.assertEqual(err, "")
 
@@ -207,8 +210,20 @@ class PairCommandTests(_CliCase):
         self.assertEqual(code, 0)
         self.assertIn(self.DONE["url"], out)
         self.assertIn(self.DONE["appLink"], out)
-        self.assertIn(qr.render(qr.encode(self.DONE["url"].encode())), out)
+        self.assertIn(self.PLAIN_QR, out)  # stdout is not a terminal here
+        self.assertNotIn("\x1b", out)
         self.assertEqual(err, "")
+
+    def test_the_text_qr_has_color_only_on_a_terminal(self):
+        class Tty(io.StringIO):
+            def isatty(self):
+                return True
+
+        out = Tty()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(main(["pair", "ds9-a"]), 0)
+        self.assertIn(qr.render(qr.encode(self.DONE["url"].encode()), color=True), out.getvalue())
+        self.assertIn("\x1b[30;47m", out.getvalue())
 
     def test_the_device_label_defaults_to_phone(self):
         run_main(["pair", "ds9-a"])
@@ -246,7 +261,7 @@ class PairEndToEndTests(unittest.TestCase):
         self.assertTrue(any(line.strip().startswith("https://") for line in carrying))
         self.assertTrue(any("t3code://" in line for line in carrying))
         url = "https://ds9-a.%s/pair#token=%s" % (suffix, token)
-        self.assertIn(qr.render(qr.encode(url.encode())), out)
+        self.assertIn(qr.render(qr.encode(url.encode()), color=False), out)
         for argv, stdin in runner.calls:
             self.assertNotIn(token, " ".join(argv) + (stdin or ""))
 
@@ -280,6 +295,30 @@ class StartCommandTests(_CliCase):
         code, _, err = run_main(["start", "ds9-a"])
         self.assertEqual(code, 1)
         self.assertIn("ds9-a", err)
+
+
+class PairJsonEndToEndTests(unittest.TestCase):
+    def test_the_token_is_only_in_url_app_link_and_qr(self):
+        token = "SECRETTOKEN-abc_123"
+        suffix = "tailxxxxxx.ts.net"
+        runner = StickyRunner([
+            (["tailscale", "status", "--json"],
+             Result(0, json.dumps({"Self": {"DNSName": "hub.%s." % suffix, "UserID": 1},
+                                   "MagicDNSSuffix": suffix}), "")),
+            (["sbx", "ls"], Result(0, json.dumps([{"name": "ds9-a", "status": "running"}]), "")),
+            (["sbx", "exec", "ds9-a", "--", "t3", "pair"], Result(0, "Token: %s\n" % token, "")),
+        ])
+        with mock.patch.object(cli, "load_config", return_value=Config()), \
+                mock.patch.object(cli, "Runner", return_value=runner):
+            code, out, err = run_main(["pair", "ds9-a", "--json"])
+        self.assertEqual(code, 0)
+        data = json.loads(out)
+        self.assertEqual(sorted(data), ["appLink", "qr", "url"])
+        self.assertNotIn("\x1b", data["qr"])
+        self.assertEqual(data["qr"], qr.render(qr.encode(data["url"].encode()), color=False))
+        # The QR encodes the token but shows it only as modules, never as text.
+        self.assertEqual(sorted(k for k, v in data.items() if token in v), ["appLink", "url"])
+        self.assertEqual(err, "")
 
 
 class StopCommandTests(_CliCase):

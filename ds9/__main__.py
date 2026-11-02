@@ -49,7 +49,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("pair", help="print a pairing link and QR code for a worker (a credential: show it only to its owner)")
     p.add_argument("host")
     p.add_argument("--device", default=DEFAULT_DEVICE, help="label for the paired device (default: %(default)s)")
-    p.add_argument("--json", action="store_true", help="machine-readable output: {url, appLink}")
+    p.add_argument("--json", action="store_true", help="machine-readable output: {url, appLink, qr}")
 
     p = sub.add_parser("move", help="move a worker between this machine and cloud (only --to cloud so far)")
     p.add_argument("host")
@@ -133,7 +133,9 @@ def _ls(args) -> int:
 def _pair(args) -> int:
     cfg = load_config()
     done = pair_worker(cfg, Runner(), args.host, device=args.device)
-    # The URL and app link are credentials: this is the only place they are printed.
+    matrix = qr.encode(done["url"].encode())
+    # The URL, app link and QR are credentials: this is the only place they are printed.
+    # Colour escapes only for a terminal; the plain one goes in --json for a chat's code block.
     text = "\n".join([
         "Pairing URL (single use, expires in %s):" % PAIR_TTL,
         "  " + done["url"],
@@ -141,9 +143,9 @@ def _pair(args) -> int:
         "App link:",
         "  " + done["appLink"],
         "",
-        qr.render(qr.encode(done["url"].encode())),
+        qr.render(matrix, color=sys.stdout.isatty()),
     ])
-    emit(done, args.json, text)
+    emit(dict(done, qr=qr.render(matrix, color=False)), args.json, text)
     return 0
 
 
