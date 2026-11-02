@@ -206,10 +206,23 @@ def _finish(cfg, runner, api, sbx, host, repo, branch, side, task, meta, log):
     _set_git_identity(runner, sbx, host, log)
 
     log("setting up the project")
+    hub_host = _hub_host_reader(runner)
+    current = {"meta": meta}
+
+    def record(project_id: str, clone_path: str) -> None:
+        # Right after `t3 project add`: a failure later must not lose the ID,
+        # or a re-run would add the project again. The branch is the one the
+        # checkout will end on.
+        current["meta"] = _write_meta(
+            cfg, runner, sbx, host, current["meta"], repo,
+            branch or (meta.branch if meta else None) or "ds9/" + host,
+            project_id, clone_path, task, hub_host)
+
     project_id, clone_path, chosen = prepare_project(
-        sbx, host, repo=repo, host=host, branch=branch, meta=meta
+        sbx, host, repo=repo, host=host, branch=branch, meta=meta, on_project=record
     )
-    _write_meta(cfg, runner, sbx, host, meta, repo, chosen, project_id, clone_path, task)
+    _write_meta(cfg, runner, sbx, host, current["meta"], repo, chosen, project_id, clone_path, task,
+                hub_host)
 
     return {
         "host": host,
@@ -225,7 +238,7 @@ def _finish(cfg, runner, api, sbx, host, repo, branch, side, task, meta, log):
 
 def _check_repo(repo: str) -> None:
     owner, _, name = repo.partition("/")
-    if (not _REPO_RE.match(repo) or name in (".", "..") or owner in (".", "..")
+    if (not _REPO_RE.fullmatch(repo) or name in (".", "..") or owner in (".", "..")
             or owner.startswith("-") or name.startswith("-")):
         raise ValueError("repo must look like owner/name, not %r" % (repo,))
 
@@ -343,16 +356,37 @@ def _set_git_identity(runner, sbx: Sbx, host: str, log: Callable[[str], None]) -
     sbx.exec(host, ["git", "config", "--global", "user.email", email])
 
 
-def _write_meta(cfg, runner, sbx, host, meta, repo, branch, project_id, clone_path, task) -> None:
+def _hub_host_reader(runner) -> Callable[[], Optional[str]]:
+    """The hub's tailnet DNS name, read once and only if wanted; None if it can't be read."""
+    cache: List[Optional[str]] = []
+
+    def read() -> Optional[str]:
+        if not cache:
+            try:
+                cache.append(Tailnet(runner).self_dns())
+            except Exception:  # not worth failing a create over
+                cache.append(None)
+        return cache[0]
+
+    return read
+
+
+def _write_meta(cfg, runner, sbx, host, meta, repo, branch, project_id, clone_path, task,
+                hub_host) -> WorkerMeta:
+    """Write worker.json if it changed, and return what it holds."""
     if meta is None:
         owner = cfg.owner_login or Tailnet(runner).self_login()
         meta = WorkerMeta(
             host=host, owner=owner, repo=repo, branch=branch, created_at=_now(),
             project_id=project_id, clone_path=clone_path, board=task.get("board"),
             task_id=task.get("task_id"), task_title=task.get("task_title"),
+            hub_host=hub_host(),
         )
         write_meta(sbx, host, meta)
-        return
+        return meta
+    # Filled in on the way, but not a reason to write on its own: a re-run on a
+    # finished worker makes only read calls.
+    meta.hub_host = meta.hub_host or hub_host()
     before = meta.to_json()
     meta.branch = branch
     meta.project_id = meta.project_id or project_id
@@ -362,6 +396,7 @@ def _write_meta(cfg, runner, sbx, host, meta, repo, branch, project_id, clone_pa
             setattr(meta, key, task[key])
     if meta.to_json() != before:
         write_meta(sbx, host, meta)
+    return meta
 
 
 def _now() -> str:

@@ -6,7 +6,7 @@ Component B, and ``docs/spikes.md`` ("Cloning into a linked worker").
 from __future__ import annotations
 
 import re
-from typing import Optional, Tuple
+from typing import Callable, Optional, Tuple
 
 from ds9.names import validate_host
 from ds9.tools import ExecRunner, Git, Sbx
@@ -31,6 +31,7 @@ def prepare_project(
     host: str,
     branch: Optional[str] = None,
     meta: Optional[WorkerMeta] = None,
+    on_project: Optional[Callable[[str, str], None]] = None,
 ) -> Tuple[str, str, str]:
     """Return ``(project_id, clone_path, branch)``; re-running finishes what's missing.
 
@@ -38,6 +39,8 @@ def prepare_project(
     ``meta`` recorded, then ``ds9/<host>``. If it exists (here or on the
     remote) it is switched to; otherwise it is created under that name from
     the default branch, so a backup never pushes to the default branch.
+    ``on_project(project_id, clone_path)`` is called right after a project is
+    added, so the caller can record the ID before the checkout can fail.
     """
     owner, _, repo_name = repo.partition("/")
     if (not _REPO_RE.fullmatch(repo) or repo_name in (".", "..") or owner in (".", "..")
@@ -56,6 +59,8 @@ def prepare_project(
     project_id = meta.project_id if meta is not None else None
     if not project_id:
         project_id = _add_project(sbx, name, repo_name, path)
+        if on_project is not None:
+            on_project(project_id, path)
 
     chosen = _checkout(Git(in_worker, path), wanted, host)
     return project_id, path, chosen

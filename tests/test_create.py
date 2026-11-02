@@ -295,12 +295,13 @@ class SequenceTests(unittest.TestCase):
             "exec test -e %s/.git" % PATH,
             "exec git clone https://github.com/%s.git %s" % (REPO, PATH),
             "exec t3 project add --base-dir /home/agent/.t3 --title workbook %s" % PATH,
+            "tailscale status --json",
+            "exec write worker.json",
             "exec git -C %s branch --show-current" % PATH,
             "exec git -C %s show-ref --verify --quiet refs/heads/ds9/%s" % (PATH, HOST),
             "exec git -C %s ls-remote --exit-code --heads origin refs/heads/ds9/%s" % (PATH, HOST),
             "exec git -C %s symbolic-ref --short refs/remotes/origin/HEAD" % PATH,
             "exec git -C %s switch -c ds9/%s origin/main" % (PATH, HOST),
-            "exec write worker.json",
         ])
         self.assertEqual(result, {
             "host": HOST, "sbx_name": HOST, "side": "local", "url": self.URL,
@@ -319,7 +320,7 @@ class SequenceTests(unittest.TestCase):
             "cloud create " + HOST,
             "cloud exec tailscale status --json",
         ])
-        self.assertEqual(seq[-1], "cloud exec write worker.json")
+        self.assertIn("cloud exec write worker.json", seq)
         self.assertEqual(result["side"], "cloud")
         create_argv = next(a for a, _ in runner.calls if a[:3] == ["sbx", "--cloud", "create"])
         self.assertEqual(create_argv[create_argv.index("--ttl") + 1], "8h")
@@ -383,6 +384,65 @@ class SequenceTests(unittest.TestCase):
         ])
         result = run_create(runner, branch="feature/x")
         self.assertEqual(result["branch"], "feature/x")
+
+
+    def test_the_hub_host_is_recorded(self):
+        runner = fresh_world()
+        run_create(runner)
+        written = [json.loads(i) for a, i in runner.calls if i and '"project_id"' in i]
+        self.assertTrue(written)
+        for data in written:
+            self.assertEqual(data["hub_host"], "ao-laptop.tailxxxxxx.ts.net")
+
+    def test_a_hub_host_that_cannot_be_read_is_not_an_error(self):
+        runner = fresh_world()
+        with mock.patch.object(create.Tailnet, "self_dns", side_effect=RuntimeError("no node")):
+            result = run_create(runner)
+        self.assertEqual(result["projectId"], UUID)
+        written = [json.loads(i) for a, i in runner.calls if i and '"project_id"' in i]
+        self.assertTrue(written)
+        for data in written:
+            self.assertNotIn("hub_host", data)
+
+
+class RerunAfterProjectAddTests(unittest.TestCase):
+    """A failure after `t3 project add` must not add the project again."""
+
+    def test_the_project_id_is_written_right_after_project_add(self):
+        runner = fresh_world()
+        runner.responses.insert(0, (ex("local", HOST, "git", "-C", PATH, "switch"), Result(1, "", "boom")))
+        with self.assertRaises(CreateError):
+            run_create(runner)
+        seq = labels(runner)
+        self.assertIn("exec write worker.json", seq)
+        self.assertLess(
+            seq.index("exec t3 project add --base-dir /home/agent/.t3 --title workbook %s" % PATH),
+            seq.index("exec write worker.json"))
+        data = json.loads(next(i for a, i in runner.calls if i and '"project_id"' in i))
+        self.assertEqual((data["project_id"], data["clone_path"], data["repo"], data["branch"]),
+                         (UUID, PATH, REPO, "ds9/" + HOST))
+
+    def test_a_rerun_after_a_checkout_failure_finishes_without_adding_again(self):
+        first = fresh_world()
+        first.responses.insert(0, (ex("local", HOST, "git", "-C", PATH, "switch"), Result(1, "", "boom")))
+        with self.assertRaises(CreateError):
+            run_create(first)
+        recorded = next(i for a, i in first.calls if i and '"project_id"' in i)
+
+        # The worker is up, linked and cloned; only the checkout is missing.
+        second = finished_world()
+        second.sticky[:0] = [
+            (ex("local", HOST, "cat"), ok(recorded)),
+            (ex("local", HOST, "git", "-C", PATH, "branch", "--show-current"), ok("main\n")),
+            (ex("local", HOST, "git", "-C", PATH, "show-ref"), Result(1, "", "")),
+            (ex("local", HOST, "git", "-C", PATH, "ls-remote"), Result(2, "", "")),
+            (ex("local", HOST, "git", "-C", PATH, "symbolic-ref"), ok("origin/main\n")),
+        ]
+        result = run_create(second, host=HOST)
+        seq = labels(second)
+        self.assertFalse([a for a in seq if a.startswith("exec t3 project add")], seq)
+        self.assertIn("exec git -C %s switch -c ds9/%s origin/main" % (PATH, HOST), seq)
+        self.assertEqual((result["projectId"], result["branch"]), (UUID, "ds9/" + HOST))
 
 
 class SecretTests(unittest.TestCase):
@@ -508,6 +568,7 @@ class FailureTests(unittest.TestCase):
 
     def test_bad_arguments_fail_before_any_call(self):
         for kw in ({"repo": "not-a-repo"}, {"repo": "a/b", "branch": "-x"},
+                   {"repo": "a/b\n"}, {"repo": REPO + "\n", "side": "cloud"},
                    {"repo": "a/b", "host": "Bad_Host"}, {"repo": "a/b", "host": "workbook"},
                    {"repo": "a/b", "side": "mars"}):
             runner = World()
