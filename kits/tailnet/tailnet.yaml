@@ -98,7 +98,7 @@ capabilities:
           description: Serve T3 on the tailnet once tailscale is logged in
 
       files:
-        # The laptop links this server as a peer (scripts/provision.sh), and
+        # The laptop links this server as a peer (`ds9 create`, `ds9 link`), and
         # T3 refuses linked-environment work unless both ends have the Labs
         # toggle on. Seed it so no one has to open this server's settings.
         # Same values as a sandbox where it was turned on by hand.
