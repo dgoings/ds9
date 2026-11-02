@@ -12,7 +12,7 @@ from urllib.parse import quote
 
 from ds9.backup import BackupError, BackupReport, backup_worker
 from ds9.config import Config
-from ds9.create import CreateError, _https_up, _poll, _tailscale_state, worker_url
+from ds9.create import CreateError, _https_up, _poll, _tailscale_state, running_local_workers, worker_url
 from ds9.inventory import environments_for
 from ds9.names import validate_host
 from ds9.tools import Sbx, T3, Tailnet
@@ -111,6 +111,14 @@ def start_worker(
     if status not in ("stopped", "stopping"):
         raise ValueError("%s is %s: only a stopped worker can be started" % (host, status or "not listed"))
 
+    if side == "local":
+        running = running_local_workers(sbx.ls(), name)
+        if len(running) >= cfg.max_local_workers:
+            raise ValueError(
+                "%d local workers are already running (the limit is %d): %s. "
+                "Stop one with `ds9 stop <host>`, or move one with `ds9 move <host> --to cloud`."
+                % (len(running), cfg.max_local_workers, ", ".join(running))
+            )
     log("starting %s sandbox %s" % (side, name))
     sbx.start(name)
     try:

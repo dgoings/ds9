@@ -280,6 +280,21 @@ class StartTests(unittest.TestCase):
         self.assertIn("no room", str(caught.exception))
         self.assertEqual(runner.called("curl"), [])
 
+    def test_a_local_start_respects_the_local_limit(self):
+        busy = [("ds9-x-ab12", "running"), ("ds9-y-cd34", "running"), ("ds9-z-ef56", "running")]
+        runner = world(local=[("ds9-a", "stopped")] + busy)
+        with self.assertRaises(ValueError) as caught:
+            start(runner)
+        self.assertIn("limit is 3", str(caught.exception))
+        self.assertEqual(runner.called("sbx", "exec"), [])
+
+    def test_a_cloud_start_ignores_the_local_limit(self):
+        runner = start_world(side="cloud")
+        runner.answers.insert(0, (["sbx", "ls"], ok(json.dumps(
+            [{"name": n, "status": "running"} for n in ("ds9-x-ab12", "ds9-y-cd34", "ds9-z-ef56")]))))
+        _, started = start(runner)
+        self.assertTrue(started)
+
     def test_logs_its_steps(self):
         lines = []
         start(start_world(), log=lines.append)

@@ -256,13 +256,18 @@ def _find_row(rows: List[Dict[str, Any]], host: Optional[str]) -> Optional[Dict[
     return next((row for row in rows if row.get("name") == host), None)
 
 
-def _check_capacity(cfg: Config, local_rows: List[Dict[str, Any]], host: Optional[str]) -> None:
-    running = [
+def running_local_workers(local_rows: List[Dict[str, Any]], host: Optional[str] = None) -> List[str]:
+    """Names of running local ds9 workers other than ``host``, as capacity counts them."""
+    return [
         row.get("name") for row in local_rows
         if row.get("status") == "running"
         and _WORKER_NAME_RE.match(row.get("name") or "")
         and row.get("name") != host
     ]
+
+
+def _check_capacity(cfg: Config, local_rows: List[Dict[str, Any]], host: Optional[str]) -> None:
+    running = running_local_workers(local_rows, host)
     if len(running) >= cfg.max_local_workers:
         raise ValueError(
             "%d local workers are already running (the limit is %d): %s. "
