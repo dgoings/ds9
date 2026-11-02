@@ -112,6 +112,16 @@ def start_worker(
         raise ValueError("%s is %s: only a stopped worker can be started" % (host, status or "not listed"))
 
     if side == "local":
+        # A stopped local sandbox with a cloud twin is a move source, and
+        # find_worker can only rule that out when the cloud listing reads.
+        try:
+            Sbx(runner, "cloud").ls()
+        except Exception as exc:
+            raise ValueError(
+                "can't list cloud sandboxes (%s), so ds9 can't tell whether local %s "
+                "was moved to cloud. It isn't started: fix the cloud sign-in and run "
+                "`ds9 start %s` again." % (str(exc).strip() or type(exc).__name__, name, host)
+            ) from None
         running = running_local_workers(sbx.ls(), name)
         if len(running) >= cfg.max_local_workers:
             raise ValueError(

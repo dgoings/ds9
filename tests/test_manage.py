@@ -288,6 +288,18 @@ class StartTests(unittest.TestCase):
         self.assertIn("limit is 3", str(caught.exception))
         self.assertEqual(runner.called("sbx", "exec"), [])
 
+    def test_a_local_start_is_refused_when_the_cloud_listing_fails(self):
+        # The local copy could be a move source: with no cloud listing,
+        # there is no telling, so nothing is started.
+        runner = start_world()
+        runner.answers.insert(0, (["sbx", "--cloud", "ls"], Result(1, "", "not signed in")))
+        with self.assertRaises(ValueError) as caught:
+            start(runner)
+        message = str(caught.exception)
+        self.assertIn("cloud", message)
+        self.assertIn("not signed in", message)
+        self.assertEqual(runner.called("sbx", "exec"), [])
+
     def test_a_cloud_start_ignores_the_local_limit(self):
         runner = start_world(side="cloud")
         runner.answers.insert(0, (["sbx", "ls"], ok(json.dumps(

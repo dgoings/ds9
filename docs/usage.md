@@ -162,6 +162,12 @@ keep their history. A cloud worker's time limit starts again at the full
 If it is already running, it says so and exits 0. `--json` prints
 `{host, sbx_name, side, url}`.
 
+Starting doesn't count as activity. If the worker's last turn is older than
+`idle_stop_hours`, the next hourly sweep stops it again unless a turn has
+started by then, so delegate to it soon after starting it. A local start
+refuses when the cloud listing can't be read, since the local copy could be
+one a move left behind.
+
 If tailscaled comes back needing a login, `ds9 start` doesn't log in: it prints
 the `ds9 create <repo> --host <host>` that finishes the worker.
 `ds9 create --host <host>` on a stopped worker refuses and points here.
