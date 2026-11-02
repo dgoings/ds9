@@ -61,6 +61,28 @@ class ConfigTest(unittest.TestCase):
     def test_config_is_a_dataclass_with_defaults(self):
         self.assertEqual(Config().max_local_workers, 3)
 
+    def test_wrong_types_raise_naming_key_type_and_file(self):
+        bad = [("max_local_workers", "3", "int"), ("idle_stop_hours", 4.5, "int"),
+               ("stopped_max_age_hours", True, "int"), ("cloud_max_age_hours", None, "int"),
+               ("cloud_ttl", 8, "str"), ("t3_cli", ["t3"], "str"), ("default_model", None, "str"),
+               ("owner_login", 5, "str")]
+        for key, value, expected in bad:
+            with self.subTest(key=key, value=value):
+                self.write({key: value})
+                with self.assertRaises(ValueError) as cm:
+                    load_config(self.home)
+                message = str(cm.exception)
+                self.assertIn(key, message)
+                self.assertIn(expected, message)
+                self.assertIn(os.path.join(self.home, "config.json"), message)
+
+    def test_right_types_are_accepted(self):
+        self.write({"max_local_workers": 2, "cloud_ttl": "1h", "owner_login": None})
+        c = load_config(self.home)
+        self.assertEqual((c.max_local_workers, c.cloud_ttl, c.owner_login), (2, "1h", None))
+        self.write({"owner_login": "me@example.com"})
+        self.assertEqual(load_config(self.home).owner_login, "me@example.com")
+
 
 if __name__ == "__main__":
     unittest.main()

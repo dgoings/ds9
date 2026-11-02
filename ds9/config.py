@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import os
 from dataclasses import dataclass, fields
-from typing import Optional
+from typing import Optional, get_type_hints
 
 
 @dataclass
@@ -42,6 +42,9 @@ def load_config(home: Optional[str] = None) -> Config:
     for key in data:
         if key not in known:
             raise ValueError("unknown config key %r in %s" % (key, path))
+    hints = get_type_hints(Config)
+    for key, value in data.items():
+        _check_type(key, value, hints[key], path)
     values.update(data)
     for key, var in _ENV.items():
         if os.environ.get(var):
@@ -49,3 +52,12 @@ def load_config(home: Optional[str] = None) -> Config:
     config = Config(**values)
     config.t3_cli = os.path.expanduser(config.t3_cli)
     return config
+
+
+def _check_type(key: str, value, hint, path: str) -> None:
+    """``hint`` is ``int``, ``str`` or ``Optional[str]``; a bool is not an int."""
+    allowed = tuple(t for t in getattr(hint, "__args__", (hint,)))  # Optional[str] -> (str, NoneType)
+    ok = isinstance(value, allowed) and not (isinstance(value, bool) and bool not in allowed)
+    if not ok:
+        wanted = " or ".join("null" if t is type(None) else t.__name__ for t in allowed)
+        raise ValueError("config key %r must be %s, not %s, in %s" % (key, wanted, json.dumps(value), path))
