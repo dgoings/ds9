@@ -18,6 +18,9 @@ get the result back. DS9 adds the sandbox. It does not add a workflow. Follow
 the user's instructions, the project's skills, or whatever workflow they
 name. When a task comes from a board, call it "the board".
 
+`ds9` is `bin/ds9` in the ds9 repo. If `ds9` isn't on your PATH, run it by
+its full path.
+
 ## When to use a sandbox subagent
 
 Use one when:
@@ -37,9 +40,15 @@ Otherwise ordinary subagents are fine.
    ```
 
    It prints `{host, sbx_name, side, url, environmentId, projectId, repo,
-   branch}`. It takes from one to a few minutes. It refuses at capacity: tell
-   the user, and don't remove anything to make room. If it fails partway,
-   run it again with `--host <host>` to finish the same worker.
+   branch}`. It takes from one to a few minutes.
+
+   A local create refuses when the laptop already has as many workers as it
+   allows. Tell the user, who can choose `--cloud` or stop a worker
+   (`ds9 stop <host>`). Don't choose for them, and don't remove anything to
+   make room.
+
+   If it fails partway, the error names the worker's host. Run the same
+   command again with `--host <host>` to finish that worker.
 
    Use one worker per task. Reuse a worker only for follow-ups on the same
    task.
@@ -107,19 +116,22 @@ the same worker, and put the task and what was done so far in it.
   ```
 
   Then read the thread (see above). `ds9 stop <host>` stops a worker and keeps
-  its disk. `ds9 sweep` stops idle workers and removes finished ones; the
-  hourly job already runs it, so use it by hand only with `--dry-run` or when
-  asked.
+  its disk. `ds9 sweep` stops idle workers and removes old stopped ones,
+  backing each up first and skipping any whose backup fails. If its hourly
+  job is installed, it already runs on its own; by hand, use it only with
+  `--dry-run` or when asked.
 
 ## Telling Dylan
 
 - What's running and where: `ds9 ls` (or `ds9 ls --json`). Give host, side,
   repo and branch, task, and status.
-- To open a worker directly, run `ds9 pair <host> --json`. It prints
-  `{url, appLink}`. The `url` is a credential. Post it as a QR code plus the
-  https URL, only in Dylan's own thread, and never anywhere else: not in a
-  task prompt, a commit, a PR, or a log. If a link has expired, run it again
-  for a new one.
+- To open a worker directly, run `ds9 pair <host>`, without `--json`. It
+  prints the https pairing URL, an app link and a QR code of the URL. Post
+  the QR code block and the https URL, as printed, only in Dylan's own
+  thread. Leave out the app link: it doesn't open the app from a phone.
+- The pairing URL is a credential. Never put it anywhere else: not in a task
+  prompt, a commit, a PR, a file, or a log. It's single use and expires in
+  10 minutes; if it has expired, run `ds9 pair` again for a new one.
 
 ## Never
 
