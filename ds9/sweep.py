@@ -132,9 +132,11 @@ def plan_sweep(
     stops: List[Action] = []
     renews: List[Action] = []
     removes: List[Action] = []
-    local_hosts = {w["host"] for w in workers if w["side"] == "local"}
+    # Both the host and the sandbox name: remove_worker and find_worker match
+    # local sandboxes by name, and a worker.json host can differ from it.
+    local_hosts = {n for w in workers if w["side"] == "local" for n in (w["host"], w["sbx_name"])}
     for w in workers:
-        if w["side"] == "cloud" and w["host"] in local_hosts:
+        if w["side"] == "cloud" and ({w["host"], w["sbx_name"]} & local_hosts):
             if warn is not None:
                 warn("%s is both a local worker and a cloud sandbox; leaving both" % w["host"])
             continue
@@ -157,7 +159,7 @@ def plan_sweep(
         Action("remove_source", s["host"], s["sbx_name"], "local",
                "move source: %s is live in cloud" % s["host"])
         for s in sorted(inventory.get("sources", []), key=lambda s: s["host"])
-        if _is_worker(s.get("sbx_name")) and s["host"] not in removed_hosts | local_hosts
+        if _is_worker(s.get("sbx_name")) and not ({s["host"], s["sbx_name"]} & (removed_hosts | local_hosts))
     ]
     templates = [
         Action("remove_template", t["name"], t["id"], "cloud", "unused move template %s" % t["name"])
@@ -414,10 +416,11 @@ def _execute(cfg: Config, runner, api, action: Action, warn: Callable[[str], Non
     touched = set() if touched is None else touched
     try:
         problem = _recheck(cfg, runner, action)
-        if problem is None and action.kind in ("remove", "remove_source") and action.host in touched:
+        names = {action.host, action.sbx_name}
+        if problem is None and action.kind in ("remove", "remove_source") and names & touched:
             problem = "%s was already acted on in this sweep" % action.host
         if action.kind in _HOST_ACTIONS:
-            touched.add(action.host)
+            touched |= names
         if problem is not None:
             action.error = "skipped: " + problem
             warn("%s: skipped, %s" % (action.host, problem))

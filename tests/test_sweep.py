@@ -1074,5 +1074,30 @@ class ResultTests(unittest.TestCase):
                                        "side": "cloud", "reason": "unused", "done": False, "error": None})
 
 
+class HostAndNameDisagreeTests(unittest.TestCase):
+    """A worker.json host that isn't its sandbox's name must not open a path to a removal."""
+
+    def test_a_local_worker_whose_host_differs_from_its_name_keeps_a_same_named_cloud_sandbox(self):
+        st = {"stopped": False}
+
+        def local_ls(argv, stdin):
+            return ok(json.dumps([row(A, "stopped" if st["stopped"] else "running", last_used_at=iso(ago(hours=1)))]))
+
+        def stop(argv, stdin):
+            st["stopped"] = True
+            return ok("")
+
+        runner = world(local=[row(A, "running")], cloud=[row(A, "stopped", created=ago(hours=30))],
+                       metas={A: meta(A, host=B)}, threads={A: [thread(updated=ago(hours=9))]},
+                       extra=[(["sbx", "ls"], local_ls), (["sbx", "stop", A], stop)])
+        backup = mock.Mock(return_value=BackupReport())
+        with mock.patch.object(manage, "backup_worker", backup):
+            result = sweep_(runner)
+        self.assertEqual(runner.called("sbx", "rm"), [])
+        self.assertEqual(runner.called("sbx", "--cloud", "rm"), [])
+        backup.assert_not_called()
+        self.assertTrue(any("both a local worker and a cloud sandbox" in w for w in result.warnings), result.warnings)
+
+
 if __name__ == "__main__":
     unittest.main()
