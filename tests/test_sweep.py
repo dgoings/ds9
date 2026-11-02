@@ -198,6 +198,25 @@ class PlanHandMadeTests(unittest.TestCase):
                              [("remove_template", "tmpl_1")], name)
 
 
+class PlanSameHostTests(unittest.TestCase):
+    def test_a_host_that_is_a_local_worker_and_a_cloud_sandbox_is_left_alone(self):
+        warnings = []
+        workers = [worker(A, "local", "running", last_turn=ago(hours=9)),
+                   worker(A, "cloud", "stopped", created_at=ago(hours=30))]
+        actions = plan_sweep(CFG, {"workers": workers, "sources": [], "templates": []}, NOW, warnings.append)
+        self.assertEqual(kinds(actions), [("stop", A)])  # only the local idle stop
+        self.assertEqual(warnings, ["%s is both a local worker and a cloud sandbox; leaving both" % A])
+
+    def test_no_source_removal_for_such_a_host(self):
+        workers = [worker(A, "local", "running"), worker(A, "cloud", "running")]
+        sources = [{"host": A, "sbx_name": A, "side": "local", "status": "stopped"}]
+        self.assertEqual(plan(workers, sources), [])
+
+    def test_other_hosts_are_unaffected(self):
+        workers = [worker(A, "local", "running"), worker(B, "cloud", "stopped", created_at=ago(hours=30))]
+        self.assertEqual(kinds(plan(workers)), [("remove", B)])
+
+
 class PlanRenewTests(unittest.TestCase):
     def test_a_link_expiring_within_a_week_is_renewed(self):
         actions = plan([worker(link_expires=ahead(days=3))])
@@ -703,7 +722,7 @@ class RecheckTests(unittest.TestCase):
         with mock.patch.object(sweep, "remove_worker", remove):
             result = sweep_(runner)
         remove.assert_not_called()
-        self.assertEqual([(a.kind, a.done) for a in result.actions], [("remove", False)])
+        self.assertEqual(result.actions, [])  # the plan leaves both alone
         self.assertTrue(any(A in w for w in result.warnings))
         self.assertEqual(runner.called("sbx", "rm"), [])
         self.assertEqual(runner.called("sbx", "--cloud", "rm"), [])
@@ -762,6 +781,82 @@ class RecheckTests(unittest.TestCase):
             result = sweep_(runner)
         remove.assert_not_called()
         self.assertIn("gone", result.actions[0].error)
+
+
+class SameHostTests(unittest.TestCase):
+    """An idle local worker and an old cloud copy of one host."""
+
+    def stateful_world(self, cloud_rows):
+        state = {"stopped": False}
+        local = lambda argv, stdin: ok(json.dumps([row(A, "stopped" if state["stopped"] else "running")]))
+
+        def stop(argv, stdin):
+            state["stopped"] = True
+            return ok()
+
+        return world(local=[row(A)], cloud=cloud_rows, threads={A: [thread(updated=ago(hours=9))]},
+                     extra=[(["sbx", "stop", A], stop), (["sbx", "ls"], local)])
+
+    def test_the_sweep_stops_the_local_worker_and_removes_neither(self):
+        runner = self.stateful_world([row(A, "stopped", created=ago(hours=30))])
+        backup = mock.Mock(return_value=BackupReport())
+        with mock.patch.object(manage, "backup_worker", backup):
+            result = sweep_(runner)
+        self.assertEqual([(a.kind, a.done) for a in result.actions], [("stop", True)])
+        self.assertEqual(runner.called("sbx", "rm"), [])
+        self.assertEqual(runner.called("sbx", "--cloud", "rm"), [])
+        backup.assert_not_called()
+        self.assertTrue(any(A in w and "both" in w for w in result.warnings))
+
+    def test_a_later_removal_for_a_host_already_stopped_is_skipped(self):
+        # Even if a plan had both (it can't now): after the stop, find_worker sees a stopped local
+        # with a cloud twin and would resolve the removal to the cloud copy; remove_worker would
+        # then rm the local one as a move source.
+        runner = self.stateful_world([row(A, "stopped", created=ago(hours=30))])
+        stop = Action("stop", A, A, "local", "idle 9h (threshold 4h)")
+        remove = Action("remove", A, A, "cloud", "cloud age 30h (ceiling 24h)")
+        backup = mock.Mock(return_value=BackupReport())
+        with mock.patch.object(sweep, "plan_sweep", return_value=[stop, remove]), \
+                mock.patch.object(manage, "backup_worker", backup):
+            result = sweep_(runner)
+        self.assertEqual([(a.kind, a.done) for a in result.actions], [("stop", True), ("remove", False)])
+        self.assertIn("already acted on", result.actions[1].error)
+        self.assertEqual(runner.called("sbx", "rm"), [])
+        self.assertEqual(runner.called("sbx", "--cloud", "rm"), [])
+        backup.assert_not_called()
+        self.assertTrue(any(A in w for w in result.warnings))
+
+    def test_a_source_for_a_host_already_acted_on_is_skipped(self):
+        runner = world(local=[row(A, "stopped")], cloud=[row(A, "running")])
+        first = Action("renew", A, A, "cloud", "x")
+        source = Action("remove_source", A, A, "local", "y")
+        with mock.patch.object(sweep, "plan_sweep", return_value=[first, source]), \
+                mock.patch.object(sweep, "link", mock.Mock()):
+            result = sweep_(runner)
+        self.assertEqual([a.done for a in result.actions], [True, False])
+        self.assertEqual(runner.called("sbx", "rm"), [])
+
+
+class SourceRecheckTests(unittest.TestCase):
+    def test_a_source_whose_cloud_copy_has_gone_is_not_removed(self):
+        calls = {"n": 0}
+
+        def cloud(argv, stdin):
+            calls["n"] += 1  # the survey, the raw listing, then the recheck
+            return ok(json.dumps([row(A, "running")] if calls["n"] <= 2 else []))
+
+        runner = world(local=[row(A, "stopped")], cloud=[row(A, "running")],
+                       extra=[(["sbx", "--cloud", "ls"], cloud)])
+        result = sweep_(runner)
+        self.assertEqual([(a.kind, a.done) for a in result.actions], [("remove_source", False)])
+        self.assertIn("no cloud copy", result.actions[0].error)
+        self.assertEqual(runner.called("sbx", "rm"), [])
+        self.assertTrue(any(A in w for w in result.warnings))
+
+    def test_a_stopped_cloud_copy_still_counts(self):
+        runner = world(local=[row(A, "stopped")], cloud=[row(A, "stopped", created=ago(hours=1))])
+        result = sweep_(runner)
+        self.assertEqual([(a.kind, a.done) for a in result.actions], [("remove_source", True)])
 
 
 class BoundedCallTests(unittest.TestCase):

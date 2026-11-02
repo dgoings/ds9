@@ -20,7 +20,7 @@ import os
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from ds9.config import Config, ds9_home
 from ds9.create import _WORKER_NAME_RE, link
@@ -49,6 +49,7 @@ LOCKED_MESSAGE = "another sweep is running"
 _MOVED_TEMPLATE_RE = re.compile(r"^moved-ds9-[a-z0-9-]+-[a-z0-9]{4}(?:-[a-z0-9]+)?$")
 _REMOVED_SANDBOX_RE = re.compile(r"^(?:local|cloud) sandbox ")
 
+_HOST_ACTIONS = frozenset({"stop", "renew", "remove", "remove_source"})
 _VERBS = {
     "stop": "stop",
     "renew": "renew link",
@@ -108,7 +109,12 @@ class SweepResult:
 # -- the plan -----------------------------------------------------------------
 
 
-def plan_sweep(cfg: Config, inventory: Dict[str, List[Dict[str, Any]]], now: datetime) -> List[Action]:
+def plan_sweep(
+    cfg: Config,
+    inventory: Dict[str, List[Dict[str, Any]]],
+    now: datetime,
+    warn: Optional[Callable[[str], None]] = None,
+) -> List[Action]:
     """What to do, in order: stops, link renewals, removals, move sources, move templates.
 
     ``inventory`` is ``{"workers": [...], "sources": [...], "templates": [...]}``.
@@ -116,14 +122,22 @@ def plan_sweep(cfg: Config, inventory: Dict[str, List[Dict[str, Any]]], now: dat
     created_at, link_expires}`` with times as aware datetimes or None (unknown).
     A source is ``{host, sbx_name}``; a template is ``{id, name}``. Anything
     whose name isn't one ds9 generated is ignored. An unknown time never
-    causes a stop or a removal.
+    causes a stop or a removal. A host that has a local worker (not a move
+    source) and a cloud sandbox too is left alone on both sides, with a
+    warning through ``warn``: ``remove_worker`` would take the local one for a
+    move source.
     """
     workers = sorted((w for w in inventory.get("workers", []) if _is_worker(w.get("sbx_name"))),
                      key=lambda w: (w["host"], w["side"]))
     stops: List[Action] = []
     renews: List[Action] = []
     removes: List[Action] = []
+    local_hosts = {w["host"] for w in workers if w["side"] == "local"}
     for w in workers:
+        if w["side"] == "cloud" and w["host"] in local_hosts:
+            if warn is not None:
+                warn("%s is both a local worker and a cloud sandbox; leaving both" % w["host"])
+            continue
         if w["status"] == "running":
             stop = _idle_stop(cfg, w, now)
             if stop is not None:
@@ -143,7 +157,7 @@ def plan_sweep(cfg: Config, inventory: Dict[str, List[Dict[str, Any]]], now: dat
         Action("remove_source", s["host"], s["sbx_name"], "local",
                "move source: %s is live in cloud" % s["host"])
         for s in sorted(inventory.get("sources", []), key=lambda s: s["host"])
-        if _is_worker(s.get("sbx_name")) and s["host"] not in removed_hosts
+        if _is_worker(s.get("sbx_name")) and s["host"] not in removed_hosts | local_hosts
     ]
     templates = [
         Action("remove_template", t["name"], t["id"], "cloud", "unused move template %s" % t["name"])
@@ -298,10 +312,11 @@ def _sweep(cfg: Config, runner, api, dry_run: bool, now: Optional[datetime]) -> 
     runner = _BoundedRunner(runner)
     warn = _Warnings()
     inventory = _build_inventory(cfg, runner, now, warn)
-    actions = plan_sweep(cfg, inventory, now)
+    actions = plan_sweep(cfg, inventory, now, warn)
     if not dry_run:
+        touched: Set[str] = set()
         for action in actions:
-            _execute(cfg, runner, api, action, warn)
+            _execute(cfg, runner, api, action, warn, touched)
     return SweepResult(actions, list(warn), dry_run)
 
 
@@ -391,9 +406,18 @@ def _last_turn(runner, name: str, warn: Callable[[str], None]) -> Tuple[bool, Op
     return busy, max(times)
 
 
-def _execute(cfg: Config, runner, api, action: Action, warn: Callable[[str], None]) -> None:
+def _execute(cfg: Config, runner, api, action: Action, warn: Callable[[str], None],
+             touched: Optional[Set[str]] = None) -> None:
+    """Carry out one action. ``touched`` holds the hosts this sweep already acted on: stopping a
+    worker can change what ``remove_worker`` takes a same-named sandbox for, so a later removal
+    for such a host is skipped."""
+    touched = set() if touched is None else touched
     try:
         problem = _recheck(cfg, runner, action)
+        if problem is None and action.kind in ("remove", "remove_source") and action.host in touched:
+            problem = "%s was already acted on in this sweep" % action.host
+        if action.kind in _HOST_ACTIONS:
+            touched.add(action.host)
         if problem is not None:
             action.error = "skipped: " + problem
             warn("%s: skipped, %s" % (action.host, problem))
@@ -445,6 +469,10 @@ def _recheck(cfg: Config, runner, action: Action) -> Optional[str]:
         return None if status == "running" else "%s is %s now, not running" % (action.sbx_name, status)
     if status not in STOPPED_STATUSES:
         return "%s is %s now, not stopped" % (action.sbx_name, status)
+    if action.kind == "remove_source":
+        # The cloud copy is what makes this a leftover; without it the sandbox is the only one.
+        if not any(r.get("name") == action.host for r in Sbx(runner, "cloud").ls()):
+            return "%s has no cloud copy now, so %s is not a move source" % (action.host, action.sbx_name)
     if action.kind == "remove":
         found = find_worker(cfg, runner, action.host)
         if found != (action.side, action.sbx_name):
