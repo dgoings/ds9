@@ -18,6 +18,14 @@ _MOVED_RE = re.compile(r"^Moved to cloud sandbox (?P<name>\S+) \((?P<id>\S+)\)\s
 _TEMPLATE_RE = re.compile(r"^\s*Template:\s+(?P<id>tmpl_\S+)", re.M)
 
 
+# `sbx create` (a cloud one uploads the kits) and `sbx move` can take minutes.
+LONG_CALL_TIMEOUT = 1800
+
+
+class SbxTimeout(RuntimeError):
+    """A long ``sbx`` call ran out of time. The message names the step."""
+
+
 class Sbx:
     """The ``sbx`` CLI, local or cloud (``--cloud``)."""
 
@@ -59,7 +67,16 @@ class Sbx:
         args.append(image)
         for kit in kits:
             args += ["--kit", kit]
-        self.runner.run(self._argv(*args), input="", env=env)
+        self._long(args[0], self._argv(*args), env=env)
+
+    def _long(self, step: str, argv: List[str], env: Optional[Dict[str, str]] = None) -> Result:
+        """Run a call that may take minutes, with stdin closed and a 30-minute limit."""
+        try:
+            return self.runner.run(argv, input="", env=env, timeout=LONG_CALL_TIMEOUT)
+        except CommandError as exc:
+            if exc.result.code == 124:  # Runner.run reports a timeout as code 124
+                raise SbxTimeout("sbx %s timed out after %d minutes" % (step, LONG_CALL_TIMEOUT // 60)) from None
+            raise
 
     def exec(
         self,
@@ -102,10 +119,10 @@ class Sbx:
         """
         if self.side != "local":
             raise ValueError("move_to_cloud runs on the local side")
-        out = self.runner.run(
+        out = self._long(
+            "move",
             self._argv("move", name, "--to", "cloud", "--ttl", ttl, "--on-timeout", "stop", "-f",
                        "--name", name),
-            input="",
         ).stdout
         moved = _MOVED_RE.search(out)
         template = _TEMPLATE_RE.search(out)

@@ -384,6 +384,14 @@ class SuccessTests(unittest.TestCase):
         self.assertEqual([a for a in argvs(runner) if a[:2] == CLOUD and a[2] == "exec"], [])
         self.assertEqual(argvs(runner)[-1][:2], ["sbx", "move"])
 
+    def test_a_timed_out_sbx_move_names_the_step_and_says_it_may_have_happened(self):
+        runner = world(extra=[(LOCAL + ["move"], Result(124, "", "timed out after 1800s"))])
+        with self.assertRaises(MoveError) as caught:
+            do_move(runner)
+        message = str(caught.exception)
+        self.assertIn("sbx move timed out after 30 minutes", message)
+        self.assertIn("may have happened", message)
+
     def test_the_https_wait_uses_the_same_url_as_before(self):
         runner = world()
         do_move(runner)

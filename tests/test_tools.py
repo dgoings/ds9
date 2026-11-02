@@ -3,7 +3,7 @@ import os
 import unittest
 
 from ds9.run import CommandError, Result
-from ds9.tools import ExecRunner, Git, Sbx, T3, Tailnet
+from ds9.tools import ExecRunner, Git, Sbx, SbxTimeout, T3, Tailnet
 from tests.fakes import FakeRunner
 
 FIXTURES = os.path.join(os.path.dirname(__file__), "fixtures")
@@ -21,6 +21,45 @@ def ok(stdout=""):
 def one_call(runner):
     assert len(runner.calls) == 1, runner.calls
     return runner.calls[0]
+
+
+class TimeoutRecorder(FakeRunner):
+    def __init__(self, responses=None):
+        super().__init__(responses)
+        self.timeouts = []
+
+    def run(self, argv, **kw):
+        self.timeouts.append(kw.get("timeout"))
+        return super().run(argv, **kw)
+
+
+TIMED_OUT = Result(124, "", "timed out after 1800s")
+
+
+class SbxLongCallTimeoutTests(unittest.TestCase):
+    def test_create_and_move_get_a_30_minute_timeout(self):
+        runner = TimeoutRecorder([(["sbx", "move"], ok(fixture("sbx_move_to_cloud.txt")))])
+        Sbx(runner, "local").create("w1", "img", [])
+        Sbx(runner, "local").move_to_cloud("w1", "4h")
+        self.assertEqual(runner.timeouts, [1800, 1800])
+
+    def test_a_create_timeout_names_the_step(self):
+        for side, ttl in (("local", None), ("cloud", "8h")):
+            runner = FakeRunner([(["sbx"], TIMED_OUT)])
+            with self.assertRaises(SbxTimeout) as ctx:
+                Sbx(runner, side).create("w1", "img", [], ttl=ttl)
+            self.assertEqual(str(ctx.exception), "sbx create timed out after 30 minutes")
+
+    def test_a_move_timeout_names_the_step(self):
+        runner = FakeRunner([(["sbx"], TIMED_OUT)])
+        with self.assertRaises(SbxTimeout) as ctx:
+            Sbx(runner, "local").move_to_cloud("w1", "4h")
+        self.assertEqual(str(ctx.exception), "sbx move timed out after 30 minutes")
+
+    def test_other_failures_stay_command_errors(self):
+        runner = FakeRunner([(["sbx"], Result(1, "", "boom"))])
+        with self.assertRaises(CommandError):
+            Sbx(runner, "local").move_to_cloud("w1", "4h")
 
 
 class SbxCreateTests(unittest.TestCase):

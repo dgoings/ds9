@@ -557,6 +557,14 @@ class FailureTests(unittest.TestCase):
         self.assertIn("ds9 rm " + HOST, str(cm.exception))
         self.assertIn("no t3", str(cm.exception))
 
+    def test_a_create_that_timed_out_may_have_left_a_sandbox_so_it_names_rm(self):
+        runner = fresh_world()
+        runner.responses.insert(0, (["sbx", "create"], Result(124, "", "timed out after 1800s")))
+        with self.assertRaises(CreateError) as cm:
+            run_create(runner)
+        self.assertIn("sbx create timed out after 30 minutes", str(cm.exception))
+        self.assertIn("ds9 rm " + HOST, str(cm.exception))
+
     def test_a_failure_before_create_says_nothing_about_rm(self):
         runner = fresh_world()
         runner.sticky.insert(0, (BUILDX + ["inspect"], Result(1, "", "no")))

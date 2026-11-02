@@ -19,7 +19,7 @@ from ds9.config import Config
 from ds9.kits import resolve_kits
 from ds9.names import validate_host
 from ds9.project import _REPO_RE, _check_branch, prepare_project
-from ds9.tools import Sbx, T3, Tailnet
+from ds9.tools import Sbx, SbxTimeout, T3, Tailnet
 from ds9.worker import WorkerMeta, find_worker, read_meta, write_meta
 
 BUILDER = "ds9-builder"
@@ -139,13 +139,17 @@ def create_worker(
         _ensure_builder(runner)
         kits = resolve_kits(cfg, runner, repo, branch)
         log("creating %s sandbox %s" % (side, host))
-        sbx.create(
-            host,
-            cfg.claude_image,
-            kits,
-            ttl=cfg.cloud_ttl if side == "cloud" else None,
-            env=dict(os.environ, BUILDX_BUILDER=BUILDER),
-        )
+        try:
+            sbx.create(
+                host,
+                cfg.claude_image,
+                kits,
+                ttl=cfg.cloud_ttl if side == "cloud" else None,
+                env=dict(os.environ, BUILDX_BUILDER=BUILDER),
+            )
+        except SbxTimeout as exc:
+            # sbx was killed part way; the sandbox may exist.
+            raise CreateError(host, str(exc)) from None
     assert host is not None
 
     meta = None
