@@ -1,0 +1,41 @@
+{
+  "thread": {
+    "threadId": "41395795-0c7c-4ae3-b250-6414bc038314",
+    "projectId": "24eb58fc-19f7-4fda-aa00-a46549616d04",
+    "title": "Example thread",
+    "link": "http://127.0.0.1:3773/env/41395795-0c7c-4ae3-b250-6414bc038314",
+    "createdBy": "user",
+    "creationSource": "web",
+    "status": "running",
+    "latestRunId": "run:thread:41395795-0c7c-4ae3-b250-6414bc038314:ordinal:65",
+    "activeRunId": "run:thread:41395795-0c7c-4ae3-b250-6414bc038314:ordinal:65",
+    "providerInstanceId": "claudeAgent",
+    "model": "claude-opus-5-5",
+    "runtimeMode": "auto",
+    "interactionMode": "default",
+    "linkedPullRequest": null,
+    "pullRequests": [],
+    "titleRegeneration": null,
+    "branch": null,
+    "worktreePath": null,
+    "parentThreadId": null,
+    "relationshipToParent": null,
+    "runCount": 65,
+    "itemCount": 1149,
+    "pendingRequestCount": 0,
+    "archived": false,
+    "settled": false,
+    "settledAt": null,
+    "snoozed": false,
+    "snoozedUntil": null,
+    "createdAt": "2026-10-29T20:33:30.508Z",
+    "updatedAt": "2026-11-01T22:41:58.312Z"
+  },
+  "messages": [
+    {
+      "role": "assistant",
+      "runId": "run:thread:41395795-0c7c-4ae3-b250-6414bc038314:ordinal:65",
+      "text": "Working on it."
+    }
+  ]
+}

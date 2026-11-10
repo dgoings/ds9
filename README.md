@@ -1,91 +1,82 @@
-# ds9
+# DS9
 
-Kits and scripts for running T3 Code threads inside Docker Sandboxes (sbx),
-driven from a planning thread on the laptop's T3 environment.
+DS9 runs subagents in Docker sandboxes.
 
-## Kits
+An orchestrator thread in T3 Code hands a task to a worker. The worker is a
+Docker sandbox (`sbx`), local or in Docker's cloud, built from the project's
+kit, with the repo cloned. The result comes back the way any subagent's
+result does. DS9 doesn't define a workflow: the orchestrator follows yours.
+DS9 only supplies the sandboxes.
 
-| Kit | What it adds |
+The machine that runs the orchestrator is the **hub**. T3 Code, `sbx`, `gh`,
+Tailscale and `ds9` live there. Each worker runs its own T3 server on your
+tailnet and is linked to the hub's T3, so you can also open a worker's thread
+from a phone or another laptop.
+
+`ds9` is a Python CLI (`bin/ds9`, standard library only, Python 3.9 or
+newer). Every command works from a terminal and has `--json` for agents. An
+orchestrator uses it through the `ds9-subagents` skill in `skills/`.
+
+| Command | What it does |
 |---|---|
-| `kits/harness` | `t3` runtime at `/opt/t3`, `workbook` CLI (both release archives, checksum-verified), system `libatomic1`, GitHub egress, agent context for the Workbook flow |
-| `kits/tailnet` | `tailscaled` (userspace networking), `t3 serve --tailscale-serve` startup hook, `ds9-tailscale-login`, a state volume, `*.tailscale.com` egress. Opt-in. |
+| `ds9 create <owner/repo>` | Make a worker: sandbox, tailnet login, T3 link, cloned repo. |
+| `ds9 link <host>` | Link a worker to the hub's T3, or renew its link. |
+| `ds9 ls` | List workers, local and cloud. |
+| `ds9 pair <host>` | Print a pairing link and QR code to open a worker's thread. |
+| `ds9 move <host> --to cloud` | Move a worker to Docker's cloud. |
+| `ds9 stop <host>` | Stop a worker. Its disk is kept. |
+| `ds9 rm <host>` | Back up and remove a worker. |
+| `ds9 sweep` | Stop idle workers and remove finished ones. |
+| `ds9 install-sweep` | Run `sweep` every hour from launchd. |
 
-Both are v3 mixins for the v3 claude workload. Don't add Docker's `t3code-kit`: it's a v2 mixin, and with it every install step fails ("exec failed").
+## Quick start
 
-```fish
-# Local kit builds need a buildx builder that can export OCI.
-docker buildx create --name ds9-builder --driver docker-container
-set -gx BUILDX_BUILDER ds9-builder
+1. Set up the hub: [docs/setup.md](docs/setup.md). The first time takes a
+   while: accounts, the Tailscale OAuth client, and one tailnet policy edit.
+2. Use it: [docs/usage.md](docs/usage.md). The short version, from a hub
+   thread:
 
-# Use the v3 claude workload. The `claude` shortcut is v2 and silently
-# drops v3 mixin layers.
-sbx create --name <name> docker.io/docker/sbx-kit-claude:latest <repo> \
-  --kit ./kits/harness [--kit ./kits/tailnet]
+   > Work these tasks in sandboxes, one worker each.
 
-# tailnet only: log the node in once. The key is read from stdin.
-op read op://…/tailscale-authkey | sbx exec -i <name> ds9-tailscale-login <name>
-```
+   Or from a terminal:
 
-## Findings (2026-10-29 to 31)
+   ```fish
+   ds9 create <owner/repo> --json
+   ds9 ls
+   ```
 
-- **The arm64 segfault is fixed upstream.** Stock t3 v0.1.5 linux-arm64 runs
-  on the sbx VM's 16 KiB-page kernel, so nothing needs pre-staging. (The old
-  workaround was also tied to the desktop's version and broke on every update.)
-- **Workbook ships linux binaries** as of v0.6.1, so there's no source build.
-- **sbx has no custom secret services** (only a fixed list), so the
-  Tailscale auth key is piped in via `sbx exec -i` instead of a credential.
-- **Credential ownership:** the base sandbox already owns `github`/runtime,
-  and a second kit declaring it is a composition conflict.
-- **v2 and v3 kits don't mix.** The `claude` shortcut (v2) drops v3 mixin
-  layers silently, and the v2 `t3code-kit` on the v3 workload makes every
-  install hook fail. The v3 base also runs `apt-get update` in the
-  background at every start, so install hooks that use apt can hit its lock.
-- **Tailscale gets through the egress proxy.** In userspace mode, tailscaled
-  completed the control-plane handshake (ts2021) to `controlplane.tailscale.com`
-  via `HTTPS_PROXY` and was issued a login URL.
-- **Lifecycle hooks see only the env vars they declare**, so the
-  `ds9-t3-serve` hook lists the proxy, CA, and sentinel variables that
-  agent sessions need. They also get the image's bare `PATH`, without
-  `~/.local/bin` where `claude` lives, so the hook sets `PATH` itself.
-- **`t3 pair --tailscale` can't work in a sandbox.** It probes the node's
-  own `ts.net` URL, which the egress proxy refuses. `ds9-t3-pair` mints a
-  token with plain `t3 pair` and prints it against the tailnet URL.
-- **Tailscale Serve needs Let's Encrypt egress** for its HTTPS certificate.
-- **No Git identity by default.** Workbook refuses to record changes without
-  one. Locally it only worked because the mounted repo's `.git/config` set
-  `a@example.com`; the cloud clone had none. `harness` now requests
-  `git-identity@1` (unverified in cloud).
-- **Claude CLI version.** The workload image sets the CLI version at create;
-  `2.1.267` only offered the previous model generation (current models need
-  `2.1.293`+). We use `docker/sbx-kit-claude:latest`, republished with each
-  release. The native CLI also updates itself in the background
-  (`ds9-tail` went from 2.1.267 to 2.1.316 on its own) as long as egress
-  to `downloads.claude.ai` is allowed; the cloud policy needs it explicitly.
+## Layout
 
-## Status
+- `bin/ds9` and `ds9/`: the CLI.
+- `kits/harness` and `kits/tailnet`: the base sandbox kits (the T3 runtime
+  and GitHub egress; tailscaled and Tailscale Serve).
+- `.ds9/`: this repo's own project kit (the `workbook` CLI).
+- `skills/ds9-subagents/`: the orchestrator skill.
+- `launchd/`: the template for the hourly sweep job.
+- `docs/spikes.md`: what was tried and what it showed.
+  `docs/superpowers/specs/`: the design.
 
-- [x] Both kits build and pass `sbx kit validate`.
-- [x] On the v2 `claude` shortcut: gh, git push auth, and t3 work with zero
-      manual steps. The harness layer did not apply there.
-- [x] v3 workload + harness + tailnet creates cleanly with no manual steps:
-      `t3` 0.1.5, `workbook` 0.6.1, tailscaled running and waiting for a login.
-- [x] Tailscale control plane is reachable through the egress proxy.
-- [x] Local tailnet test: login, Tailscale Serve over DERP, pairing from
-      desktop and phone, and a delegated thread all work.
-      Runbook: [docs/tailscale-test.md](docs/tailscale-test.md).
-- [x] Cloud tailnet test: create from local kit folders, login, linking, and
-      starting a thread work. Runbook: [docs/cloud-test.md](docs/cloud-test.md).
-- [ ] Cloud rerun with `git-identity@1` and the `latest` workload: confirm
-      Workbook changes record and current models are offered.
-- [ ] SSH route on the v3 workload + harness (desktop's launcher downloads
-      its own runtime) still needs a run from the desktop app.
+Tests: `python3 -m unittest discover -s tests -t .`
 
-## Notes for the provision script
+## Known limits
 
-- Don't clone the repo into the sandbox. Add the project through T3 (its
-  GitHub repository source, or its project-clone API from a linked
-  environment); T3 registers the project as part of the clone.
-- Use the `latest` claude workload tag, in one variable so it can be pinned
-  if a release breaks something.
-- Generate or fetch the Tailscale auth key from 1Password and pipe it to
-  `ds9-tailscale-login`; then mint tokens with `ds9-t3-pair`.
+- **`ds9 move --to local` isn't built.** `ds9 move` only goes to cloud. To
+  bring work back, push the branch and create a new local worker on it.
+- **`sbx move --to local` fails in sbx 0.50.1** for a sandbox built on a v3
+  kit workload. That is why DS9 doesn't use it.
+- **The cloud 24-hour ceiling.** A cloud sandbox lives at most 24 hours from
+  its creation, and sbx refuses a TTL over 24h. A move starts a fresh 24
+  hours. `ds9 sweep` removes cloud workers past the ceiling, after backing
+  them up. Push work before then.
+- **Workers can reach each other on the tailnet** until you restrict the
+  tailnet policy to the ports DS9 uses (setup.md, "Tailnet policy"). Today
+  they are your own agents on your own repos. That isn't enough for sharing
+  workers with other people.
+- **`t3code://` app links don't open the app from a phone.** Use the QR code
+  or the https URL that `ds9 pair` prints.
+- **A stop or a move stops the worker's running turn,** and the hub's
+  delegation status stays "running". Read the worker's thread instead
+  (usage.md, "Stopped or moved mid-task").
+- **A move doesn't carry running processes.** Dev servers and watchers stop
+  and must be restarted. The files, the Git identity and T3's data travel;
+  the Claude folders and the tailnet login are carried by ds9.

@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Template: `ds9 install-sweep` fills in the double-underscore words and loads it. -->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.ds9.sweep</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>__PYTHON__</string>
+        <string>-m</string>
+        <string>ds9</string>
+        <string>sweep</string>
+    </array>
+    <key>StartInterval</key>
+    <integer>3600</integer>
+    <key>RunAtLoad</key>
+    <false/>
+    <key>StandardOutPath</key>
+    <string>__HOME__/.ds9/log/sweep.log</string>
+    <key>StandardErrorPath</key>
+    <string>__HOME__/.ds9/log/sweep.log</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PYTHONPATH</key>
+        <string>__REPO__</string>
+        <key>PATH</key>
+        <string>__PATH__</string>__EXTRA_ENV__
+    </dict>
+</dict>
+</plist>

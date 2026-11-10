@@ -1,0 +1,12 @@
+#!/bin/sh
+# Run ds9 from the repo this shim lives in, following symlinks.
+src=$0
+while [ -h "$src" ]; do
+    dir=$(cd "$(dirname "$src")" && pwd)
+    src=$(readlink "$src")
+    case $src in /*) ;; *) src=$dir/$src ;; esac
+done
+root=$(cd "$(dirname "$src")/.." && pwd)
+PYTHONPATH=$root${PYTHONPATH:+:$PYTHONPATH}
+export PYTHONPATH
+exec python3 -m ds9 "$@"
