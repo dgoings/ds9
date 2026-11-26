@@ -810,3 +810,68 @@ with paged output, files, and a sandbox larger than `micro`.
 - **DS9's error for a 403 with `NOT_ENTITLED`** should say the account
   hasn't turned on Cloud Sandboxes, since the scope looks right and the
   message from the API is only "Forbidden".
+
+## Claude headless in an API-made sandbox (2026-11-26)
+
+Spike S2 of `docs/superpowers/plans/2026-11-26-ds9-spikes.md`. Run with
+`@docker/sandboxes` 0.53.0. The bundled `claude` kit had Claude Code
+2.1.306. Script: `spikes/ts/s2-claude.mjs`.
+
+**Questions:** does the Claude CLI run headless in an API-made sandbox on
+a `claude setup-token` token? Can the token be a Docker stored secret, so
+the sandbox never holds it?
+
+**Method:** each part launches the bundled `claude` kit through the API
+and runs, as the kit's `agent` user:
+
+```
+claude -p "Reply with the single word: pong" --output-format json --permission-mode bypassPermissions
+```
+
+Afterwards it greps the sandbox's `/home`, `/root` and `/tmp` for
+anything shaped like an OAuth token, and deletes the sandbox and the
+secret.
+
+**Results:**
+
+| Part | How the token got there | Result |
+|---|---|---|
+| A | `CLAUDE_CODE_OAUTH_TOKEN` in that one process's environment | Worked twice. `pong`, a `session_id`, first reply in about 6 s. |
+| B1 | Stored secret, `serviceType: "anthropic"`, `token` material | Failed. The sandbox gets `SBX_CRED_ANTHROPIC_MODE=apikey`, the token is sent as an API key, and Anthropic answers 401 "Invalid API key". Claude retried for over four minutes before giving up. |
+| B2 | Custom stored secret with header injection for `api.anthropic.com` | Refused at create: `host "api.anthropic.com" is served by a managed integration; use that service's secret instead`. |
+| B3 | Stored secret, `serviceType: "anthropic"`, `oauth` material: the token as `initialAccessToken`, an `expiresAt` 300 days out, a made-up `refreshToken`, and Claude Code's public OAuth client id | Worked twice. The sandbox gets `SBX_CRED_ANTHROPIC_MODE=oauth`. `pong`, first reply in about 6 s. |
+
+- **No token on disk** in any part: the scan found nothing.
+- **In B3 the sandbox never holds the token.** No environment variable
+  in the sandbox contained it. Docker's proxy adds it to the request
+  outside the sandbox.
+- **In A the agent's own process holds the token,** in its environment.
+  An agent that is tricked can read it.
+- **The default model differed:** `claude-sonnet-5-5` in A and
+  `claude-opus-5-5` in B3. Neither run named a model.
+- **`claude -p` waits 3 seconds for stdin** and warns when nothing is
+  piped. A caller should close stdin.
+- **An `oauth` secret needs a `clientId`.** Without one the API answers
+  `clientId is required for oauth_refresh secrets`.
+
+**Not tested:** what Docker's proxy does when it decides to refresh the
+B3 secret. The refresh token is made up, so a refresh must fail. The
+access token is good for a year and `expiresAt` was set 300 days out, so
+no refresh happened in these runs. B3 is not a route Docker documents for
+a `setup-token` token. Also not tested: a long session, tool calls, and
+`--resume` (S5).
+
+### Decision
+
+- **The laptop-off case works as designed.** A cloud sandbox made by the
+  API runs the Claude CLI on the subscription token.
+- **`box.agent` and the runner must always name the model,** since the
+  default changes with how the token arrives.
+- **`box.agent` closes stdin** when it starts the CLI.
+- **For the Claude token in a cloud sandbox, use B3 where it holds up,
+  and A otherwise.** B3 keeps the token away from the agent, which
+  matters most for a thread started by a webhook. Because B3 leans on a
+  made-up refresh token, DS9 must fall back to A (the token in the one
+  process's environment, passed in memory) if creating the secret or the
+  first reply fails. This is a call for Dylan to confirm.
+- **B1 and B2 are dead ends** for a subscription token.
