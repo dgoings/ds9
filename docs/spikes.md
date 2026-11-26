@@ -964,3 +964,83 @@ an inline kit, and a kit's `files` section.
 - **Build templates on the architecture they will run on, or accept
   arm64 in the cloud.** A template built on this laptop runs as arm64
   there, and it worked.
+
+## sbx and the API see the same sandboxes (2026-11-26)
+
+Spike S7 of `docs/superpowers/plans/2026-11-26-ds9-spikes.md`. Run with
+`sbx` 0.54.1 and `@docker/sandboxes` 0.53.0, both signed in to the same
+Docker account. Script: `spikes/ts/s7-visibility.mjs`.
+
+**Questions:** does a sandbox that `sbx` moved to the cloud show up in
+the API, so the cloud backend can drive it? Can `sbx` see, and move to
+this laptop, a sandbox the API made?
+
+**`sbx` to the API** (run twice, the same both times):
+
+```
+sbx create --name ds9-s7a claude
+sbx move ds9-s7a --to cloud --ttl 1h --on-timeout stop -f --name ds9-s7a
+```
+
+The move took 53 s. The API then listed the sandbox, and every call on
+it worked:
+
+| Call through the API | Result |
+|---|---|
+| Run `echo from-api` | exit 0, 1.2 to 1.4 s |
+| Renew the timeout | worked, 0.2 s, the expiry moved forward |
+| Stop | worked, 53 to 55 s until `stopped` |
+| Start | worked, 3 to 4 s until `running` |
+| Run again after the start | exit 0 |
+| Delete | worked, 0.4 s |
+
+- **Names:** the `sbx` name is the API's `displayName`. The API's own
+  `name` is `sandboxes/<id>`, where `<id>` is the `sbx_…` id that
+  `sbx move` prints.
+- **The moved sandbox has no kits applied** as the API sees it, and runs
+  from the template the move made (`images/tmpl_…`, arm64).
+- **The move leaves things behind:** the local sandbox, stopped, and a
+  cloud template `moved-<name>-…` that outlives the cloud sandbox.
+
+**The API to `sbx`** (run three times):
+
+| Run | How the API made it | Result |
+|---|---|---|
+| 1 | bundled `claude` kit, no platform named | `sbx --cloud ls` lists it. **The move to local is refused:** `image platform mismatch: cloud sandbox … is linux/amd64, but this host runs sandboxes on linux/arm64 (sandboxes has no CPU emulation)`. |
+| 2 | the same, with `platform: { os: "linux", architecture: "arm64" }` | Listed. Moved in 35 s. `/home/agent/s7.txt` reads `from-api`. |
+| 3 | as run 2 | The same, 37 s. |
+
+- **The API makes x86_64 sandboxes unless asked,** and one of those can
+  never move to an Apple-silicon laptop. Asking for arm64 at create
+  works with the bundled kit.
+- **`sbx` shows an API-made sandbox with no agent.** After the move the
+  local sandbox is a `shell` sandbox, not a `claude` one. Claude is
+  still on the path, but the local sandbox has none of `sbx`'s Claude
+  credential handling (no `SBX_CRED_…` variable is set). Naming an agent
+  at create is refused for a named kit: `A named kit supplies its image
+  and agent`.
+- **The cloud sandbox keeps running after a move to local.** `sbx` says
+  it has no agent and so can't be resumed once it sleeps, and leaves it
+  until its timeout. Whoever moves it has to delete it.
+- **A move to local also leaves a local template** `moved-<name>-…`.
+
+**Not tested:** whether Claude can sign in and run in the `shell`
+sandbox a move to local produces (S5 covers Claude sessions across a
+move). A move to local of a sandbox made from a template image rather
+than the bundled kit.
+
+### Decision
+
+- **A move to the cloud is `sbx move`, as designed.** The cloud backend
+  finds the moved sandbox by its display name and drives it in full.
+- **`ds9/cloud` asks for the laptop's architecture at create,** arm64 by
+  default. Otherwise a thread started with the laptop off can never
+  come home.
+- **A move to local is `sbx move`, then DS9 deletes the cloud
+  sandbox,** since `sbx` leaves it running.
+- **After a move in either direction DS9 removes the `moved-…`
+  template** once the sandbox it backs is gone.
+- **A sandbox that came from the API arrives on the laptop as a `shell`
+  sandbox.** DS9 has to start Claude there itself, with the token in
+  the process's environment (S2 part A), since `sbx`'s own Claude
+  sign-in handling isn't attached. S5 checks that this holds.
