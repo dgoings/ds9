@@ -762,3 +762,51 @@ Claude session folders (volumes, which don't travel), and sbx 0.54.1.
   `config.claude_image` and the harness kit's header comment still name
   the old reference; neither is changed yet.
 - All test sandboxes and templates were removed the same day.
+
+## A Convex action drives a cloud sandbox (2026-11-26)
+
+Spike S1 of `docs/superpowers/plans/2026-11-26-ds9-spikes.md`. Run with
+`@docker/sandboxes` 0.53.0, `convex` 1.51.0 and sbx 0.54.1.
+
+**Question:** can a Convex Node action create a cloud sandbox, run a
+command in it, and delete it through the SDK?
+
+**Method:** a throwaway Convex project (`ds9-spike`, in the personal
+team) with one Node action, `spike:roundTrip`
+(`spikes/ts/s1-convex/convex/spike.ts`). The action signs in with a Docker
+access token held in the deployment's environment variables, launches the
+bundled `shell` kit at `micro` size with a one-hour timeout and
+`onTimeout: "stop"`, runs `sh -c "echo hello && uname -m"`, and deletes
+the sandbox. `convex.json` sets `node.nodeVersion` to `"26"`. Run twice
+with `npx convex run spike:roundTrip`.
+
+**Results:** yes, both times.
+
+| Run | Create to running | Run the command | Delete | Exit code | Output |
+|---|---|---|---|---|---|
+| 1 | 4.3 s | 0.7 s | 0.9 s | 0 | `hello`, `x86_64` |
+| 2 | 4.2 s | 0.7 s | 0.7 s | 0 | `hello`, `x86_64` |
+
+- **The SDK bundled as it is.** No `externalPackages` entry and no change
+  to the import. The action ran on Node v26.13.1.
+- **The whole round trip took about 6 seconds,** far inside Convex's
+  ten-minute limit for an action.
+- **No sandbox was left** in the account after either run.
+- **The account needs Cloud Sandboxes turned on.** A token with the
+  `sandbox:use` scope on an account without it signs in, and every call
+  then answers 403 with the cause `NOT_ENTITLED`. Access started working
+  about a minute after Dylan signed the account up.
+- **The token exchange takes the Docker username, not an email,** and
+  answers 401 for a token that belongs to another account.
+- **Cloud sandboxes are x86_64.** The laptop is arm64.
+
+**Not tested:** the `claude` kit (S2), a custom kit (S3), a long process
+with paged output, files, and a sandbox larger than `micro`.
+
+### Decision
+
+- **The cloud backend uses the SDK as designed,** with no workaround.
+  `ds9/cloud` can be imported into a Convex Node action.
+- **DS9's error for a 403 with `NOT_ENTITLED`** should say the account
+  hasn't turned on Cloud Sandboxes, since the scope looks right and the
+  message from the API is only "Forbidden".

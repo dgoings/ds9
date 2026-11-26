@@ -1,0 +1,9 @@
+{
+  "name": "ds9-spike-s1",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@docker/sandboxes": "0.53.0",
+    "convex": "^1.27.0"
+  }
+}
