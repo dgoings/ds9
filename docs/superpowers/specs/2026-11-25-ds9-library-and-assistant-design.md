@@ -138,9 +138,10 @@ were run on `sbx` 0.54.1 and `@docker/sandboxes` 0.53.0.
   one, and the cloud copy keeps running until someone deletes it.
 - **Tested: a move to the cloud and back works** for a sandbox made from
   the built-in `claude` name with the harness kit, the tailnet kit and a
-  project kit on top (S4). It still fails moving back for one made from
+  project kit on top (S4). It failed moving back for one made from
   `docker.io/docker/sbx-kit-claude:latest`, which is what the Python DS9
-  uses. So DS9 switches to the built-in name.
+  uses (tested on `sbx` 0.51.0, not repeated on 0.54.1). So DS9 switches
+  to the built-in name.
 - **Tested: a kit's files survive every move; network rules don't**
   (S4, S8). The rules of added kits reach the cloud and are lost coming
   back. A rule added to one sandbox while it runs is lost going out.
@@ -156,13 +157,29 @@ were run on `sbx` 0.54.1 and `@docker/sandboxes` 0.53.0.
   the sandbox was allowed and refused, with a count and a reason. A
   refused request fails at once. `sbx policy allow network --sandbox
   <box> <hosts>` adds a rule for one sandbox, takes effect with no
-  restart, and works with `--cloud`. The pattern `**` allows every host.
-- **Tested: the API reads a cloud sandbox's rules and its policy log,
-  and can't change the rules while it runs** (S8). The log lags by a
-  minute or two. Rules are given at create. A sandbox created with rules
-  gets its own policy in the account; editing that policy takes effect
-  after a stop and a start, about a minute. `sbx` changes rules at once
-  with a call the SDK doesn't have.
+  restart, and works with `--cloud`. Several hosts go in one
+  comma-separated argument. The pattern `**` allows every host over
+  TCP, and the rule survives a stop and a start. `sbx` never lets a
+  sandbox send UDP directly.
+- **Tested: an open sandbox on the laptop reaches the laptop's own
+  services** (follow-up checks). With `**` allowed, a request to
+  `host.docker.internal` reached a listener bound to the laptop's
+  `127.0.0.1`. A deny rule for `localhost,host.docker.internal` stops
+  that and leaves the internet open. Other machines on the home network
+  are reachable too; a deny rule for those is not tested.
+- **Tested: `sbx`'s allow replaces the rules of a sandbox the API
+  made** (follow-up checks). After `sbx --cloud policy allow` on such a
+  sandbox, the hosts it was created with stopped working, the Claude
+  hosts among them. Reading the rules through the API first and giving
+  `sbx` the old and new hosts together keeps them all.
+- **Tested: the API reads a cloud sandbox's rules and its policy log.
+  The SDK has no call that changes the rules while it runs** (S8). The
+  log lags by a minute or two. Rules are given at create. A sandbox
+  created with rules gets its own policy in the account; editing that
+  policy takes effect after a stop and a start, about a minute, as long
+  as `sbx` has never changed that sandbox's rules. `sbx` changes rules
+  at once with a call named `UpdateNetworkPolicy`, which the SDK
+  doesn't have. Calling it directly is not tried.
 - **Tested: a cloud sandbox created with no rules has an open network**
   (S3, S8). The Docker account's default policy, "Open", allows every
   host. Naming a policy at create makes the sandbox deny-all plus that
@@ -392,21 +409,34 @@ its own process holds. So the other half of this default is that tokens
 are injected outside the sandbox wherever the service allows it (see
 "Credentials").
 
-**Open.** `network: "open"`, the default. On the laptop DS9 adds one
-rule to the new sandbox that allows every host (`**`), with the same
-command it uses to allow a single host. S8 tested that, and also a kit
-that allows `**`; the rule is used because it is the mechanism DS9
-needs after a move anyway. In the cloud through the API it names no
-policy, which leaves the account's "Open" policy in force. `ds9 ls`
-shows which sandboxes are open.
+Open means the internet, not the laptop. With every host allowed, a
+sandbox on the laptop could reach services listening on the laptop's
+own `127.0.0.1` (tested), such as a database or a dev server. DS9
+closes that with a deny rule. Other machines on the home network stay
+reachable from an open sandbox on the laptop; whether to close that
+too is a question for Dylan. Open is also TCP only: `sbx` refuses
+direct UDP whatever the rules say.
+
+**Open.** `network: "open"`, the default. On the laptop DS9 adds two
+rules to the new sandbox: one allows every host (`**`), with the same
+command it uses to allow a single host, and one denies `localhost` and
+`host.docker.internal`. The follow-up checks tested both, and that the
+allow rule survives a restart. A kit that allows `**` also works (S8);
+the rule is used because it is the mechanism DS9 needs after a move
+anyway. In the cloud through the API it names no policy, which leaves
+the account's default policy in force. That default is "Open" today
+and can be changed on the account, so DS9 reads the new sandbox's mode
+back and says so if it is not open. `ds9 ls` shows which sandboxes are
+open.
 
 **Restricted.** `network: "restricted"` at create (`--restricted`), or
 `"network": "restricted"` in the project's `.ds9/sandbox.json`. The
 sandbox reaches the hosts its kits allow, the hosts in the project's
 allow list, and any passed as `allow: [...]`, and nothing else. On the
-laptop that is `sbx`'s own behaviour with the open rule left off. In the
-cloud through the API, DS9 creates with a deny-all policy that carries
-the same list.
+laptop that is `sbx`'s own behaviour with the open rule left off, which
+on Dylan's laptop already reaches GitHub. In the cloud through the API,
+DS9 creates with a deny-all policy that carries the same list, and adds
+`github.com` when the sandbox is to clone a repo.
 
 **Going from open to restricted.** `box.network.reached()` returns every
 host the sandbox reached, with a count, read from its policy log.
@@ -420,29 +450,40 @@ for that project starts closed with a list that already fits.
 sandbox was refused, with a count and a reason. On the laptop it reads
 `sbx policy log`; in the cloud it reads the API's policy log, which can
 be a minute or two old. `ds9 run`, `ds9 exec` and `ds9 agent` print the
-refused hosts when a command ends, and put them in the `--json` result.
-A failed `npm install` then says which host to allow.
+hosts refused during that command when it ends, and put them in the
+`--json` result. A failed `npm install` then says which host to allow.
+The cloud's delay means a short cloud command usually ends before its
+refusals show; `ds9 net <box>` shows them a minute later.
 
 **Allowing a host while it runs.** `box.network.allow(hosts)` adds a rule
 to the running sandbox, and `ds9 net allow <box> <host>` does the same.
 From the laptop this is `sbx policy allow network --sandbox`, with
 `--cloud` for a cloud sandbox. It takes effect at once on both sides,
-and the agent tries the request again. DS9 also writes each host to
-`~/.ds9/allowed-hosts` in the sandbox, which travels in a move.
+and the agent tries the request again. For a cloud sandbox the API
+made, `sbx`'s allow would replace the rules it was created with, so DS9
+first reads those through the API and sends the old and new hosts
+together (tested twice).
 
-**With the laptop off, allowing a host needs a restart.** The API can't
-change a running sandbox's rules. For a sandbox the API created as
-restricted, DS9 edits the sandbox's policy, stops it and starts it,
-which takes about a minute and ends what was running; the agent then
-resumes its session. For a restricted sandbox that `sbx` moved to the
-cloud there is no laptop-off route at all. Open sandboxes never need
-this, so with the new default it matters only for projects that chose
-to be restricted.
+**With the laptop off, allowing a host needs a restart.** The SDK has
+no call that changes a running sandbox's rules. For a sandbox the API
+created as restricted, DS9 edits the sandbox's policy, stops it and
+starts it, which takes about a minute and ends what was running; the
+agent then resumes its session (tested twice). That works only while
+`sbx` has never changed the sandbox's rules. For a restricted sandbox
+that `sbx` moved to the cloud, or one whose rules `sbx` has changed,
+there is no laptop-off route with this SDK. Calling the API's
+`UpdateNetworkPolicy` directly, as `sbx` does, might give one and is
+not tried. Open sandboxes never need any of this, so with the new
+default it matters only for projects that chose to be restricted.
 
 **After a move, DS9 puts the rules back.** No rule travels reliably
-(S4, S8). After every move DS9 applies the sandbox's whole list again:
-`**` for an open one, and for a restricted one the kits' hosts, the
-project's list and `~/.ds9/allowed-hosts`.
+(S4, S8). Before a move DS9 reads the sandbox's rules from outside it:
+`sbx policy ls` on the laptop, the API's rule listing in the cloud.
+After the move it applies them again: the open rules for an open one,
+and the same hosts for a restricted one. DS9 keeps no list of hosts
+inside the sandbox. An earlier draft kept one in
+`~/.ds9/allowed-hosts`; a program in the sandbox could write to that
+file and so widen its own rules.
 
 **Who approves.** DS9 never waits for an answer by itself. A caller that
 has a person in front of it can ask. `ds9 agent`, followed from a
@@ -451,9 +492,11 @@ assistant shows refused hosts on a restricted thread in every client,
 with "allow for this thread" and "allow and save for this task".
 
 **In the assistant,** a thread is open unless its task or its project
-says restricted. Whether a thread started by a webhook, or one that
-uses a connection marked sensitive, should start restricted is a
-question for Dylan (see "Changes after the spikes").
+says restricted. Two kinds start restricted until Dylan says
+otherwise: a thread started by a webhook, and one that uses a
+connection marked sensitive (see "Changes after the spikes"). Guessing
+wrong costs one extra "allow" in one direction and private data sent
+out in the other.
 
 ### Kits
 
@@ -468,11 +511,16 @@ question for Dylan (see "Changes after the spikes").
   account and prints its name. `ds9/cloud` creates from that name, a
   built-in name, or a public image reference, and sends Docker's own
   `claude` kit inline with it so the agent's settings and credential
-  handling are in place. It also accepts a small version 2 kit inline,
+  handling are in place. The SDK has no public call that returns that
+  kit's bytes: S3 read them out of the SDK's own source file, which
+  serverless code can't do. The next plan has to find a route, such as
+  copying the bytes into DS9 at build time. It also accepts a small version 2 kit inline,
   for a caller that only needs a file or a setting added. No registry
   outside Docker is needed.
-- **A kit's network rules don't reach a sandbox the API makes.** DS9
-  passes the hosts in the create call's policy instead (see "Network").
+- **Only the named kit's own hosts apply to a sandbox the API makes.**
+  With a deny-all policy the `claude` kit's hosts held (S8). Hosts from
+  DS9's kits can't arrive that way, because those kits aren't sent, so
+  DS9 passes them in the create call's policy (see "Network").
 - **The harness kit splits in two.** The base kit keeps GitHub egress
   and the agent's context files. The T3 server moves to its own kit in
   the T3 layer.
@@ -513,9 +561,10 @@ A move runs on the laptop only, and it is `sbx move` in both directions
    only if one is missing.
 6. Put the network rules back (see "Network").
 7. Remove the source and the move's leftover template once the new one
-   is confirmed running. After a move to local the cloud copy keeps
-   running and is "hibernating" for up to a minute, so DS9 waits and
-   then deletes it.
+   is confirmed running. After a move to local the cloud copy is still
+   there: one the API made keeps running (S7), and one `sbx` made is
+   "hibernating" for up to a minute (S4). DS9 waits and then deletes
+   it.
 
 A move stops running processes. The caller restarts what it needs. For
 an agent, that means calling `box.agent` again with the session ID.
@@ -527,7 +576,8 @@ that nothing can reach still ends.
 
 A sandbox the API made can move to the laptop only if it is arm64, which
 is why `ds9/cloud` asks for that by default. It arrives as a `shell`
-sandbox. Claude is installed in it, and DS9 starts it there itself.
+sandbox. Whether Claude then runs in it on the laptop is not tested:
+the laptop's Claude sign-in was broken on the day (S5).
 
 ### Optional layers
 
@@ -963,7 +1013,10 @@ default, and `network: "restricted"` is the choice a project makes.
 | A kit for serverless callers is built ahead of time and pushed to GitHub's registry. | It is built into a cloud template in the Docker account. No other registry. | S3: the API refuses DS9's kits inline and can't pull one by reference. |
 | Extra hosts become kit rules, "the only ones that travel in a move". | DS9 puts the whole list back after every move. | S4, S8: kit rules are lost coming back, and added rules are lost going out. |
 | DS9 carries the Claude session folders across a move. | They travel by themselves. The pack is kept as a safety copy. | S5. |
-| A host can be allowed on a running thread from any client. | True while the laptop is on. With it off, a restricted cloud thread is restarted to take the rule, and one that `sbx` moved there can't take it at all. | S8: the API can't change a running sandbox's rules. |
+| A host can be allowed on a running thread from any client. | True while the laptop is on. With it off, a restricted cloud thread is restarted to take the rule, and one whose rules `sbx` has changed can't take it. | S8: the SDK has no call for it. A direct call to the API is not tried. |
+| An open sandbox reaches everything. | On the laptop it reaches every internet host over TCP, and DS9 denies the laptop's own `localhost`. | Follow-up checks: an open sandbox reached a service on the laptop's loopback. |
+| Hosts added while running are kept in `~/.ds9/allowed-hosts` in the sandbox. | DS9 reads a sandbox's rules from outside it, and keeps no list inside. | Review: a program in the sandbox could write the file and widen its own rules. |
+| `sbx` allows a host on any cloud sandbox. | For one the API made, DS9 sends the existing hosts with the new one. | Follow-up checks: `sbx`'s allow replaced the create-time rules, the Claude hosts included. |
 | `box.agent` takes an optional Claude token, local or cloud. | In the cloud the token is a stored secret of the OAuth kind, with the environment as the fallback. On the laptop `sbx`'s stored sign-in is used and a token can't replace it. | S2, S5. |
 | A cloud sandbox's size and name are the caller's only choices. | `ds9/cloud` also asks for arm64 by default. | S7: an x86_64 sandbox can never move to this laptop. |
 
@@ -979,7 +1032,11 @@ default, and `network: "restricted"` is the choice a project makes.
    out of the sandbox, and matters more now that the network is open.
    It is undocumented. I made it the default with a fallback; he may
    prefer the documented route only.
-3. **Webhook threads and sensitive connections.** I applied the open
-   default to every thread. A thread started by a webhook reads outside
-   content, and a thread on a sensitive connection reads private data;
-   either could be made restricted by default.
+3. **Webhook threads and sensitive connections.** These start
+   restricted until he says otherwise. A thread started by a webhook
+   reads outside content, and a thread on a sensitive connection reads
+   private data; on an open network either could send it out.
+4. **The home network.** An open sandbox on the laptop can reach other
+   machines on the network the laptop is on. DS9 could deny the private
+   address ranges as it denies `localhost`. That is not tested, and it
+   would also block a sandbox from reaching a server he runs at home.
