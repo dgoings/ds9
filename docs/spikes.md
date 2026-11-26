@@ -1171,3 +1171,101 @@ tailnet kit signed in to the tailnet.
   signs `sbx` in to Claude again, or the stored sign-in is removed so
   the token route can be tested locally. Until one of those, the local
   half of S5 is open.
+
+## Network rules on a running sandbox (2026-11-26)
+
+Spike S8 of `docs/superpowers/plans/2026-11-26-ds9-spikes.md`. Run with
+`sbx` 0.54.1 and `@docker/sandboxes` 0.53.0, the newest of each.
+Scripts: `spikes/ts/s8-network.sh` and `spikes/ts/s8-network.mjs`. Kit:
+`spikes/ts/kit-open`.
+
+**Questions:** does the policy log name refused hosts? Does a refused
+request wait for an answer or fail at once? Does a rule added for one
+sandbox take effect while it runs, and can the API add one with the
+laptop off? Does a kit that allows `**` work?
+
+**On the laptop** (run twice on two sandboxes, the same both times):
+
+| Step | Result |
+|---|---|
+| Request `https://example.org`, which nothing allows | 403, in under a second. It does not wait. `--no-input` makes no difference. |
+| `sbx policy log <sandbox> --format json` | Two lists, `allowed` and `blocked`. The blocked entry has `host` (`example.org:443`), `count`, `reason` ("No matching allow rule (default deny)"), `first_seen` and `last_seen`. It is there straight away. |
+| `sbx policy approval ls` | The refused request also made a pending approval for `example.org:443` on that sandbox, with the options `allow` and `dismiss`. |
+| `sbx policy allow network --sandbox <sandbox> example.org:443` | A rule scoped to that one sandbox. The next request answered 200. No restart. |
+| `sbx policy approval respond <id> --option allow`, for a second host | The same effect: a rule scoped to that sandbox, marked as made by an approval. The next request answered 200. |
+
+- **A refused request fails at once.** The approval is a record a person
+  can answer afterwards. Nothing holds the request open.
+- **Rules added this way go when the sandbox is removed.** So do its
+  pending approvals. Nothing was left to clean up.
+- **The log is kept by sandbox name.** A new sandbox under a name used
+  before starts with the old one's counts.
+
+**Does the rule travel:** no. After `sbx move` to the cloud, the
+`example.org` rule added on the laptop was gone and the request was
+refused. A file written to `~/.ds9/allowed-hosts` before the move was
+there after it.
+
+**In the cloud, through `sbx`** (on the moved sandbox):
+
+| Step | Result |
+|---|---|
+| Request to a host nothing allows | Refused in about a second. The name doesn't resolve (`curl: (6) Could not resolve host`), where the laptop gives a 403. |
+| `sbx --cloud policy log <sandbox> --format json` | The same two lists, but **late**. Empty for the first minute or two, then it showed `example.org` as blocked with a count. |
+| `sbx --cloud policy approval ls` | Not supported in the cloud. |
+| `sbx --cloud policy allow network --sandbox <sandbox> example.org:443` | Worked. The next request answered 200. No restart. |
+
+**In the cloud, through the API:**
+
+| Question | Answer |
+|---|---|
+| Can the API read one sandbox's refused hosts? | Yes: `sandbox.networkPolicies.logs.all()`. Each entry has `resource`, `decision` (`allowed` or `blocked`), `count` and `reason`. It lags by a minute or two, like `sbx`'s view. `sandbox.networkPolicies.get()` gives the rules in force and where each came from (kit, attached, and so on). |
+| Do rules given at create hold? | Yes. `network: { policies: [{ mode: "denyAll", allowNetworks: [...] }] }` made a sandbox that reached the listed hosts and the `claude` kit's own, and nothing else. |
+| Why were API-made sandboxes open in S3? | The Docker account has two default policies, "Balanced" and "Open". "Open" allows `**` and applies to every sandbox that names no policy of its own. A sandbox created with a policy is deny-all. |
+| Can the API change the rules of a running sandbox? | **Not while it runs.** `sbx` does it with a call named `UpdateNetworkPolicy`, which the SDK does not have. The SDK's own update call changes the display name only. |
+| Is there any API route with the laptop off? | Yes, with a restart. A sandbox created with rules gets its own policy in the account ("sandbox sbx_… network policy 1"). `client.governance.policies.update` on it was accepted in 0.1 s. The running sandbox did not pick it up in two minutes. After a stop and a start through the API (51 s and 14 s) the new host answered 200. |
+| Does that work for a sandbox `sbx` moved to the cloud? | No. A moved sandbox has no policy of its own in the account. Its rules are "attached" and only `sbx` can change them. |
+
+- **The sandbox's own policies are removed with the sandbox.**
+
+**The open kit** (run twice): `kit-open` is a mixin whose network policy
+allows `**`. A sandbox made with it reached `example.org` and
+`example.net`, both 200. `sbx policy log` listed both as allowed, with
+counts, which is what `ds9 net save` would read.
+
+**Not tested:** the open kit in the cloud. Launching a new sandbox from a
+snapshot with different rules, which the API's types allow and which
+would be another laptop-off route. Calling `UpdateNetworkPolicy`
+directly. A rule for a port other than 443, and wildcard hosts other
+than `**`.
+
+### Decision
+
+- **`box.network.blocked()`** reads `sbx policy log <name> --format json`
+  on the laptop and `sandbox.networkPolicies.logs` through the API in
+  the cloud. Both give host, count and reason. The cloud answer can be
+  a minute or two old, and the docs for it say so.
+- **A refused request fails at once, so the agent tries again** after
+  the host is allowed. DS9 does not need to expose pending approvals.
+  On the laptop DS9 may answer one as a second way to allow a host, but
+  `sbx policy allow` does the same and also works in the cloud, so DS9
+  uses that one command for both.
+- **`box.network.allow()`** on the laptop, and in the cloud while the
+  laptop is on, is `sbx policy allow network --sandbox` (with `--cloud`
+  there). It takes effect at once on both sides.
+- **With the laptop off, allowing a host needs a restart of the
+  sandbox,** and only works for a sandbox the API made with rules. The
+  runner edits the sandbox's policy, stops it, starts it, and resumes
+  the agent with `--resume`. That is about a minute and it interrupts
+  whatever was running. **This is a limit on the assistant's "allow
+  from any client"**, and it goes to Dylan.
+- **`ds9/cloud` always creates with a deny-all policy** that lists the
+  hosts from the kits and from `.ds9/sandbox.json`. That closes the
+  open network S3 found. `network: "open"` in the cloud is the one case
+  that names no policy.
+- **Rules don't travel in either direction** (S4 found the kit rules
+  lost coming back; this spike found added rules lost going out). After
+  every move DS9 re-applies the full list. `~/.ds9/allowed-hosts`
+  travels and is where DS9 keeps the hosts added while running, as the
+  design says.
+- **`kit-open` becomes the open-network kit** for the laptop.
