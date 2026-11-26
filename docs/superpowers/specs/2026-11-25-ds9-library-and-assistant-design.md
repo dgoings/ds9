@@ -2,8 +2,10 @@
 
 Written 2026-11-25. Dylan approved it on 2026-11-26 with comments, and
 this version has them applied ("Changes from Dylan's review" lists
-them). Not committed. It replaces the 2026-11-10 sessions and portal
-design, which was never approved.
+them). Later that day the spikes were run and Dylan changed the network
+default; "Changes after the spikes" at the end lists what moved. It
+replaces the 2026-11-10 sessions and portal design, which was never
+approved.
 
 This document covers two projects:
 
@@ -97,39 +99,74 @@ These would make it a failure even if it works:
 
 ## Constraints and findings
 
-Checked on 2026-11-25. Each is from Docker's or Anthropic's docs unless
-marked "tested".
+Checked on 2026-11-25 and 2026-11-26. Each is from Docker's or
+Anthropic's docs unless marked "tested". The tested ones are written up
+in `docs/spikes.md`, under the section named in "Spikes first". They
+were run on `sbx` 0.54.1 and `@docker/sandboxes` 0.53.0.
 
 - **Docker has a web API for cloud sandboxes**, with a TypeScript SDK,
   `@docker/sandboxes` (0.53.0, first published 2026-09-24). It needs a
   Docker access token with the `sandbox:use` scope and no `sbx` CLI. The
-  API reference calls it experimental. Not yet called by us.
+  API reference calls it experimental.
+- **Tested: a Convex Node action drives it** (S1). The SDK bundles
+  unchanged on Node 26. Create takes about 4 s, a command under a
+  second, delete under a second.
+- **`sbx` and the API must be signed in to the same Docker account.**
+  Tested: with two accounts, neither sees the other's sandboxes.
 - **The API creates a sandbox from an image or a named agent plus kits.**
-  A custom kit must be sent inline; the API doesn't pull a kit reference.
-  There are no templates in the API. It has images and snapshots.
+  A kit must be sent inline; the API has no way to name one in a
+  registry.
+- **Tested: the inline kit format is version 2 only** (S3). It is one
+  JSON document with no Dockerfile. DS9's kits are version 3 and the API
+  refuses them. `sbx --cloud create --kit <folder>` builds version 3
+  kits into a cloud template, private to the account, which the API
+  lists as an image and can create from in 2 to 3 s.
+- **Tested: the API makes x86_64 sandboxes unless asked** (S7). It makes
+  arm64 when the create call names that platform, or when the image is
+  arm64.
 - **The API can run a command and return stdout, stderr and the exit
   code,** start a long process and page its output, read and write files,
   publish a port as an HTTPS URL, and hold secrets. A stored secret can
   be injected into a request header for named hosts as the request
   leaves the sandbox, so the sandbox itself only sees a placeholder.
 - **Moves exist only in the `sbx` CLI.** A move needs the laptop.
-- **Tested: a move to the cloud and back works on sbx 0.51.0** for a
-  sandbox made from the built-in `claude` name, with and without DS9's
-  harness kit on top. It still fails moving back for one made from
-  `docker.io/docker/sbx-kit-claude:latest`, which is what DS9 uses
-  today. So DS9 switches to the built-in name. The tailnet kit and a
-  project kit are untested in a move back (`docs/spikes.md`).
-- **Volumes don't travel in a move.** The Claude session folders are
-  volumes, so DS9 carries them, as it does today. Dylan asked whether the
-  Convex thread data could do this job instead. Not for DS9, which must
-  work for callers that have no Convex. For the assistant it could help
-  in one case, described under "When the laptop goes away".
-- **`sbx` reports and changes network rules on a running sandbox** (from
-  its help text on 0.51.0, not yet run by us). `sbx policy log <box>`
-  lists the hosts the sandbox's proxy allowed and blocked. `sbx policy
-  approval` lists and answers pending approvals. `sbx policy allow
-  network --sandbox <box> <hosts>` adds a rule for one sandbox, and the
-  same command takes `--cloud`. The pattern `**` allows every host.
+- **Tested: `sbx` and the API see the same sandboxes** (S7). A sandbox
+  `sbx` moved to the cloud is listed by the API under its `sbx` name as
+  the display name, and the API can run in it, renew, stop, start and
+  delete it. A sandbox the API made is listed by `sbx` and moves to the
+  laptop if it is arm64. It arrives as a `shell` sandbox, not a `claude`
+  one, and the cloud copy keeps running until someone deletes it.
+- **Tested: a move to the cloud and back works** for a sandbox made from
+  the built-in `claude` name with the harness kit, the tailnet kit and a
+  project kit on top (S4). It still fails moving back for one made from
+  `docker.io/docker/sbx-kit-claude:latest`, which is what the Python DS9
+  uses. So DS9 switches to the built-in name.
+- **Tested: a kit's files survive every move; network rules don't**
+  (S4, S8). The rules of added kits reach the cloud and are lost coming
+  back. A rule added to one sandbox while it runs is lost going out.
+- **Tested: the Claude session folders travel with the sandbox** (S5).
+  On 0.54.1 they arrived in all four moves with nothing carried by
+  hand. Earlier versions left them behind, which is why the Python DS9
+  packs them. Dylan asked whether the Convex thread data could do this
+  job instead. Not for DS9, which must work for callers that have no
+  Convex. For the assistant it could help in one case, described under
+  "When the laptop goes away".
+- **Tested: `sbx` reports and changes network rules on a running
+  sandbox** (S8). `sbx policy log <box> --format json` lists the hosts
+  the sandbox was allowed and refused, with a count and a reason. A
+  refused request fails at once. `sbx policy allow network --sandbox
+  <box> <hosts>` adds a rule for one sandbox, takes effect with no
+  restart, and works with `--cloud`. The pattern `**` allows every host.
+- **Tested: the API reads a cloud sandbox's rules and its policy log,
+  and can't change the rules while it runs** (S8). The log lags by a
+  minute or two. Rules are given at create. A sandbox created with rules
+  gets its own policy in the account; editing that policy takes effect
+  after a stop and a start, about a minute. `sbx` changes rules at once
+  with a call the SDK doesn't have.
+- **Tested: a cloud sandbox created with no rules has an open network**
+  (S3, S8). The Docker account's default policy, "Open", allows every
+  host. Naming a policy at create makes the sandbox deny-all plus that
+  list.
 - **Convex Node actions run on Node 22, 24 or 26**, chosen in
   `convex.json` (Convex docs, read 2026-11-26).
 - **Cloud limits:** 10 running and 50 stored sandboxes by default. The
@@ -139,6 +176,21 @@ marked "tested".
   `claude setup-token` makes a one-year token for "CI pipelines and
   scripts". It is set as `CLAUDE_CODE_OAUTH_TOKEN`. It must be made on a
   machine with a browser.
+- **Tested: the CLI runs headless in an API-made sandbox on that token**
+  (S2). Two ways work. The token in the one process's environment works,
+  and then the agent's process holds it. Stored as a Docker secret of
+  the OAuth kind, it also works, and then the sandbox never holds it:
+  Docker's proxy adds it outside. That second way isn't one Docker
+  documents for this token, and it leans on a refresh token that can't
+  work. A plain token secret and a custom header secret both fail.
+- **Tested: in a local sandbox, `sbx`'s own stored Claude sign-in
+  wins** (S5). While `sbx` has one, its proxy puts it on every request
+  to Anthropic, whatever the sandbox sent, so a token passed by DS9 has
+  no effect. On 2026-11-26 the stored sign-in on Dylan's laptop had
+  expired and could not be renewed, so Claude could not run in a local
+  sandbox at all.
+- **Tested: the CLI's default model depends on how the token arrives,**
+  and `claude -p` waits three seconds for stdin (S2).
 - **The Agent SDK runs that same CLI as a child process.** Its docs say
   third-party developers may not offer claude.ai login in their products
   without approval. They don't address one person's own tool. Dylan
@@ -148,9 +200,10 @@ marked "tested".
   each document this. Anthropic doesn't support non-Claude models this
   way, so quality is unknown until tried.
 - **A session resumes by ID** (`--resume <id>`), from a transcript file
-  under `~/.claude/projects/`. Resuming on another machine after copying
-  that folder is undocumented. DS9 does it today for T3 threads and it
-  works there.
+  under `~/.claude/projects/`. Resuming on another machine is
+  undocumented. Tested: a session started in a cloud sandbox resumed
+  there after a move to the laptop and back, twice (S5). Resuming on the
+  laptop is not yet tested, because of the sign-in above.
 
 ## Approaches
 
@@ -239,8 +292,9 @@ const box = await ds9.create({
   repo: "owner/name", ref: "main",   // optional: clone it
   upload: "./",                  // optional: copy a folder snapshot in
   secrets: ["github"],           // optional: stored secrets, by name
-  allow: ["registry.npmjs.org"], // optional: extra network hosts
-  network: "open",               // optional: allow every host
+  network: "open" | "restricted", // optional: "open" unless the project says otherwise
+  allow: ["registry.npmjs.org"], // optional: the hosts a restricted sandbox may reach
+  arch: "arm64",                 // cloud only: the default, so it can move to the laptop
   labels: { purpose: "tests" },
 })
 
@@ -254,7 +308,8 @@ await p.wait(); await p.signal("TERM")
 await box.files.write(path, data); await box.files.read(path)
 const url = await box.publish(3000)   // cloud: HTTPS URL
 
-await box.network.blocked()      // hosts the sandbox was refused
+await box.network.reached()      // hosts the sandbox reached, with counts
+await box.network.blocked()      // hosts a restricted sandbox was refused
 await box.network.allow(["pypi.org"])   // add a rule while it runs
 
 await box.stop(); await box.resume(); await box.renew("2h")
@@ -271,8 +326,9 @@ Two helpers are built on those:
   keep it. This is goal 3.
 - **`box.agent(options)`** runs the Claude Code CLI headless in the
   sandbox with a prompt. The options name the model and the effort
-  level, and both are passed to the CLI as given. It can resume a
-  session ID. It runs with the CLI's permission checks off, because the
+  level, and both are passed to the CLI as given. The model is
+  required, because the CLI's own default changes with how the token
+  arrives. It closes the CLI's stdin. It can resume a session ID. It runs with the CLI's permission checks off, because the
   sandbox is the limit; an option sets another permission mode. This
   replaces handing a task to a T3 thread for the simple case, and it is
   what the `ds9-subagents` skill will call.
@@ -309,59 +365,92 @@ and it doesn't travel in a move. Two ways in:
   value)` is a thin wrapper over both, so a caller can put one there
   once. A sandbox that will clone a private repo or be backed up before
   removal needs `github` attached.
-- **Claude:** `box.agent` takes an optional token. With none, a local
-  sandbox uses the Claude credential `sbx` already provides, as today,
-  and a cloud sandbox uses the stored secret named `claude` if there is
-  one. A token passed in is given to that one process's environment and
-  is never written to a file.
+- **Claude, in a local sandbox:** the Claude sign-in `sbx` stores, as
+  today. A token passed to `box.agent` can't replace it, because `sbx`'s
+  proxy puts the stored one on every request. DS9 checks at start that
+  the stored sign-in works and says how to renew it if not. How DS9
+  should use the `setup-token` token locally is open: see "Changes
+  after the spikes".
+- **Claude, in a cloud sandbox:** `ds9.secrets.setClaude(token)` stores
+  the `setup-token` token once as a Docker secret of the OAuth kind,
+  and a sandbox created with `secrets: ["claude"]` never holds it. If
+  creating that secret or the agent's first reply fails, `box.agent`
+  falls back to a token passed in, which it gives to that one process's
+  environment and never writes to a file.
 
 ### Network
 
-A sandbox reaches only the hosts it has been allowed. The base kit
-allows GitHub and the Claude service. `ds9 run` adds nothing by default,
-so a test suite that installs packages names its registry.
+**A sandbox has full network access by default.** Dylan set this on
+2026-11-26: the sandbox already limits what a downloaded program can do
+to the laptop, and a new project shouldn't start with an allow list to
+work out. A project becomes restricted when it is ready, through its
+own kits and its allow list.
 
-Working out a project's allow list takes trial and error, so DS9 has to
-show what was refused and let a person fix it without starting again.
+What an open network does not limit: an agent in an open sandbox can
+send out anything it can read there. That is the code, and any token
+its own process holds. So the other half of this default is that tokens
+are injected outside the sandbox wherever the service allows it (see
+"Credentials").
 
-**Rules at create.** A caller allows more with `allow:
-["registry.npmjs.org", ...]`. DS9 turns that list into kit rules, because
-kit rules are the only ones that travel in a move.
+**Open.** `network: "open"`, the default. On the laptop DS9 adds a small
+kit that allows every host (`kit-open`, tested in S8). In the cloud
+through the API it names no policy, which leaves the account's "Open"
+policy in force. `ds9 ls` shows which sandboxes are open.
 
-**Feedback.** `box.network.blocked()` returns the hosts the sandbox was
-refused, with a count for each, read from the sandbox's policy log.
-`ds9 net <box>` prints the same. `ds9 run`, `ds9 exec` and `ds9 agent`
-print the refused hosts when a command ends, and put them in the
-`--json` result. A failed `npm install` then says which host to allow.
+**Restricted.** `network: "restricted"` at create (`--restricted`), or
+`"network": "restricted"` in the project's `.ds9/sandbox.json`. The
+sandbox reaches the hosts its kits allow, the hosts in the project's
+allow list, and any passed as `allow: [...]`, and nothing else. On the
+laptop that is `sbx`'s own behaviour with the open kit left off. In the
+cloud through the API, DS9 creates with a deny-all policy that carries
+the same list.
+
+**Going from open to restricted.** `box.network.reached()` returns every
+host the sandbox reached, with a count, read from its policy log.
+`ds9 net <box>` prints it. `ds9 net save <box>` writes those hosts to
+the project's allow list in `.ds9/sandbox.json`, sets the project to
+restricted, and prints the change for Dylan to commit. The next sandbox
+for that project starts closed with a list that already fits.
+
+**Feedback in a restricted sandbox.** A refused request fails at once
+(S8), so nothing waits. `box.network.blocked()` returns the hosts the
+sandbox was refused, with a count and a reason. On the laptop it reads
+`sbx policy log`; in the cloud it reads the API's policy log, which can
+be a minute or two old. `ds9 run`, `ds9 exec` and `ds9 agent` print the
+refused hosts when a command ends, and put them in the `--json` result.
+A failed `npm install` then says which host to allow.
 
 **Allowing a host while it runs.** `box.network.allow(hosts)` adds a rule
-to the running sandbox. `ds9 net allow <box> <host>` does the same. DS9
-writes each host allowed this way to a file in the sandbox's home. The
-home travels in a move, so after a move DS9 reads the file and adds the
-rules again.
+to the running sandbox, and `ds9 net allow <box> <host>` does the same.
+From the laptop this is `sbx policy allow network --sandbox`, with
+`--cloud` for a cloud sandbox. It takes effect at once on both sides,
+and the agent tries the request again. DS9 also writes each host to
+`~/.ds9/allowed-hosts` in the sandbox, which travels in a move.
 
-**Updating the kit.** `ds9 net save <box>` writes the hosts allowed while
-running into the project's own allow list in `.ds9/sandbox.json`, and
-prints the change for Dylan to commit. The next sandbox for that project
-starts with them. This is the workflow for building a list: run, read
-what was refused, allow, save.
+**With the laptop off, allowing a host needs a restart.** The API can't
+change a running sandbox's rules. For a sandbox the API created as
+restricted, DS9 edits the sandbox's policy, stops it and starts it,
+which takes about a minute and ends what was running; the agent then
+resumes its session. For a restricted sandbox that `sbx` moved to the
+cloud there is no laptop-off route at all. Open sandboxes never need
+this, so with the new default it matters only for projects that chose
+to be restricted.
 
-**Who approves.** DS9 never waits for an answer by itself. With nobody
-answering, a refused request fails as it does today, and DS9 reports it.
-A caller that has a person in front of it can ask. `ds9 agent`, followed
-from a terminal, prints each refused host and the command that allows
-it. The assistant shows refused hosts on the thread in every client,
-with "allow for this thread" and "allow and save for this task". Spike
-S8 checks whether a refused request can wait for that answer or fails at
-once and has to be tried again.
+**After a move, DS9 puts the rules back.** No rule travels reliably
+(S4, S8). After every move DS9 applies the sandbox's whole list again:
+`**` for an open one, and for a restricted one the kits' hosts, the
+project's list and `~/.ds9/allowed-hosts`.
 
-**An open network.** `network: "open"` at create (`--open-network`) adds
-a small kit that allows every host. It is for the first runs of a new
-project, before its list is known. It is never a default, `ds9 ls` marks
-the sandbox as open, and `ds9 net <box>` lists every host it reached, so
-the list can be saved and the next sandbox run closed. In the assistant,
-a thread started by a schedule or a webhook gets an open network only if
-its task says so.
+**Who approves.** DS9 never waits for an answer by itself. A caller that
+has a person in front of it can ask. `ds9 agent`, followed from a
+terminal, prints each refused host and the command that allows it. The
+assistant shows refused hosts on a restricted thread in every client,
+with "allow for this thread" and "allow and save for this task".
+
+**In the assistant,** a thread is open unless its task or its project
+says restricted. Whether a thread started by a webhook, or one that
+uses a connection marked sensitive, should start restricted is a
+question for Dylan (see "Changes after the spikes").
 
 ### Kits
 
@@ -370,11 +459,17 @@ its task says so.
   machine it runs on.
 - **Cloud, from the laptop:** the same, since the laptop can build.
 - **Cloud, from serverless code (`ds9/cloud`):** nothing can be built
-  there. It accepts a built-in name, an image reference, or a kit that
-  was built ahead of time. `ds9 kit build --push` on a laptop or in CI
-  produces that. Spike S3 decides whether the prebuilt form is an inline
-  kit or an image; the default registry is GitHub's, under the repo's
-  owner.
+  there, and the API refuses DS9's version 3 kits sent inline (S3). So
+  in the cloud a project's kit set is an image. `ds9 kit build --push`
+  on a laptop builds the kits into a cloud template in the Docker
+  account and prints its name. `ds9/cloud` creates from that name, a
+  built-in name, or a public image reference, and sends Docker's own
+  `claude` kit inline with it so the agent's settings and credential
+  handling are in place. It also accepts a small version 2 kit inline,
+  for a caller that only needs a file or a setting added. No registry
+  outside Docker is needed.
+- **A kit's network rules don't reach a sandbox the API makes.** DS9
+  passes the hosts in the create call's policy instead (see "Network").
 - **The harness kit splits in two.** The base kit keeps GitHub egress
   and the agent's context files. The T3 server moves to its own kit in
   the T3 layer.
@@ -391,8 +486,8 @@ as today.
 | `ds9 exec <box> -- <cmd>` | Run a command in an existing sandbox. |
 | `ds9 agent <box> "<prompt>"` | Run a headless Claude session in it and follow it. `--detach` returns at once. |
 | `ds9 agent status\|attach <box>` | Check on a run, or follow it again. |
-| `ds9 net <box>` | List the hosts it was refused and the hosts it reached. `ds9 net allow <box> <host>` allows one while it runs. `ds9 net save <box>` writes the allowed hosts to the project's list. |
-| `ds9 kit build --push` | Build a kit ahead of time for serverless callers. |
+| `ds9 net <box>` | List the hosts it reached and the hosts it was refused. `ds9 net allow <box> <host>` allows one while it runs. `ds9 net save <box>` writes the hosts it reached to the project's list and sets the project to restricted. |
+| `ds9 kit build --push` | Build a project's kits into a cloud template for serverless callers. |
 | `ds9 link`, `ds9 pair` | The T3 layer, as today (see "Optional layers"). |
 | `ds9 ls` | List sandboxes, local and cloud. |
 | `ds9 move <box> --to cloud\|local` | Move it. |
@@ -401,31 +496,35 @@ as today.
 
 ### Moves
 
-A move runs on the laptop only. The steps follow today's `ds9 move`:
+A move runs on the laptop only, and it is `sbx move` in both directions
+(S4, S7). The steps:
 
 1. Back up: commit work in progress and push, if there is a repo.
-2. Pack the carry paths into the sandbox's home. The carry paths are the
-   volume-backed folders a kit names. For the Claude kit they are the
-   five Claude session folders.
-3. Run `sbx move`.
-4. Unpack the carry paths in the new sandbox.
-5. Remove the source and the move's leftover template once the new one
-   is confirmed running.
+2. Pack the Claude session folders into the sandbox's home, as today's
+   `ds9 move` does. On `sbx` 0.54.1 they travel anyway (S5), so this is
+   a safety copy.
+3. Remove any old copy with the same name on the far side. `sbx move`
+   refuses while one exists.
+4. Run `sbx move`.
+5. Check that each session's transcript arrived. Unpack the safety copy
+   only if one is missing.
+6. Put the network rules back (see "Network").
+7. Remove the source and the move's leftover template once the new one
+   is confirmed running. After a move to local the cloud copy keeps
+   running and is "hibernating" for up to a minute, so DS9 waits and
+   then deletes it.
 
 A move stops running processes. The caller restarts what it needs. For
 an agent, that means calling `box.agent` again with the session ID.
 
-After a move to the cloud, the cloud backend must be able to see the new
-sandbox, so that serverless code can stop, renew or remove it with the
-laptop off. Spike S7 checks that. If it can't, a move to the cloud is
-done the other way: create the cloud sandbox through the API, then copy
-the home folder in. A cloud sandbox also always has a TTL, so one that
-nothing can reach still ends.
+After a move to the cloud, the cloud backend finds the sandbox by its
+display name, which is its `sbx` name, and can stop, renew or remove it
+with the laptop off (S7). A cloud sandbox also always has a TTL, so one
+that nothing can reach still ends.
 
-Moving to local uses `sbx move`. That works for a sandbox made from the
-built-in name, which is what DS9 now creates. If a kit turns out to
-break it, moving to local falls back to the copy-and-recreate route
-written up in `docs/spikes.md`.
+A sandbox the API made can move to the laptop only if it is arm64, which
+is why `ds9/cloud` asks for that by default. It arrives as a `shell`
+sandbox. Claude is installed in it, and DS9 starts it there itself.
 
 ### Optional layers
 
@@ -464,9 +563,11 @@ when the cloud can't be listed.
 
 ### Left to the builder
 
-Package name and layout, the exact option names, how kits are sent to
-the API (inline or as a prebuilt image, decided by spike S3), the output
-paging details, and how `sweep` decides "idle".
+Package name and layout, the exact option names, how `ds9 kit build
+--push` makes a cloud template (today by creating a sandbox with
+`sbx --cloud create --kit` and removing it; `sbx --cloud template load`
+may avoid the sandbox), the output paging details, and how `sweep`
+decides "idle".
 
 ## The assistant
 
@@ -541,9 +642,11 @@ unsandboxed thread can't move to the cloud.
 4. When the thread ends, the control layer removes the sandbox, or stops
    it if the task says to keep it.
 
-The Claude token reaches the runner without being written to the
-sandbox's disk: as a Docker stored secret if spike S2 shows that works,
-otherwise through the code exchange into the runner's memory.
+The Claude token never reaches the sandbox's disk. It is a Docker stored
+secret of the OAuth kind, attached at create, so the sandbox doesn't
+hold it at all (S2). If that route stops working, the token goes through
+the code exchange into the runner's memory instead, and DS9 reports
+that it fell back.
 
 A local sandboxed thread starts the same way, except the desktop app
 creates the sandbox through DS9's local backend. Because both kinds run
@@ -625,9 +728,12 @@ actions; if he meant that one, it is a one-word change in the runner.
 The sandbox and its connection list are the limit. An unsandboxed thread
 asks, and the question shows in every client.
 
-A refused network host is the one thing a sandboxed thread does raise
-(see "Network" under DS9). It shows on the thread, and Dylan can allow
-the host from any client.
+A refused network host is the one thing a sandboxed thread does raise,
+and only a restricted thread can have one (see "Network" under DS9). It
+shows on the thread, and Dylan can allow the host from any client. If
+the thread is in the cloud and the laptop is off, allowing it restarts
+the sandbox, which takes about a minute, and the client says so before
+he confirms.
 
 ### Thread log
 
@@ -723,26 +829,28 @@ installable page.
 
 ## Spikes first
 
-Each is a few hours and answers one question. S1 to S3 need a Docker
-access token with the `sandbox:use` scope. S4 was mostly answered on
-2026-11-25; what is left of it is below.
+Each answers one question. All but S6 were run on 2026-11-26. The last
+column names the section of `docs/spikes.md` with the method and the
+results.
 
-| | Question |
-|---|---|
-| S1 | Can a Convex Node action create a cloud sandbox, run a command, and delete it through the SDK? |
-| S2 | Does the Claude CLI run headless in an API-made sandbox on a `setup-token` token? Can the token be a Docker stored secret instead of an environment variable? |
-| S3 | Can DS9's kits be sent inline to the API, or does the cloud need a prebuilt image? |
-| S4 | Do the tailnet kit and a project kit also survive a move to the cloud and back on the built-in `claude` name? (The harness kit does.) |
-| S5 | After a move in each direction, does `--resume <id>` continue the session once the Claude folders are carried? |
-| S6 | Does the Claude CLI work against Ollama from inside a local sandbox, and against OpenRouter? |
-| S7 | Does a sandbox moved to the cloud by `sbx` show up in the API, so the cloud backend can drive it? And can `sbx` see and move to local a sandbox the API made? |
-| S8 | Network rules on a running sandbox, local and cloud. Does the policy log name refused hosts? Does a refused request wait for an approval or fail at once? Does a rule added for one sandbox take effect while it runs, and can the API add one with the laptop off? Does a kit that allows `**` work? |
+| | Question | Answer | Section |
+|---|---|---|---|
+| S1 | Can a Convex Node action create a cloud sandbox, run a command, and delete it through the SDK? | Yes. | "A Convex action drives a cloud sandbox" |
+| S2 | Does the Claude CLI run headless in an API-made sandbox on a `setup-token` token? Can the token be a Docker stored secret instead of an environment variable? | Yes to both. The stored secret has to be the OAuth kind, which is not a documented route for this token. | "Claude headless in an API-made sandbox" |
+| S3 | Can DS9's kits be sent inline to the API, or does the cloud need a prebuilt image? | A prebuilt image. The API takes only version 2 kits inline and DS9's are version 3. | "Kits through the API" |
+| S4 | Do the tailnet kit and a project kit also survive a move to the cloud and back on the built-in `claude` name? | Their files do. Their network rules are lost coming back and have to be put back. | "Kits and a session through a round trip" |
+| S5 | After a move in each direction, does `--resume <id>` continue the session once the Claude folders are carried? | Yes into the cloud, and the folders travel without being carried. **Open on the laptop:** Claude couldn't sign in there. | "Kits and a session through a round trip" |
+| S6 | Does the Claude CLI work against Ollama from inside a local sandbox, and against OpenRouter? | Not run. It waits for the assistant's third slice. | |
+| S7 | Does a sandbox moved to the cloud by `sbx` show up in the API, so the cloud backend can drive it? And can `sbx` see and move to local a sandbox the API made? | Yes to both. The API-made one must be arm64. | "sbx and the API see the same sandboxes" |
+| S8 | Network rules on a running sandbox, local and cloud. Does the policy log name refused hosts? Does a refused request wait for an approval or fail at once? Does a rule added for one sandbox take effect while it runs, and can the API add one with the laptop off? Does a kit that allows `**` work? | The log names them. A refused request fails at once. A rule added through `sbx` takes effect at once on both sides. The API can't add one to a running sandbox; with the laptop off it takes a restart. The open kit works. | "Network rules on a running sandbox" |
 
 ## Order of work
 
-1. Spikes S1 to S5, S7 and S8.
+1. Spikes S1 to S5, S7 and S8. Done on 2026-11-26, except the laptop
+   half of S5.
 2. **DS9 core:** both backends, `create`, `exec`, `run`, `ls`, `stop`,
-   `start`, `rm`, the CLI, and the network feedback and allow commands.
+   `start`, `rm`, the CLI, and the network commands (`net`, `net allow`,
+   `net save`).
 3. **DS9 agent and move:** `agent`, carry, `move` both ways, `sweep`, the
    tailnet layer, and the `ds9-subagents` skill rewritten on `ds9 agent`.
 4. **DS9 T3 layer:** the T3 server kit, `link` and `pair` on the
@@ -784,12 +892,13 @@ his comments.
     uploaded snapshot, and changes don't come back by themselves.
 13. An agent run is detached from its caller and its state lives in the
     sandbox.
-14. Extra network hosts are named at create and become kit rules. DS9
-    reports refused hosts, can allow one on a running sandbox, and can
-    save the allowed hosts to the project's list. It never waits for an
-    answer by itself.
+14. A sandbox is open by default (Dylan's change of 2026-11-26). A
+    restricted one names its hosts at create. DS9 reports the hosts a
+    sandbox reached and was refused, can allow one on a running
+    sandbox, and can save the reached hosts to the project's list. It
+    never waits for an answer by itself.
 15. Serverless callers can't build kits. They use a built-in name, an
-    image, or a kit built ahead of time.
+    image, or a cloud template built ahead of time on a laptop.
 16. The tailnet layer serves a port the caller names, not T3.
 
 ## Changes from Dylan's review
@@ -820,7 +929,8 @@ Calls in these changes that are mine, for Dylan to correct if wrong:
    they survive a move, and `ds9 net save` writes them to
    `.ds9/sandbox.json`.
 3. An open network is never a default, and a schedule or webhook thread
-   gets one only if its task says so.
+   gets one only if its task says so. (Dylan reversed this the same
+   day: open is the default. See "Changes after the spikes".)
 4. A thread's log setting is `standard` or `private`. A connection
    marked sensitive makes every thread that uses it private. A private
    thread's text can't be read from another device in the first version.
@@ -833,3 +943,40 @@ Calls in these changes that are mine, for Dylan to correct if wrong:
    progress would update twice a second.
 8. When a sandbox is removed, the thread's tool output goes with it.
    Only the message text and one line per tool call remain.
+
+## Changes after the spikes
+
+Made on 2026-11-26, after Dylan approved the design.
+
+**From Dylan:** the default sandbox has full network access, and a
+project gets more restricted as its kits are refined. "Network" is
+rewritten around that. The option that was `network: "open"` is now the
+default, and `network: "restricted"` is the choice a project makes.
+
+**From the spikes,** where an answer changed what he approved:
+
+| What the design said | What it says now | Why |
+|---|---|---|
+| A kit for serverless callers is built ahead of time and pushed to GitHub's registry. | It is built into a cloud template in the Docker account. No other registry. | S3: the API refuses DS9's kits inline and can't pull one by reference. |
+| Extra hosts become kit rules, "the only ones that travel in a move". | DS9 puts the whole list back after every move. | S4, S8: kit rules are lost coming back, and added rules are lost going out. |
+| DS9 carries the Claude session folders across a move. | They travel by themselves. The pack is kept as a safety copy. | S5. |
+| A host can be allowed on a running thread from any client. | True while the laptop is on. With it off, a restricted cloud thread is restarted to take the rule, and one that `sbx` moved there can't take it at all. | S8: the API can't change a running sandbox's rules. |
+| `box.agent` takes an optional Claude token, local or cloud. | In the cloud the token is a stored secret of the OAuth kind, with the environment as the fallback. On the laptop `sbx`'s stored sign-in is used and a token can't replace it. | S2, S5. |
+| A cloud sandbox's size and name are the caller's only choices. | `ds9/cloud` also asks for arm64 by default. | S7: an x86_64 sandbox can never move to this laptop. |
+
+**Open, for Dylan:**
+
+1. **Claude in a local sandbox.** `sbx`'s stored Claude sign-in on the
+   laptop has expired and can't be renewed, so no local sandbox can run
+   Claude today, and the laptop half of S5 is untested. Either he signs
+   `sbx` in to Claude again, or the stored sign-in is removed and I test
+   whether the `setup-token` token then works locally. The second would
+   give one token for both sides and no sign-in that expires.
+2. **The OAuth-kind secret for the Claude token** (S2) keeps the token
+   out of the sandbox, and matters more now that the network is open.
+   It is undocumented. I made it the default with a fallback; he may
+   prefer the documented route only.
+3. **Webhook threads and sensitive connections.** I applied the open
+   default to every thread. A thread started by a webhook reads outside
+   content, and a thread on a sensitive connection reads private data;
+   either could be made restricted by default.
