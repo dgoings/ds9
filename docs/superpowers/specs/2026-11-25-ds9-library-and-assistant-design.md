@@ -392,16 +392,19 @@ its own process holds. So the other half of this default is that tokens
 are injected outside the sandbox wherever the service allows it (see
 "Credentials").
 
-**Open.** `network: "open"`, the default. On the laptop DS9 adds a small
-kit that allows every host (`kit-open`, tested in S8). In the cloud
-through the API it names no policy, which leaves the account's "Open"
-policy in force. `ds9 ls` shows which sandboxes are open.
+**Open.** `network: "open"`, the default. On the laptop DS9 adds one
+rule to the new sandbox that allows every host (`**`), with the same
+command it uses to allow a single host. S8 tested that, and also a kit
+that allows `**`; the rule is used because it is the mechanism DS9
+needs after a move anyway. In the cloud through the API it names no
+policy, which leaves the account's "Open" policy in force. `ds9 ls`
+shows which sandboxes are open.
 
 **Restricted.** `network: "restricted"` at create (`--restricted`), or
 `"network": "restricted"` in the project's `.ds9/sandbox.json`. The
 sandbox reaches the hosts its kits allow, the hosts in the project's
 allow list, and any passed as `allow: [...]`, and nothing else. On the
-laptop that is `sbx`'s own behaviour with the open kit left off. In the
+laptop that is `sbx`'s own behaviour with the open rule left off. In the
 cloud through the API, DS9 creates with a deny-all policy that carries
 the same list.
 
