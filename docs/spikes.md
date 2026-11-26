@@ -634,3 +634,131 @@ ID for cloud workers), so ds9 reports the host itself.
   after a move. Without it, re-delegating is the fallback.
 - **`ds9 link` renews links.** `ds9 ls` shows each link's expiry, and sweep
   renews any link with under 7 days left (my call).
+
+## Pairing with the hub doesn't show its workers (2026-11-02)
+
+Workbook task: "Spike: check whether pairing with the hub reaches its
+linked workers".
+
+### What was run
+
+- The hub's T3 was published on the tailnet with Tailscale Serve.
+- Dylan paired his phone with the hub's T3.
+- `ds9-workbook-mukw` was running, reachable and linked on the hub at the
+  time.
+
+### What happened
+
+- The phone showed the hub's environment only. No worker environment
+  appeared.
+- `t3 environment link` describes a link as "so agents here can work
+  there". Links serve the hub's agents. T3 doesn't pass them on to apps
+  paired with the hub.
+
+Not checked:
+- whether a hub thread's delegated results can be read from the phone;
+- pairing the phone straight to a worker with `ds9 pair`. Direct pairing
+  did work from the desktop and the phone in the 10-31 tests.
+
+### Decision
+
+A device paired with the hub doesn't reach the hub's workers. Seeing every
+thread from one place is the portal's job (the 2026-11-10 design). The
+unchecked items are dropped, because nothing depends on them now.
+
+## The cloud 24-hour ceiling (2026-11-01 to 11-10)
+
+Workbook task: "Spike: measure the cloud 24h ceiling and TTL after a
+move".
+
+### Setup
+
+`ds9-s5-ceiling`: a cloud sandbox created on 2026-11-01 at 23:56Z with
+`--ttl 1h --on-timeout stop`, 4 vCPU and 8 GiB. sbx 0.50.1.
+
+### Before the ceiling (11-01)
+
+- `sbx --cloud ttl` calls the ceiling "24h-from-creation".
+- `sbx --cloud ttl +D <sandbox>` extends the TTL and can't shorten it. An
+  extension past 24 hours from creation is refused ("must not exceed 86400
+  seconds").
+- A move to cloud starts a fresh 24 hours, because the cloud copy is a new
+  sandbox.
+
+### At the ceiling and after (11-05 to 11-10)
+
+- **The sandbox was stopped, not deleted.** It was still listed, stopped,
+  4 days and 9 days after creation. So were three other cloud sandboxes
+  from 10-31 and 11-01.
+- **A stopped sandbox reports no TTL:** "Sandbox is stopped; its TTL
+  restarts when it does."
+- **It restarted 9 days after creation.** There's no `sbx --cloud start`;
+  `sbx --cloud exec` starts a stopped sandbox, as `attach` does. The start
+  took 1 to 2 seconds. Its files were intact, and `uptime` read one hour,
+  the time it had run before stopping.
+- **A restart gives a fresh TTL equal to the create-time TTL.** After the
+  restart: "Expires in 59m (MAX remaining: 0s)", and `ls --json` showed
+  `expires_at` one hour after the restart.
+- **An extension was accepted after the restart,** despite the reported
+  maximum of 0s: `ttl +10m` answered "Extended TTL" and "Expires in 1h9m
+  (MAX remaining: 0s)".
+
+Not tested:
+- a sandbox created with a longer TTL;
+- how far a restarted sandbox can be extended;
+- whether a thread's turn starts again by itself after a TTL stop. It did
+  after a manual stop and start of a local sandbox (see "Stopping a worker
+  mid-task").
+
+### Decision
+
+- **A cloud sandbox past its ceiling isn't lost,** and ds9 doesn't remove
+  one for its age. `cloud_max_age_hours` stops being a removal threshold.
+- **`cloud_ttl` stays at 8h.**
+- **`sweep` keeps cloud work alive** instead: it extends the TTL of a
+  sandbox whose thread is working, and restarts one that stopped at its
+  TTL with work unfinished (the 2026-11-10 design, Component F).
+- The untested items are a follow-up spike, to run before `sweep` changes.
+- The spike sandbox was removed on 2026-11-10.
+
+## Moving back to local on sbx 0.51.0 (2026-11-25)
+
+**Question:** does `sbx move --to local` work now? It failed on 0.50.1 for
+a sandbox built on the v3 kit workload.
+
+**Method:** three throwaway sandboxes with no workspace, 2 CPUs and 4 GB.
+Each got a marker file, was moved to the cloud with a 1h TTL, and was moved
+back under a new name. sbx was v0.51.0. The release notes for 0.51.0 to
+0.54.1 don't mention a fix.
+
+| Created from | To cloud | Back to local |
+|---|---|---|
+| `docker.io/docker/sbx-kit-claude:latest` | worked | failed, same error as 0.50.1 |
+| built-in `claude` | worked | worked |
+| built-in `claude` with `--kit ./kits/harness` | worked | worked |
+
+- **The failure** is unchanged: `load agent artifact for "sbx-kit-claude":
+  … open agents/sbx-kit-claude/spec.yml: file does not exist`. The failed
+  move left the cloud copy in place.
+- **The built-in name** resolves to a published v3 kit since 0.51.0
+  (`docker.io/sbx/claude:latest`). The harness mixin layers applied on it:
+  `/opt/t3` was present locally, in the cloud, and after the move back.
+- **The marker file** survived both directions in the two working cases.
+- **A cloud sandbox that was just moved to local** is "stopping" for up to
+  a minute. `sbx --cloud rm` fails with `failed_precondition` until it
+  settles, so a caller has to retry.
+- **Each move leaves a template** on the side it arrived at:
+  `moved-<name>-<hash>` in the cloud, and
+  `docker.io/library/moved-<name>-<hash>` locally. Both have to be removed
+  after the sandbox.
+
+**Not tested:** the tailnet kit, a project kit, a running T3 thread, the
+Claude session folders (volumes, which don't travel), and sbx 0.54.1.
+
+### Decision
+
+- **DS9 can use `sbx move` in both directions** if it creates sandboxes
+  from the built-in `claude` name instead of the kit reference.
+  `config.claude_image` and the harness kit's header comment still name
+  the old reference; neither is changed yet.
+- All test sandboxes and templates were removed the same day.
