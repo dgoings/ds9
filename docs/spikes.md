@@ -875,3 +875,92 @@ a `setup-token` token. Also not tested: a long session, tool calls, and
   process's environment, passed in memory) if creating the secret or the
   first reply fails. This is a call for Dylan to confirm.
 - **B1 and B2 are dead ends** for a subscription token.
+
+## Kits through the API (2026-11-26)
+
+Spike S3 of `docs/superpowers/plans/2026-11-26-ds9-spikes.md`. Run with
+`@docker/sandboxes` 0.53.0 and `sbx` 0.54.1, both signed in to the same
+Docker account. Scripts: `spikes/ts/s3-kits.mjs` and
+`spikes/ts/s3-images.mjs`. Kit: `spikes/ts/kit-marker`.
+
+**Question:** can DS9's kits be sent inline to the API, or does the cloud
+need a prebuilt image?
+
+**Method:** the marker kit is a version 3 mixin, like DS9's own kits. Its
+Dockerfile writes `marker-1` to `/opt/ds9-marker` and its network policy
+allows `example.com:443`. Each route makes a sandbox with Claude and the
+marker, then checks the marker file, `https://example.com` (allowed by
+the kit) and `https://example.org` (allowed by nothing).
+
+**Results:**
+
+| Route | Accepted | Marker | `example.com` | `example.org` | Time to running |
+|---|---|---|---|---|---|
+| Local: `sbx create … claude --kit ./kit-marker` | yes | yes | 200 | refused (403) | about 40 s the first time |
+| API, version 2 mixin sent inline on top of the bundled `claude` kit | yes, twice | yes | 200 | **200** | 4 to 5 s |
+| API, the same mixin with `schemaVersion: "3"` | **no**: `unsupported schemaVersion "3" (supported: [1 2])` | | | | |
+| `sbx --cloud create … claude --kit ./kit-marker` | yes, twice | yes | 200 | refused | 85 s, then 47 s |
+| API, `image:` naming the cloud template the row above built | yes, twice | yes | 200 | **200** | 2 to 3 s |
+| API, `imageRef:` naming a public image on Docker Hub | yes, twice | (image has none) | 200 | **200** | 3 to 4 s |
+
+- **The API takes kits inline only, in the version 2 format.** The
+  create call's kit type requires the `inline` bytes; there is no way to
+  name a kit in a registry. The version 2 format is one JSON document
+  with a manifest, network rules, environment, install and startup
+  commands, and files. It has no Dockerfile. `sbx kit pack` and
+  `sbx kit push` make version 3 artifacts, which the API refuses.
+- **A version 2 mixin's install commands do run** at create, as the user
+  the kit names. That is how the marker file got there on the inline
+  route.
+- **`sbx --cloud create --kit <folder>` builds the kit set into a cloud
+  template** and creates the sandbox from it. The template is private to
+  the account, and the API lists it with `client.images.all()` as
+  `images/tmpl_…`. The API can then create from it by name in 2 to 3
+  seconds, without `sbx`.
+- **A sandbox made from an image alone has no kit applied.** Claude is
+  on the path, because it is in the image, but `SBX_CRED_ANTHROPIC_MODE`
+  is unset and the `claude` kit's volumes and credential handling are
+  missing. Sending the bundled `claude` kit inline with the image puts
+  them back, and costs about one second.
+- **The architecture follows the image.** A sandbox the API makes from
+  its own bundled kits is x86_64. One made from the template built on
+  this laptop is aarch64.
+- **An API-made sandbox has an open network.** In every API row it
+  reached `example.org`, which no kit allows. The kit's network rules
+  are accepted and then make no difference. A sandbox `sbx --cloud`
+  made refused the same request. So through the API, a network limit has
+  to come from a policy attached at create (`network.policies`), which
+  S8 tests.
+- **`sbx` and the API must be signed in to the same Docker account.**
+  At first they were not, and the sandbox `sbx` made was invisible to
+  the API.
+
+**Not tested:** an image in a private registry outside Docker
+(`ghcr.io`). It was in the plan and I left it out: the account's own
+template store already gives a private image, and a public image works
+by reference, so nothing in DS9 needs a third place. Also not tested:
+building a template without creating a sandbox
+(`sbx --cloud template load` exists and may do it), startup commands in
+an inline kit, and a kit's `files` section.
+
+### Decision
+
+- **In the cloud, a DS9 kit set is an image.** `ds9 kit build --push`
+  builds the version 3 kits into a cloud template in the Docker
+  account, and prints the template's name (`images/tmpl_…`). Today the
+  way to build one is `sbx --cloud create --kit …` followed by removing
+  the sandbox; the core plan should try `sbx --cloud template load`
+  first, since it may skip the sandbox.
+- **`ds9/cloud` accepts an image name, plus the bundled `claude` kit
+  sent inline.** It never sends DS9's own kits inline, because they are
+  version 3 and need a Dockerfile.
+- **`ds9/cloud` also accepts small version 2 mixins inline,** for a
+  caller with no laptop that needs a file or a setting added at create.
+  This is an extra, not the main route.
+- **A kit's network rules don't reach an API-made sandbox.** Until S8
+  shows a policy that holds, the design's "no open network by default"
+  is not true for sandboxes the runner makes through the API. This
+  changes something Dylan approved, so it goes on the review page.
+- **Build templates on the architecture they will run on, or accept
+  arm64 in the cloud.** A template built on this laptop runs as arm64
+  there, and it worked.
