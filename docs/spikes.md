@@ -1044,3 +1044,130 @@ than the bundled kit.
   sandbox.** DS9 has to start Claude there itself, with the token in
   the process's environment (S2 part A), since `sbx`'s own Claude
   sign-in handling isn't attached. S5 checks that this holds.
+
+## Kits and a session through a round trip (2026-11-26)
+
+Spikes S4 and S5 of `docs/superpowers/plans/2026-11-26-ds9-spikes.md`.
+Run with `sbx` 0.54.1. Script: `spikes/ts/s4-s5-roundtrip.sh`.
+
+**Questions:** do the tailnet kit and a project kit survive a move to
+the cloud and back on the built-in `claude` name? After a move, does
+`claude --resume <id>` continue the session?
+
+**Method:** a sandbox with three kits on the built-in `claude` name:
+
+```
+sbx create --name ds9-s5 claude --kit ./kits/harness --kit ./kits/tailnet --kit ./spikes/ts/kit-marker
+```
+
+The marker kit stands in for a project kit. The tailnet kit was not
+signed in to the tailnet. The sandbox was moved to the cloud, back to
+the laptop, and to the cloud again, with the same checks after each
+move. A Claude session was told to remember the word "heliotrope" and
+later asked for it with `--resume`. All of it was run twice.
+
+**The 11-25 baseline holds on 0.54.1:** a sandbox with the harness kit
+moved to the cloud and back in 1 min 49 s, and `/opt/t3` was there each
+time.
+
+**Kits (S4),** the same in both runs:
+
+| | Made locally | After the move to the cloud | After the move back to local | After a second move to the cloud |
+|---|---|---|---|---|
+| Harness kit: `/opt/t3` | there | there | there | there |
+| Tailnet kit: `tailscaled` on the path | there | there | there | there |
+| Marker kit: `/opt/ds9-marker` | `marker-1` | `marker-1` | `marker-1` | `marker-1` |
+| Marker kit's rule: `example.com` | 200 | 200 | **refused (403)** | **refused** |
+| Tailnet kit's rule: `controlplane.tailscale.com` | 302 | 302 | **refused (403)** | not checked |
+| A host no kit allows: `example.org` | refused | refused | refused | refused |
+| Kit network rules on the sandbox | 16 | | **8** | |
+
+- **A kit's files survive every move.**
+- **The network rules of the added kits survive the move to the cloud
+  and are lost on the move back to local.** The sandbox comes back with
+  only the `claude` agent's own 8 hosts. A later move to the cloud
+  carries that smaller set.
+- **Putting a rule back works on both sides without a prompt:**
+  `sbx policy allow network --sandbox ds9-s5 example.com:443` locally,
+  and the same with `--cloud`. `example.com` answered 200 straight
+  after.
+- **`sbx kit add` is no use for this.** It sees the lost rules as "new
+  permissions beyond what this sandbox was granted" and asks a person
+  at a terminal to approve. There is no flag to skip the question. It
+  also listed the tailnet kit's storage (`/var/lib/tailscale`) as lost.
+- **A move to local leaves the cloud sandbox "hibernating"** for up to
+  a minute, during which it can't be deleted and the name can't be
+  reused. This is the same as on 11-25.
+- **`sbx move` refuses when the name is taken on the other side.** The
+  copy left behind by the last move has to be removed first.
+
+**The session (S5),** the same in both runs:
+
+| Step | Result |
+|---|---|
+| Start the session in the cloud sandbox | `ok`, with a `session_id` |
+| Move to local, nothing carried by hand | The transcript is there: `~/.claude/projects/-home-agent-workspace/<session id>.jsonl`, 29 lines |
+| Move to the cloud again, nothing carried by hand | The transcript is there |
+| `claude -p "What word did I ask you to remember?" --resume <id>` in the cloud | `Heliotrope`, the same `session_id` |
+
+- **The Claude folders travel with the sandbox.** On 0.54.1, with the
+  built-in `claude` name, `~/.claude/projects` and `~/.claude/sessions`
+  arrived on the other side in all four moves without the pack and
+  unpack step from `ds9/move.py`. In the first run I packed them as
+  well, and they were already there before the unpack.
+- **The working folder is the same on both sides**
+  (`/home/agent/workspace`), which `--resume` needs, since Claude files
+  a session under its working folder.
+- **Resume was proven in the cloud only.** On the laptop, Claude could
+  not sign in at all, for a reason that has nothing to do with the
+  move. See the next part.
+
+**Claude's sign-in in a local sandbox:**
+
+- `sbx` has a stored Anthropic sign-in on this laptop (`sbx secret ls`
+  shows `anthropic`, "oauth configured"). It has expired, and Claude
+  says it "reached its time limit and cannot be renewed".
+- **While that stored sign-in exists, `sbx`'s proxy puts it on every
+  request to `api.anthropic.com`,** whatever the sandbox sent. A request
+  with a made-up bearer token got the answer "OAuth access token has
+  expired", which is the answer for the stored one. So passing the
+  `setup-token` token as `CLAUDE_CODE_OAUTH_TOKEN` has no effect
+  locally: 401 each time.
+- A custom secret scoped to the one sandbox, for `api.anthropic.com`,
+  was accepted and made no difference: the stored sign-in still won.
+- An `anthropic` service secret scoped to the one sandbox is sent as an
+  API key, and Anthropic answers "invalid x-api-key". This is the same
+  dead end as part B1 of S2.
+- In the cloud there is no stored sign-in, and the token in the
+  process's environment works, as in S2 part A.
+
+**Not tested:** `--resume` on the laptop after a move back, because of
+the sign-in. Whether the token in the environment works locally once
+`sbx` has no stored Anthropic sign-in. The `todos`, `shell-snapshots`
+and `statsig` folders, which this short session never made. A session
+with tool calls or one that was mid-reply when the move began. The
+tailnet kit signed in to the tailnet.
+
+### Decision
+
+- **S4: all three kinds of kit can sit on a sandbox that moves.** Their
+  files travel. Their network rules don't come back from the cloud, so
+  **after every move DS9 re-applies the rules of each kit it added,
+  with `sbx policy allow network --sandbox`** (with `--cloud` on the
+  cloud side). DS9 reads the hosts from the kit's own file. It does not
+  use `sbx kit add` and it does not need the copy-and-recreate route.
+- **S5: an agent continues after a move with `--resume <id>`.** Proven
+  into the cloud, twice. The folders travel by themselves on this `sbx`,
+  so the pack and unpack step can go. I would keep it as a check
+  instead: after a move DS9 looks for the session's transcript, and
+  only if it is missing falls back to the carried copy. That costs one
+  command and covers an `sbx` that stops carrying them.
+- **Before a move DS9 removes the copy on the far side,** and after a
+  move to local it waits for the cloud copy to settle and deletes it.
+- **Claude in a local sandbox signs in through `sbx`'s stored
+  Anthropic sign-in, not through DS9's token.** The two can't be mixed
+  while the stored one exists. This is new and it changes "box.agent
+  passes the token" for the local backend. It needs Dylan: either he
+  signs `sbx` in to Claude again, or the stored sign-in is removed so
+  the token route can be tested locally. Until one of those, the local
+  half of S5 is open.
