@@ -1269,3 +1269,91 @@ than `**`.
   travels and is where DS9 keeps the hosts added while running, as the
   design says.
 - **`kit-open` becomes the open-network kit** for the laptop.
+  (Changed the same day: see "Follow-up checks after the review"
+  below. DS9 uses one `**` rule, and the last three points here are
+  replaced by that section's decisions.)
+
+## Follow-up checks after the review (2026-11-26)
+
+The final review of the spikes found claims with no run behind them.
+These checks settle them. `sbx` 0.54.1, SDK 0.53.0, arm64.
+
+### Method
+
+- **Laptop:** `spikes/ts/s9-followup.sh`, on a sandbox made from the
+  bare `claude` agent with no kits. A listener bound to `127.0.0.1` on
+  the laptop, serving an empty folder, stood in for "a service on the
+  laptop".
+- **Cloud:** new modes in `spikes/ts/s8-network.mjs` (`allow-restart`,
+  `allow-keep`, `restart`, `probe`, `rm`), on sandboxes the API made
+  with a deny-all policy that allowed `example.com:443`.
+
+### Results
+
+**Laptop:**
+
+| Check | Result |
+|---|---|
+| A new sandbox with no rules added | Reached `github.com` and `api.github.com` (200). `example.org` was refused (403). |
+| `sbx policy allow network --sandbox <box> a:443 b:443` | **Refused:** "unexpected second argument". Nothing was added. |
+| The same with one argument, `a:443,b:443` | Two rules added. Both hosts answered 200. |
+| `sbx policy allow network --sandbox <box> '**'` | One rule, `** [tcp]`. Any host answered 200, on port 443 and port 80. |
+| Stop the sandbox, start it | The `**` rule was still in force. |
+| `sbx policy ls --source local --format json` | An object, `{"rules": [...]}`. A sandbox's rule has `"applies_to": "sandbox:<name>"`, `"scope": "sandbox:<name>"`, `"sandbox_id": "<name>"`, `"decision": "allow"`, `"resources": ["**"]`, `"actions": ["net:connect:tcp"]`. A global rule has `"applies_to": "all"`. |
+| The rules after `sbx rm` | Gone. |
+| **From the open sandbox, the laptop's own loopback listener** (`http://host.docker.internal:<port>`) | **Reached: 200.** The log lists it as `localhost:<port>`. |
+| The laptop's address on the home network, same port | The proxy forwarded the request (it answered 502 only because the listener was loopback-only). The log lists it as allowed. |
+| `sbx policy deny network --sandbox <box> localhost,host.docker.internal` | The loopback listener then answered 403, "Denied by local rule". Other hosts still answered 200. |
+| A UDP query to `8.8.8.8:53` from the open sandbox | Refused: "Direct UDP connections not allowed". Adding `--protocol tcp,udp '**'` made a `** [udp]` rule and the query was still refused. |
+
+**Cloud:**
+
+| Check | Result |
+|---|---|
+| `sbx --cloud policy allow network --sandbox <box> a:443,b:443` on a sandbox the API made | Worked at once, for both hosts. (S8 had tried this only on a sandbox `sbx` moved.) |
+| **The hosts that sandbox had before** | **Gone.** The host allowed at create and the `claude` kit's own hosts, `api.anthropic.com` among them, stopped resolving straight away. `sbx`'s allow replaces the rules an API-made sandbox was created with. Seen on two sandboxes. |
+| A second `sbx` allow | Adds to the first. |
+| `sandbox.networkPolicies.get()` after an `sbx` allow | Fails from then on (`failedPrecondition`). The policy log still reads. |
+| Read the rules through the API first, then give `sbx` the old hosts and the new one together (`allow-keep`) | Everything kept working: the create-time host, the new host and `api.anthropic.com`. Run twice. Still true after a stop and a start. |
+| The laptop-off route, by script: add the host to the sandbox's "network policy 1", stop, start (`allow-restart`) | Worked: the new host and the old one answered 200. Stop took 49 s, start 3 s. With the first run in S8 that is twice. |
+| The same on "network policy 2", which holds the kit's hosts | Accepted, and the host was still refused after the restart. |
+| The same after `sbx` had changed the sandbox's rules | Did not work, and a create-time host was refused afterwards. |
+| `sandbox.files.write` and `read` | Work, for a path with a space and for 3 MiB (0.8 s). `read` throws above 1 MiB unless `maxBytes` is passed. |
+| `processes.run` with 2 MB of output | Cut at 1 MiB with `incomplete: true`. With `maxOutputBytes` set higher it was whole. |
+| `workingDir`, `resources: {cpus, memoryMib}` and `labels` at create | Accepted, and the labels read back. |
+| Leftovers | None: no sandbox, no template, and no per-sandbox policy in the account. |
+
+### Not tested
+
+- A deny rule for the home network's address ranges by CIDR.
+- Whether the deny rule for `localhost` gets in the way of a program in
+  the sandbox calling its own `localhost`. The core plan's live suite
+  checks it.
+- Calling `UpdateNetworkPolicy`, the call `sbx` uses, directly.
+- Whether `github.com` is reachable from a restricted cloud sandbox. Its
+  kit lists only Anthropic's hosts, so it should not be.
+
+### Decision
+
+- **Several hosts go to `sbx policy allow` as one comma-separated
+  argument.**
+- **An open sandbox on the laptop gets two rules:** allow `**`, and deny
+  `localhost,host.docker.internal`. Open means every host on the
+  internet over TCP. It does not mean the laptop's own services. This
+  replaces "`kit-open` becomes the open-network kit". Other machines on
+  the home network stay reachable, and that is a question for Dylan.
+- **"Open" is TCP.** `sbx` does not let a sandbox send UDP directly.
+- **Before DS9 allows a host with `sbx` on a cloud sandbox, it reads
+  the sandbox's rules through the API and sends them along.** If the
+  API can't read them, `sbx` already owns the rules and DS9 sends only
+  the new host.
+- **The laptop-off route works only on "network policy 1" of a sandbox
+  whose rules `sbx` has never changed.** Otherwise DS9 says it can't.
+- **DS9 raises the API's output and file limits** and reports output
+  that was cut.
+- **A restricted sandbox that clones a repo gets `github.com:443`
+  added to its list.**
+- **`~/.ds9/allowed-hosts` is dropped.** A program in the sandbox can
+  write to it, so DS9 can't treat it as rules. Before a move DS9 reads
+  the rules from outside the sandbox (`sbx policy ls` on the laptop,
+  `networkPolicies.get()` in the cloud) and applies those afterwards.
