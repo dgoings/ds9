@@ -1,0 +1,265 @@
+import { existsSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import type { Ds9, CreateOptions, RunOptions } from "../core.ts";
+import type { Box } from "../box.ts";
+import { newlyBlocked } from "../netlog.ts";
+import type { ExecOptions, NetworkEntry, Where } from "../types.ts";
+import { parseDuration } from "../units.ts";
+import type { Io } from "./main.ts";
+import { boxTable, entryList, lineBreak, refusedLine, removed, TRUNCATED, warningLine } from "./output.ts";
+
+export class UsageError extends Error {}
+
+type Option = { type: "boolean" | "string"; multiple?: boolean };
+export type Options = Record<string, Option>;
+export type Values = Record<string, string | boolean | (string | boolean)[] | undefined>;
+export interface Parsed { positionals: string[]; values: Values; rest: string[] | undefined; io: Io }
+// A command is checked first (a UsageError means nothing is called), then run against the library.
+export type Job = (ds9: Ds9) => Promise<number>;
+export interface Command { options: Options; plan: (p: Parsed) => Job }
+
+const json = { json: { type: "boolean" } } as const satisfies Options;
+const cloud = { cloud: { type: "boolean" } } as const satisfies Options;
+const createFlags = {
+  ...cloud, name: { type: "string" }, base: { type: "string" }, kit: { type: "string", multiple: true }, repo: { type: "string" },
+  ref: { type: "string" }, upload: { type: "string" }, cpus: { type: "string" }, memory: { type: "string" }, ttl: { type: "string" },
+  "on-timeout": { type: "string" }, secret: { type: "string", multiple: true }, restricted: { type: "boolean" },
+  allow: { type: "string", multiple: true }, arch: { type: "string" },
+} as const satisfies Options;
+
+const str = (v: Values, k: string): string | undefined => (typeof v[k] === "string" ? (v[k] as string) : undefined);
+const flag = (v: Values, k: string): boolean => v[k] === true;
+const many = (v: Values, k: string): string[] | undefined => (Array.isArray(v[k]) ? (v[k] as string[]) : undefined);
+const where = (v: Values): Where | undefined => (flag(v, "cloud") ? "cloud" : undefined);
+
+function number(v: Values, k: string): number | undefined {
+  const text = str(v, k);
+  if (text === undefined) return undefined;
+  const n = Number(text);
+  if (text.trim() === "" || !Number.isFinite(n) || n <= 0) throw new UsageError(`--${k} takes a number above 0, not "${text}"`);
+  return n;
+}
+function oneOf<T extends string>(v: Values, k: string, allowed: readonly T[]): T | undefined {
+  const text = str(v, k);
+  if (text === undefined) return undefined;
+  if (!(allowed as readonly string[]).includes(text)) throw new UsageError(`--${k} is one of ${allowed.join(", ")}, not "${text}"`);
+  return text as T;
+}
+function box(p: Parsed): string {
+  const name = p.positionals[0];
+  if (name === undefined || p.positionals.length > 1) throw new UsageError("give a sandbox name");
+  return name;
+}
+function command(p: Parsed): string[] {
+  if (p.rest === undefined || p.rest.length === 0) throw new UsageError("give a command after --");
+  return p.rest;
+}
+
+// A flag that isn't given leaves its option out.
+function createOptions(p: Parsed): CreateOptions {
+  const v = p.values;
+  const o: CreateOptions = { where: flag(v, "cloud") ? "cloud" : "local" };
+  const name = str(v, "name"); if (name !== undefined) o.name = name;
+  const base = str(v, "base"); if (base !== undefined) o.base = base;
+  const kits = many(v, "kit"); if (kits !== undefined) o.kits = kits;
+  const repo = str(v, "repo"); if (repo !== undefined) o.repo = repo;
+  const ref = str(v, "ref"); if (ref !== undefined) o.ref = ref;
+  const upload = str(v, "upload"); if (upload !== undefined) o.upload = resolve(p.io.cwd, upload);
+  const cpus = number(v, "cpus");
+  const memoryGb = number(v, "memory");
+  if (cpus !== undefined || memoryGb !== undefined) {
+    o.size = {};
+    if (cpus !== undefined) o.size.cpus = cpus;
+    if (memoryGb !== undefined) o.size.memoryGb = memoryGb;
+  }
+  const ttl = str(v, "ttl"); if (ttl !== undefined) o.ttl = ttl;
+  const onTimeout = oneOf(v, "on-timeout", ["stop", "delete"]); if (onTimeout !== undefined) o.onTimeout = onTimeout;
+  const secrets = many(v, "secret"); if (secrets !== undefined) o.secrets = secrets;
+  if (flag(v, "restricted")) o.network = "restricted";
+  const allow = many(v, "allow"); if (allow !== undefined) o.allow = allow;
+  const arch = oneOf(v, "arch", ["arm64", "amd64"]); if (arch !== undefined) o.arch = arch;
+  if (p.io.signal !== undefined) o.signal = p.io.signal;
+  return o;
+}
+
+// Is this folder, or one above it, a Git checkout?
+function inCheckout(dir: string): boolean {
+  for (let d = dir; ; d = dirname(d)) {
+    if (existsSync(join(d, ".git"))) return true;
+    if (dirname(d) === d) return false;
+  }
+}
+
+const out = (io: Io, v: Values, data: unknown, text: string): void => io.stdout(flag(v, "json") ? JSON.stringify(data) + "\n" : text);
+const warn = (io: Io, v: Values, warnings: string[]): void => {
+  if (!flag(v, "json")) for (const w of warnings) io.stderr(warningLine(w));
+};
+
+// What a command wrote to stderr, then our own lines after it.
+function report(io: Io, v: Values, stderr: string, lines: string[]): void {
+  if (flag(v, "json")) return;
+  if (stderr !== "") io.stderr(stderr);
+  if (lines.length > 0) io.stderr(lineBreak(stderr) + lines.join(""));
+}
+
+const create: Command = {
+  options: { ...createFlags, ...json },
+  plan: p => {
+    if (p.positionals.length > 0) throw new UsageError("create takes no arguments: name the sandbox with --name");
+    const options = createOptions(p);
+    return async ds9 => {
+      const b = await ds9.create(options);
+      const { name, where, network } = b.info;
+      out(p.io, p.values, { name, where, ...(network === undefined ? {} : { network }), warnings: b.warnings }, `${name}  ${where}  ${network ?? "-"}\n`);
+      warn(p.io, p.values, b.warnings);
+      return 0;
+    };
+  },
+};
+
+const run: Command = {
+  options: { ...createFlags, keep: { type: "boolean" }, cwd: { type: "string" }, timeout: { type: "string" }, "no-upload": { type: "boolean" }, ...json },
+  plan: p => {
+    if (p.positionals.length > 0) throw new UsageError("run takes no arguments before --");
+    const cmd = command(p);
+    const options: RunOptions = { ...createOptions(p), command: cmd };
+    if (options.repo === undefined && options.upload === undefined && !flag(p.values, "no-upload") && inCheckout(p.io.cwd)) options.upload = p.io.cwd;
+    const cwd = str(p.values, "cwd"); if (cwd !== undefined) options.cwd = cwd;
+    const timeout = str(p.values, "timeout"); if (timeout !== undefined) options.timeoutMs = parseDuration(timeout);
+    if (flag(p.values, "keep")) options.keep = true;
+    return async ds9 => {
+      const o = await ds9.run(options);
+      if (flag(p.values, "json")) { p.io.stdout(JSON.stringify(o) + "\n"); return o.exitCode; }
+      p.io.stdout(o.stdout);
+      report(p.io, p.values, o.stderr, [
+        ...o.blocked.map(e => refusedLine(e, o.box, o.kept)),
+        ...(o.truncated === true ? [warningLine(TRUNCATED)] : []),
+        ...o.warnings.map(warningLine),
+      ]);
+      return o.exitCode;
+    };
+  },
+};
+
+const exec: Command = {
+  options: { ...cloud, cwd: { type: "string" }, timeout: { type: "string" }, ...json },
+  plan: p => {
+    const name = box(p);
+    const cmd = command(p);
+    const options: ExecOptions = {};
+    const cwd = str(p.values, "cwd"); if (cwd !== undefined) options.cwd = cwd;
+    const timeout = str(p.values, "timeout"); if (timeout !== undefined) options.timeoutMs = parseDuration(timeout);
+    return async ds9 => {
+      const b = await ds9.get(name, where(p.values));
+      // As in ds9.run: a log that can't be read counts as empty, and says so once.
+      let logFailed = false;
+      const blockedNow = async (): Promise<NetworkEntry[]> => {
+        try { return await b.network.blocked(); } catch { logFailed = true; return []; }
+      };
+      const before = await blockedNow();
+      const r = await b.exec(cmd, options);
+      const blocked = newlyBlocked(before, await blockedNow());
+      const warnings = [...b.warnings, ...(logFailed ? [`couldn't read ${name}'s network log, so the refused hosts may be missing`] : [])];
+      if (flag(p.values, "json")) {
+        p.io.stdout(JSON.stringify({ exitCode: r.exitCode, stdout: r.stdout, stderr: r.stderr, blocked, ...(warnings.length > 0 ? { warnings } : {}) }) + "\n");
+        return r.exitCode;
+      }
+      p.io.stdout(r.stdout);
+      report(p.io, p.values, r.stderr, [
+        ...blocked.map(e => refusedLine(e, name, true)),
+        ...(r.truncated === true ? [warningLine(TRUNCATED)] : []),
+      ]);
+      warn(p.io, p.values, warnings);
+      return r.exitCode;
+    };
+  },
+};
+
+const ls: Command = {
+  options: json,
+  plan: p => {
+    if (p.positionals.length > 0) throw new UsageError("ls takes no arguments");
+    return async ds9 => {
+      const { boxes, warnings } = await ds9.list();
+      out(p.io, p.values, { boxes, warnings }, boxes.length === 0 ? "No sandboxes.\n" : boxTable(boxes, (p.io.now ?? (() => new Date()))()));
+      warn(p.io, p.values, warnings);
+      return 0;
+    };
+  },
+};
+
+function lifecycle(act: (b: Box) => Promise<void>): Command {
+  return {
+    options: { ...cloud, ...json },
+    plan: p => {
+      const name = box(p);
+      return async ds9 => {
+        const b = await ds9.get(name, where(p.values));
+        await act(b);
+        // The box's own record is from before the change, so the status is what the change makes it.
+        const status = act === stopIt ? "stopped" : "running";
+        out(p.io, p.values, { name, where: b.info.where, status }, `${name}  ${status}\n`);
+        warn(p.io, p.values, b.warnings);
+        return 0;
+      };
+    },
+  };
+}
+const stopIt = (b: Box): Promise<void> => b.stop();
+const stop = lifecycle(stopIt);
+const start = lifecycle(b => b.resume());
+
+const rm: Command = {
+  options: { ...cloud, force: { type: "boolean" }, ...json },
+  plan: p => {
+    const name = box(p);
+    return async ds9 => {
+      const b = await ds9.get(name, where(p.values));
+      const report = await b.remove({ force: flag(p.values, "force") });
+      out(p.io, p.values, report, removed(report));
+      warn(p.io, p.values, b.warnings);
+      return 0;
+    };
+  },
+};
+
+const net: Command = {
+  options: { ...cloud, restart: { type: "boolean" }, dir: { type: "string" }, ...json },
+  plan: p => {
+    const [sub, ...args] = p.positionals;
+    if (sub === "allow") {
+      const [name, ...hosts] = args;
+      if (name === undefined || hosts.length === 0) throw new UsageError("give a sandbox name and at least one host");
+      return async ds9 => {
+        const b = await ds9.get(name, where(p.values));
+        await b.network.allow(hosts, flag(p.values, "restart") ? { restart: true } : undefined);
+        out(p.io, p.values, { name, allowed: hosts }, hosts.map(h => `Allowed ${h}\n`).join(""));
+        warn(p.io, p.values, b.warnings);
+        return 0;
+      };
+    }
+    if (sub === "save") {
+      const name = args[0];
+      if (name === undefined || args.length > 1) throw new UsageError("give a sandbox name");
+      const dir = resolve(p.io.cwd, str(p.values, "dir") ?? ".");
+      return async ds9 => {
+        const b = await ds9.get(name, where(p.values));
+        const { added } = await ds9.saveNetwork(b, dir);
+        out(p.io, p.values, { added }, added.map(h => `Added ${h}\n`).join("") + "Wrote .ds9/sandbox.json (network: restricted). Commit it.\n");
+        warn(p.io, p.values, b.warnings);
+        return 0;
+      };
+    }
+    if (sub === undefined || args.length > 0) throw new UsageError("give a sandbox name");
+    return async ds9 => {
+      const b = await ds9.get(sub, where(p.values));
+      const reached = await b.network.reached();
+      const blocked = await b.network.blocked();
+      out(p.io, p.values, { reached, blocked }, entryList("REACHED", reached) + entryList("REFUSED", blocked));
+      warn(p.io, p.values, b.warnings);
+      return 0;
+    };
+  },
+};
+
+export const commands: Record<string, Command> = { create, run, exec, ls, stop, start, rm, net };

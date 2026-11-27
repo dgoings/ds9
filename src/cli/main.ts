@@ -1,0 +1,111 @@
+import { parseArgs } from "node:util";
+import type { Ds9 } from "../core.ts";
+import { Ds9Error } from "../errors.ts";
+import { createDs9 } from "../index.ts";
+import { spawnRunner } from "../proc.ts";
+import { commands, UsageError, type Values } from "./commands.ts";
+import { dockerCredentials } from "./credentials.ts";
+import { errorJson, USAGE } from "./output.ts";
+
+export interface Io {
+  stdout: (text: string) => void; stderr: (text: string) => void; cwd: string; env: Record<string, string | undefined>; ds9?: Ds9; now?: () => Date;
+  // Aborted by the first SIGINT or SIGTERM during run or create.
+  signal?: AbortSignal;
+}
+
+export async function main(argv: string[], io: Io): Promise<number> {
+  // Everything after the first `--` is the command to run, untouched.
+  const split = argv.indexOf("--");
+  const flags = split === -1 ? argv : argv.slice(0, split);
+  const rest = split === -1 ? undefined : argv.slice(split + 1);
+  // Read from the raw arguments, since the parse may be what failed.
+  const wantsJson = flags.includes("--json");
+  const usage = (why?: string): number => {
+    io.stderr((why === undefined ? "" : `ds9: ${why}\n`) + USAGE);
+    if (wantsJson) io.stdout(errorJson(new Ds9Error("usage", why ?? "give a command")));
+    return 2;
+  };
+  const name = flags[0];
+  if (name === undefined || flags.every(f => f === "--json")) return usage();
+  const command = Object.hasOwn(commands, name) ? commands[name] : undefined;
+  if (command === undefined) return usage(`unknown command "${name}"`);
+
+  let values: Values = {};
+  try {
+    const parsed = parseArgs({ args: flags.slice(1), options: command.options, allowPositionals: true, strict: true });
+    values = parsed.values as Values;
+    const job = command.plan({ positionals: parsed.positionals, values, rest, io });
+    const ds9 = io.ds9 ?? createDs9(await dockerOptions(io));
+    return await job(ds9);
+  } catch (e) {
+    if (e instanceof UsageError) return usage(e.message);
+    if (e instanceof TypeError && /^ERR_PARSE_ARGS/.test((e as { code?: string }).code ?? "")) return usage(e.message);
+    const message = e instanceof Error ? e.message : String(e);
+    if (e instanceof Ds9Error && e.step === "interrupted") {
+      if (values.json === true) io.stdout(errorJson(e));
+      else io.stderr(interruptedLine(e, values.cloud === true));
+      return 130;
+    }
+    if (values.json === true) {
+      io.stdout(e instanceof Ds9Error ? errorJson(e) : JSON.stringify({ ok: false, error: { step: "unknown", message, leftBehind: [] } }) + "\n");
+    } else {
+      io.stderr(`ds9 ${name}: ${message}\n`);
+      if (e instanceof Ds9Error && e.leftBehind.length > 0) io.stderr(`Left behind: ${e.leftBehind.join(", ")}\n`);
+    }
+    return 1;
+  }
+}
+
+// Commands that make a sandbox: an interrupt between the create and the end can leave one behind under a name never printed.
+export const interruptible = (command: string | undefined): boolean => command === "run" || command === "create";
+
+// The one line an interrupted run or create ends with.
+// Any other interrupt (one whose create failed) is its message, and what it left behind.
+function interruptedLine(e: Ds9Error, cloud: boolean): string {
+  const there = /^interrupted: (\S+) is still there$/.exec(e.message);
+  if (there !== null) return `ds9: interrupted. ${there[1]} is still there: remove it with ds9 rm ${there[1]} --force${cloud ? " --cloud" : ""}\n`;
+  const gone = /^interrupted: (\S+) was removed$/.exec(e.message);
+  if (gone !== null) return `ds9: interrupted. Removed ${gone[1]}\n`;
+  return `ds9: ${e.message}\n` + (e.leftBehind.length > 0 ? `Left behind: ${e.leftBehind.join(", ")}\n` : "");
+}
+
+// What SIGINT or SIGTERM does during one of those. The first asks the command to stop: it removes its sandbox
+// and its own ending prints what happened, so this prints nothing. A second is the way out of a removal that
+// hangs: it says a sandbox may be left behind and exits 130 at once.
+export function interruptHandler(controller: AbortController, stderr: (text: string) => void, exit: (code: number) => void): () => void {
+  let seen = 0;
+  return () => {
+    seen += 1;
+    if (seen === 1) controller.abort();
+    else if (seen === 2) {
+      stderr("ds9: interrupted. A sandbox may be left behind: run ds9 ls\n");
+      exit(130);
+    }
+  };
+}
+
+async function dockerOptions(io: Io): Promise<{ docker?: { username: string; token: string } }> {
+  const docker = await dockerCredentials(io.env, spawnRunner);
+  return docker === undefined ? {} : { docker };
+}
+
+if (import.meta.main) {
+  const io: Io = {
+    stdout: s => { process.stdout.write(s); },
+    stderr: s => { process.stderr.write(s); },
+    cwd: process.cwd(),
+    env: process.env,
+  };
+  // Other commands keep the default: a signal ends them.
+  if (interruptible(process.argv[2])) {
+    const controller = new AbortController();
+    const onSignal = interruptHandler(controller, s => { process.stderr.write(s); }, code => { process.stderr.write("", () => process.exit(code)); });
+    process.on("SIGINT", onSignal);
+    process.on("SIGTERM", onSignal);
+    io.signal = controller.signal;
+  }
+  const code = await main(process.argv.slice(2), io);
+  // Let what was written reach a pipe before the process ends.
+  await Promise.all([process.stdout, process.stderr].map(s => new Promise<void>(done => s.write("", () => done()))));
+  process.exit(code);
+}

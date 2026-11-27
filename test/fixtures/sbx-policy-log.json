@@ -1,0 +1,3 @@
+{ "allowed": [ { "sandbox_id": "ds9-a", "host": "api.anthropic.com:443", "proxy_type": "forward", "count": 4 },
+               { "sandbox_id": "ds9-a", "host": "example.com:443", "proxy_type": "forward", "count": 1 } ],
+  "blocked": [ { "sandbox_id": "ds9-a", "host": "example.org:443", "proxy_type": "forward", "reason": "No matching allow rule (default deny)", "count": 2 } ] }

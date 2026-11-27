@@ -385,6 +385,19 @@ and it doesn't travel in a move. Two ways in:
   sandbox don't come back by themselves: read them with `box.files`, or
   push a branch.
 
+An upload never takes a file from outside the folder: a file reached
+through a linked parent folder is left out. A checkout nested inside the
+folder follows the ignore rules of the checkouts around it. A folder
+that is not a Git checkout is uploaded whole.
+
+**A Git identity.** A new sandbox gets a Git name and email as the last
+step of `create`, so that commits work there, the WIP commit of the
+backup before `ds9 rm` included. The identity is the `git` option, or
+else this machine's own (`createDs9` reads it; `createCloud` has no
+machine to read, so its caller passes one). DS9 never replaces an
+identity the sandbox already has. With none to give, `create` succeeds
+and warns.
+
 ### Credentials
 
 - **Docker:** the access token given to `createDs9`, for the cloud
@@ -1062,3 +1075,49 @@ default, and `network: "restricted"` is the choice a project makes.
 **Still open:** whether Claude runs on the laptop in a sandbox the API
 made, which arrives as a `shell` sandbox. The next plan's first task
 checks it.
+
+## Changes from the build
+
+Made on 2026-11-27, while the core plan was built. Each is a call the
+build made without Dylan; the final message of that build lists them
+with what each costs if it is wrong.
+
+| What the design or plan said | What the code does | Why |
+|---|---|---|
+| Nothing about a Git identity. | `create` gives a new sandbox one (see "Getting code in"). | A cloud sandbox had none, so `git commit` failed there, and so did the backup before `ds9 rm`. |
+| `ds9 rm` backs up the repos in the sandbox's home folder. | It also backs up repos inside `/home/agent/workspace`, inner repos first. | An upload of a folder that holds several checkouts puts them there. |
+| An upload falls back to the whole folder when Git fails. | Only when Git says the folder is not a checkout. Any other Git failure stops the create. | A broken checkout would have been uploaded with its ignored files, secrets included. |
+| A failed `run` removes its sandbox. | It does, and when the removal fails too, or `keep` is set, the error names the sandbox. | A generated name can't be found by the caller. |
+| `ds9 exec` reports the hosts refused during the command. | It still does. When the network log can't be read, the command's result is kept and one warning says so. | The command has already run. |
+| A cloud create resolves when the sandbox is running. | The adapter creates, then waits. A sandbox that doesn't start is removed. | A half-made cloud sandbox was left behind and billed. |
+| The API says whether a cloud sandbox is open (`allowAll`). | It always says `denyAll`. Open is a `**` row from the account's default in the effective rules. | Measured by the live suite. See `docs/spikes.md`. |
+| `ds9 ls` shows every sandbox's network. | For a cloud sandbox whose rules `sbx` has changed it shows none: the API refuses the read. It is never shown as open. | Measured by the live suite. |
+| `ds9 create <name>` | A stray argument to `create`, or to `run` before `--`, is a usage error. | `ds9 create ds9-a` made a sandbox under another name. |
+| The project file is read from the uploaded folder. | Also from the folders above it, up to the top of its checkout. `ds9 net save` writes to the file it finds. | Final review: `ds9 run` from a subfolder of a restricted project made an open sandbox. |
+| `ds9 rm` backs up, then removes. | It refuses when the working folder has files outside a Git checkout, as an uploaded folder does. `--force` is the way through. | Final review: an uploaded sandbox was removed with nothing saved and no word. |
+| A generated name ends in four random characters. | Five. | Final review: the Python `ds9 sweep` takes the four-character shape for its own workers and would remove them with its narrower backup. |
+| An exit code of 124 from `sbx exec` is a timeout. | Only when DS9 set a timeout and the runner says it fired. Otherwise it is the command's own result. 125 is still "could not run", with the output kept. | Final review: `ds9 run -- timeout 60 npm test` lost its output. |
+| A damaged `.git` was not covered. | An upload is refused when Git won't accept the folder's `.git`. | Final review: ignored files went up with the whole folder. |
+| `--restart` on a cloud allow. | It restarts even when `sbx` could add the rule. | Final review: the flag did nothing on the laptop. |
+| Any host pattern can be allowed. | `**` and `*` are refused in an allow list. | Final review: `--restricted --allow '**'` made an open laptop sandbox with no `localhost` deny. |
+| Nothing about an interrupt. | `create` and `run` take a `signal`. When it fires, DS9 removes the sandbox the call made and rejects. `ds9 run` and `ds9 create` do this on Ctrl-C and exit 130. A kept sandbox is left and named. A sandbox under a name the person gave is not removed when the create itself failed, because another call may have made it. | Final review, then Dylan's answer of 2026-11-27. |
+| A usage error with `--json` wrote nothing on stdout. | It writes one JSON line with step `usage`, and exits 2. | Dylan's answer of 2026-11-27. |
+
+**Answered by Dylan on 2026-11-27,** after the build:
+
+1. **The three calls of the final review stand:** `ds9 rm` refuses a
+   working folder that is not a checkout, generated names end in five
+   characters, and the project file is found from a subfolder.
+2. **A folder that is in no checkout is uploaded whole.** A checkout
+   inside it goes up with its ignored files. That stays.
+3. **The backup pushes the branch that is checked out.** Stashes and
+   other unpushed branches are not saved. That stays.
+4. **A usage error with `--json` writes one JSON line.** Done.
+5. **`ds9 ls` shows no network for a cloud sandbox whose rules `sbx`
+   has changed.** That stays.
+6. **`run` and `create` clean up after an interrupt.** Done.
+
+**Still open, for the next plan:** a cloud sandbox is open because the
+Docker account's default is Open. DS9 does not ask for it. The API may
+take an explicit rule that allows every host at create. Check that
+once, so that open means open on any account.

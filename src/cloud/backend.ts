@@ -1,0 +1,180 @@
+import { Ds9Error } from "../errors.ts";
+import { mergeEntries } from "../netlog.ts";
+import type { Backend, BoxInfo, CreateSpec, ExecOptions, ExecResult, Network, NetworkLog } from "../types.ts";
+import type { CloudApi, CloudCreate, CloudSandbox } from "./api.ts";
+
+const status = (s: string): BoxInfo["status"] => (s === "running" || s === "stopped" || s === "stopping" ? s : "other");
+const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
+async function call<T>(step: string, what: string, fn: () => Promise<T>): Promise<T> {
+  try { return await fn(); } catch (e) {
+    if (e instanceof Ds9Error) throw e;
+    throw new Ds9Error(step, `${what} failed: ${message(e)}`, { cause: e });
+  }
+}
+
+export class CloudBackend implements Backend {
+  readonly where = "cloud" as const;
+  private api: CloudApi;
+  private cliAllow: ((name: string, hosts: string[]) => Promise<void>) | undefined;
+
+  constructor(api: CloudApi, opts: { cliAllow?: (name: string, hosts: string[]) => Promise<void> } = {}) {
+    this.api = api;
+    this.cliAllow = opts.cliAllow;
+  }
+
+  async create(spec: CreateSpec): Promise<BoxInfo> {
+    if (spec.kits.length > 0) {
+      throw new Ds9Error("create", "the cloud can't build kits. Build a template on a laptop first and pass its name as the base.");
+    }
+    let secretIds: string[] = [];
+    if (spec.secrets.length > 0) {
+      const known = await call("create", "listing secrets", () => this.api.secrets());
+      secretIds = spec.secrets.map(name => {
+        const found = known.find(s => s.displayName === name);
+        if (found === undefined) throw new Ds9Error("create", `no secret named ${name} in the Docker account`);
+        return found.id;
+      });
+    }
+    const input: CloudCreate = {
+      displayName: spec.name, cpus: spec.cpus, memoryMib: spec.memoryGb * 1024,
+      timeoutMs: spec.ttlMs, onTimeout: spec.onTimeout, arch: spec.arch, secretIds,
+      labels: { ...spec.labels, ds9: "1" },
+    };
+    if (!spec.base.includes("/")) input.kit = spec.base;
+    else if (spec.base.startsWith("images/")) input.image = spec.base;
+    else input.imageRef = spec.base;
+    if (spec.network === "restricted") input.allowNetworks = spec.allow;
+
+    const created = await call("create", `creating ${spec.name}`, () => this.api.create(input));
+    let made: CloudSandbox;
+    try {
+      made = await this.api.waitRunning(created.id);
+    } catch (e) {
+      let leftBehind: string[] | undefined;
+      try { await this.api.remove(created.id); } catch { leftBehind = [`cloud sandbox ${spec.name}`]; }
+      throw new Ds9Error("create", `${spec.name} was created but didn't start: ${message(e)}`, { ...(leftBehind === undefined ? {} : { leftBehind }), cause: e });
+    }
+    const box: BoxInfo = { name: spec.name, where: "cloud", id: made.id, status: status(made.status) };
+    if (made.createdAt !== undefined) box.createdAt = made.createdAt;
+    if (made.expiresAt !== undefined) box.expiresAt = made.expiresAt;
+    if (spec.network === "restricted") box.network = "restricted";
+    else {
+      // The account's default policy may not be "Open": report what is in force, so the caller can warn.
+      const mode = await this.mode(made.id);
+      if (mode !== undefined) box.network = mode;
+    }
+    return box;
+  }
+
+  private async mode(id: string): Promise<Network | undefined> {
+    try {
+      const m = await this.api.networkMode(id);
+      return m === "allowAll" ? "open" : m === "denyAll" ? "restricted" : undefined;
+    } catch { return undefined; }
+  }
+
+  async list(): Promise<BoxInfo[]> {
+    const all = await call("list", "listing sandboxes", () => this.api.list());
+    return Promise.all(all.filter(s => s.displayName.startsWith("ds9-")).map(async (s): Promise<BoxInfo> => {
+      const box: BoxInfo = { name: s.displayName, where: "cloud", id: s.id, status: status(s.status) };
+      if (s.createdAt !== undefined) box.createdAt = s.createdAt;
+      if (s.expiresAt !== undefined) box.expiresAt = s.expiresAt;
+      if (box.status === "running") {
+        const mode = await this.mode(s.id);
+        if (mode !== undefined) box.network = mode;
+      }
+      return box;
+    }));
+  }
+
+  private async find(step: string, name: string): Promise<CloudSandbox> {
+    const all = await call(step, "listing sandboxes", () => this.api.list());
+    const hits = all.filter(s => s.displayName === name);
+    if (hits.length === 0) throw new Ds9Error(step, `no cloud sandbox named ${name}`);
+    if (hits.length > 1) throw new Ds9Error(step, `two cloud sandboxes are named ${name}`);
+    return hits[0]!;
+  }
+
+  async exec(name: string, argv: string[], opts: ExecOptions = {}): Promise<ExecResult> {
+    const s = await this.find("exec", name);
+    const run: { cwd?: string; env?: Record<string, string>; timeoutMs?: number } = {};
+    if (opts.cwd !== undefined) run.cwd = opts.cwd;
+    if (opts.env !== undefined) run.env = opts.env;
+    if (opts.timeoutMs !== undefined) run.timeoutMs = opts.timeoutMs;
+    return call("exec", `running ${argv[0] ?? "the command"} in ${name}`, () => this.api.run(s.id, argv, run));
+  }
+
+  async readFile(name: string, path: string): Promise<Uint8Array> {
+    const s = await this.find("readFile", name);
+    return call("readFile", `reading ${path} in ${name}`, () => this.api.read(s.id, path));
+  }
+
+  async writeFile(name: string, path: string, data: Uint8Array): Promise<void> {
+    const s = await this.find("writeFile", name);
+    await call("writeFile", `writing ${path} in ${name}`, () => this.api.write(s.id, path, data));
+  }
+
+  async stop(name: string): Promise<void> {
+    const s = await this.find("stop", name);
+    await call("stop", `stopping ${name}`, () => this.api.stop(s.id));
+  }
+
+  async start(name: string): Promise<void> {
+    const s = await this.find("start", name);
+    await call("start", `starting ${name}`, () => this.api.start(s.id));
+  }
+
+  async renew(name: string, ttlMs: number): Promise<void> {
+    const s = await this.find("renew", name);
+    await call("renew", `renewing ${name}`, () => this.api.renew(s.id, ttlMs));
+  }
+
+  async remove(name: string): Promise<void> {
+    const s = await this.find("remove", name);
+    await call("remove", `removing ${name}`, () => this.api.remove(s.id));
+  }
+
+  async networkLog(name: string): Promise<NetworkLog> {
+    const s = await this.find("networkLog", name);
+    const rows = await call("networkLog", `reading the network log of ${name}`, () => this.api.policyLog(s.id));
+    const entries = (decision: string) => mergeEntries(rows.filter(r => r.decision === decision).map(r => ({
+      host: r.resource, count: r.count, ...(r.reason === undefined ? {} : { reason: r.reason }),
+    })));
+    return { reached: entries("allowed"), blocked: entries("blocked") };
+  }
+
+  async allow(name: string, hosts: string[], opts: { restart?: boolean } = {}): Promise<void> {
+    if (hosts.length === 0) return;
+    const s = await this.find("allow", name);
+    // Restart, when asked for, is the route taken even where sbx is there: the person chose it.
+    const viaSbx = this.cliAllow !== undefined && opts.restart !== true;
+    let inForce: string[] | undefined;
+    try { inForce = await this.api.allowed(s.id); } catch (e) {
+      if (viaSbx || opts.restart === true) {
+        throw new Ds9Error("allow", `can't read ${name}'s network rules (${message(e)}), so nothing was changed`, { cause: e });
+      }
+    }
+
+    if (viaSbx) {
+      // sbx's allow replaces the rules an API-made sandbox was created with, so the old hosts go along.
+      // When the API says they can't be read, sbx already owns the rules and adds to them.
+      const send = inForce === undefined ? [...new Set(hosts)] : [...new Set([...inForce, ...hosts])];
+      await call("allow", `allowing hosts in ${name}`, () => this.cliAllow!(name, send));
+      return;
+    }
+    if (opts.restart !== true) {
+      throw new Ds9Error("allow", "allowing a host here restarts the sandbox, which stops what is running. Pass restart to accept that.");
+    }
+    if (inForce === undefined) {
+      throw new Ds9Error("allow", "sbx has changed this sandbox's rules, so only sbx can change them now. Allow the host from a laptop.");
+    }
+    const policy = await call("allow", `reading the rules of ${name}`, () => this.api.sandboxPolicy(s.id));
+    if (policy === undefined) {
+      throw new Ds9Error("allow", "this sandbox has no rules of its own to change: it is open, or sbx moved it to the cloud.");
+    }
+    await call("allow", `changing the rules of ${name}`, () => this.api.setPolicyHosts(policy.policyId, [...new Set([...policy.hosts, ...hosts])]));
+    await call("allow", `stopping ${name}`, () => this.api.stop(s.id));
+    await call("allow", `starting ${name}`, () => this.api.start(s.id));
+  }
+}

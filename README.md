@@ -45,6 +45,13 @@ orchestrator uses it through the `ds9-subagents` skill in `skills/`.
    ds9 ls
    ```
 
+## The TypeScript version
+
+A TypeScript library and command line (`src/`, `bin/ds9t`) makes sandboxes
+on the laptop and in Docker's cloud without the hub: `create`, `run`, `exec`,
+`ls`, `stop`, `start`, `rm` and `net`. See [docs/usage-ts.md](docs/usage-ts.md).
+Tests: `npm test`; against the real services: `npm run test:live`.
+
 ## Layout
 
 - `bin/ds9` and `ds9/`: the CLI.

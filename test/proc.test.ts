@@ -1,0 +1,31 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { check, spawnRunner } from "../src/proc.ts";
+import { Ds9Error } from "../src/errors.ts";
+import { FakeRunner } from "./fakes.ts";
+
+test("spawnRunner returns stdout, stderr and the exit code", async () => {
+  const r = await spawnRunner(["node", "-e", "console.log('out'); console.error('err'); process.exit(3)"]);
+  assert.deepEqual(r, { code: 3, stdout: "out\n", stderr: "err\n" });
+});
+test("spawnRunner passes input and env", async () => {
+  const r = await spawnRunner(["node", "-e", "process.stdin.on('data', d => process.stdout.write(d + process.env.DS9_T))"], { input: "in-", env: { DS9_T: "env" } });
+  assert.equal(r.stdout, "in-env");
+});
+test("a timeout is code 124", async () => {
+  const r = await spawnRunner(["node", "-e", "setTimeout(() => {}, 10000)"], { timeoutMs: 200 });
+  assert.equal(r.code, 124); assert.match(r.stderr, /timed out after/);
+});
+test("a missing program is a Ds9Error, not a crash", async () => {
+  await assert.rejects(spawnRunner(["ds9-no-such-program"]), (e: Ds9Error) => e.step === "spawn");
+});
+test("check throws with the step and never with env values or stdin", async () => {
+  const fake = new FakeRunner([[["sbx", "exec"], { code: 1, stderr: "boom" }]]);
+  await assert.rejects(check(fake.run, "exec", ["sbx", "exec", "ds9-a"], { env: { TOKEN: "s3cret" }, input: "s3cret-too" }), (e: Ds9Error) =>
+    e.step === "exec" && e.message.includes("exited 1: boom") && !e.message.includes("s3cret") && !e.command!.includes("s3cret"));
+});
+test("FakeRunner uses each answer once, in order, and records calls", async () => {
+  const fake = new FakeRunner([[["a"], { stdout: "1" }], [["a"], { stdout: "2" }]]);
+  assert.equal((await fake.run(["a", "x"])).stdout, "1"); assert.equal((await fake.run(["a"])).stdout, "2");
+  assert.equal((await fake.run(["a"])).stdout, ""); assert.equal(fake.calls.length, 3);
+});

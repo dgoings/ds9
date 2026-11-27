@@ -1,0 +1,173 @@
+import { test, beforeEach } from "node:test";
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { makeDs9, type Ds9 } from "../src/core.ts";
+import { createDs9 } from "../src/index.ts";
+import { Ds9Error } from "../src/errors.ts";
+import type { BoxInfo, CreateSpec, ExecOptions, Where } from "../src/types.ts";
+import { FakeBackend, FakeRunner } from "./fakes.ts";
+
+const info = (name: string, where: Where, status: BoxInfo["status"]): BoxInfo => ({ name, where, id: name, status });
+const createSpec = (b: FakeBackend): CreateSpec => b.calls.find(c => c[0] === "create")![1] as CreateSpec;
+
+let local: FakeBackend;
+let cloud: FakeBackend;
+let ds9: Ds9;
+beforeEach(() => {
+  local = new FakeBackend("local");
+  cloud = new FakeBackend("cloud");
+  ds9 = makeDs9({ local, cloud });
+});
+
+const projectDeps = () => ({
+  local,
+  project: async (dir: string) => ({ dir, project: { kits: ["./.ds9/kit", "org/kit:1"], network: "restricted" as const, allow: ["pypi.org:443"] } }),
+  kitPath: (d: string, e: string) => d + "/" + e.slice(2),
+  snapshot: async () => new Uint8Array(),
+});
+
+async function running() {
+  local.boxes = [info("ds9-a", "local", "running")];
+  return ds9.get("ds9-a");
+}
+
+test("create fills the defaults for each side", async () => {
+  await ds9.create({ where: "local", name: "ds9-a" }); await ds9.create({ where: "cloud", name: "ds9-b" });
+  assert.deepEqual(local.calls[1], ["create", { name: "ds9-a", base: "claude", kits: [], cpus: 4, memoryGb: 8, ttlMs: 28_800_000, onTimeout: "stop", arch: "arm64", secrets: [], network: "open", allow: [], labels: {} }]);
+  const spec = createSpec(cloud); assert.equal(spec.cpus, 2); assert.equal(spec.memoryGb, 4);
+});
+test("a size with one field keeps the default for the other", async () => {
+  await ds9.create({ where: "cloud", name: "ds9-a", size: { cpus: 8 } });
+  const spec = createSpec(cloud); assert.equal(spec.cpus, 8); assert.equal(spec.memoryGb, 4);
+});
+test("create makes the working folder", async () => { await ds9.create({ where: "local", name: "ds9-a" }); assert.deepEqual(local.calls.at(-2), ["exec", "ds9-a", ["mkdir", "-p", "/home/agent/workspace"], undefined]); });
+test("a failed working folder removes the sandbox and throws", async () => {
+  local.execAnswers = [{ exitCode: 1, stdout: "", stderr: "denied" }];
+  await assert.rejects(ds9.create({ where: "local", name: "ds9-a" }), (e: Ds9Error) => e.step === "create" && /denied/.test(e.message));
+  assert.deepEqual(local.calls.at(-1), ["remove", "ds9-a"]);
+});
+test("a generated name comes from the repo and avoids both sides", async () => {
+  const box = await ds9.create({ where: "local", repo: "dgoings/My-App" }); assert.match(box.info.name, /^ds9-my-app-[a-z0-9]{5}$/);
+});
+test("a bad name is refused before anything is created", async () => { await assert.rejects(ds9.create({ where: "local", name: "tests" }), (e: Ds9Error) => e.step === "name"); assert.equal(local.calls.some(c => c[0] === "create"), false); });
+test("a name in use on the same side is refused", async () => { local.boxes = [info("ds9-a", "local", "stopped")]; await assert.rejects(ds9.create({ where: "local", name: "ds9-a" }), /ds9-a already exists and is stopped/); });
+test("a name in use on the other side is refused, and says which side", async () => {
+  cloud.boxes = [info("ds9-a", "cloud", "running")];
+  await assert.rejects(ds9.create({ where: "local", name: "ds9-a" }), /ds9-a is a cloud sandbox, not a local one/);
+  assert.equal(local.calls.some(c => c[0] === "create"), false);
+  local.boxes = [info("ds9-b", "local", "running")];
+  await assert.rejects(ds9.create({ where: "cloud", name: "ds9-b" }), /ds9-b is a local sandbox, not a cloud one/);
+});
+test("a local create goes on when the cloud can't be listed, with a warning", async () => {
+  cloud.fail.list = new Error("401"); const box = await ds9.create({ where: "local", name: "ds9-a" });
+  assert.match(box.warnings[0]!, /can't list cloud sandboxes \(401\)/);
+});
+test("a cloud create goes on when the local side can't be listed, with a warning", async () => {
+  local.fail.list = new Error("no sbx"); const box = await ds9.create({ where: "cloud", name: "ds9-a" });
+  assert.equal(box.warnings[0], "can't list local sandboxes (no sbx), so the name was only checked in the cloud");
+});
+test("the project file sets network, allow and kits; options win and add", async () => {
+  const ds9 = makeDs9(projectDeps());
+  await ds9.create({ where: "local", name: "ds9-a", upload: "/src/app", allow: ["Example.org"], kits: ["./extra"] });
+  const spec = createSpec(local);
+  assert.equal(spec.network, "restricted"); assert.deepEqual(spec.allow, ["pypi.org:443", "example.org:443"]); assert.deepEqual(spec.kits, ["/src/app/.ds9/kit", "org/kit:1", "./extra"]);
+});
+// The wiring createDs9 makes: a real project file at the top of a checkout, an upload from a folder below it.
+test("an upload from a subfolder of a restricted project is restricted with the project's hosts", async () => {
+  const repo = mkdtempSync(join(tmpdir(), "ds9-core-"));
+  try {
+    mkdirSync(join(repo, ".git")); mkdirSync(join(repo, ".ds9")); mkdirSync(join(repo, "packages/a"), { recursive: true });
+    writeFileSync(join(repo, ".ds9/sandbox.json"), '{"network":"restricted","allow":["pypi.org"]}');
+    const fake = new FakeRunner();
+    await createDs9({ runner: fake.run }).create({ where: "local", name: "ds9-a", upload: join(repo, "packages/a") });
+    const sbx = fake.calls.map(c => c.argv.join(" ")).filter(a => a.startsWith("sbx policy"));
+    assert.deepEqual(sbx, ["sbx policy allow network --sandbox ds9-a pypi.org:443"]);
+  } finally { rmSync(repo, { recursive: true, force: true }); }
+});
+test("network: open in the options overrides a restricted project", async () => {
+  const ds9 = makeDs9(projectDeps());
+  await ds9.create({ where: "local", name: "ds9-a", upload: "/src/app", network: "open" });
+  assert.equal(createSpec(local).network, "open");
+});
+test("repo and upload together are refused; so is a malformed repo", async () => {
+  await assert.rejects(ds9.create({ where: "local", repo: "a/b", upload: "." }), (e: Ds9Error) => e.step === "create");
+  await assert.rejects(ds9.create({ where: "local", repo: "not a repo" }), (e: Ds9Error) => e.step === "create");
+});
+test("a ref without a repo is refused before anything is created", async () => {
+  await assert.rejects(ds9.create({ where: "local", name: "ds9-a", ref: "main" }), (e: Ds9Error) => e.step === "create" && e.message === "--ref needs --repo");
+  assert.equal(local.calls.some(c => c[0] === "create"), false);
+});
+test("a side that isn't set up says how to set it up", async () => {
+  await assert.rejects(makeDs9({ local }).create({ where: "cloud" }), /cloud isn't set up/); await assert.rejects(makeDs9({ cloud }).create({ where: "local" }), /no local backend/);
+});
+test("list puts local first and survives a cloud failure", async () => {
+  local.boxes = [info("ds9-b", "local", "running"), info("ds9-a", "local", "stopped")]; cloud.fail.list = new Error("timeout");
+  const out = await ds9.list(); assert.deepEqual(out.boxes.map(b => b.name), ["ds9-a", "ds9-b"]); assert.deepEqual(out.warnings, ["can't list cloud sandboxes (timeout)"]);
+});
+test("list fails when the local listing fails", async () => { local.fail.list = new Error("no sbx"); await assert.rejects(ds9.list()); });
+test("get prefers local, except a stopped local with a cloud twin", async () => {
+  local.boxes = [info("ds9-a", "local", "stopped")]; cloud.boxes = [info("ds9-a", "cloud", "running")];
+  assert.equal((await ds9.get("ds9-a")).info.where, "cloud"); assert.equal((await ds9.get("ds9-a", "local")).info.where, "local");
+  await assert.rejects(ds9.get("ds9-z"), /no sandbox named ds9-z/);
+});
+test("get doesn't need the cloud for a running local sandbox, and says so for a stopped one", async () => {
+  local.boxes = [info("ds9-a", "local", "running"), info("ds9-b", "local", "stopped")]; cloud.fail.list = new Error("401");
+  assert.deepEqual((await ds9.get("ds9-a")).warnings, []); assert.match((await ds9.get("ds9-b")).warnings[0]!, /can't tell whether ds9-b was moved/);
+  await assert.rejects(ds9.get("ds9-z"), /no local sandbox named ds9-z, and can't list cloud sandboxes \(401\)/);
+});
+test("a restricted clone can reach GitHub", async () => {
+  await ds9.create({ where: "cloud", name: "ds9-a", repo: "a/b", network: "restricted", allow: ["pypi.org"] });
+  assert.deepEqual(createSpec(cloud).allow, ["pypi.org:443", "github.com:443"]);
+});
+test("a laptop port is allowed only on a restricted local sandbox", async () => {
+  await assert.rejects(ds9.create({ where: "local", name: "ds9-a", allow: ["localhost:5432"] }), /localhost:5432 is on the laptop, and an open sandbox can't reach the laptop\. Make the sandbox restricted/);
+  assert.equal(local.calls.some(c => c[0] === "create"), false);
+  await ds9.create({ where: "local", name: "ds9-a", network: "restricted", allow: ["localhost:5432"] });
+  assert.deepEqual(createSpec(local).allow, ["localhost:5432"]);
+});
+test("an allow list that names every host is refused before anything is created", async () => {
+  for (const host of ["**", "*", "*:80"]) {
+    await assert.rejects(ds9.create({ where: "local", name: "ds9-a", network: "restricted", allow: ["pypi.org", host] }), (e: Ds9Error) =>
+      e.step === "host" && e.message === '"**" allows every host. Leave off --restricted for an open sandbox');
+  }
+  assert.equal(local.calls.some(c => c[0] === "create"), false);
+});
+test("an open create that comes back restricted warns", async () => {
+  cloud.createNetwork = "restricted";
+  assert.match((await ds9.create({ where: "cloud", name: "ds9-a" })).warnings[0]!, /default policy isn't Open/);
+});
+test("a local start is refused when the cloud can't be listed", async () => {
+  local.boxes = [info("ds9-a", "local", "stopped")]; const box = await ds9.get("ds9-a", "local"); cloud.fail.list = new Error("401");
+  await assert.rejects(box.resume(), /can't list cloud sandboxes \(401\), so ds9 can't tell whether local ds9-a was moved to cloud\. It isn't started/);
+  assert.equal(local.calls.some(c => c[0] === "start"), false);
+});
+test("a local start is refused when a cloud sandbox has the name", async () => {
+  local.boxes = [info("ds9-a", "local", "stopped")]; const box = await ds9.get("ds9-a", "local"); cloud.boxes = [info("ds9-a", "cloud", "running")];
+  await assert.rejects(box.resume(), /was moved to the cloud/);
+  assert.equal(local.calls.some(c => c[0] === "start"), false);
+});
+test("with no cloud set up, a local start just starts", async () => {
+  local.boxes = [info("ds9-a", "local", "stopped")];
+  const box = await makeDs9({ local }).get("ds9-a"); await box.resume(); assert.deepEqual(local.calls.at(-1), ["start", "ds9-a"]);
+});
+test("exec runs in the working folder unless told otherwise", async () => {
+  const box = await running();
+  await box.exec(["npm", "test"]); assert.deepEqual(local.calls.at(-1), ["exec", "ds9-a", ["npm", "test"], { cwd: "/home/agent/workspace" }]);
+  await box.exec(["ls"], { cwd: "/tmp" }); assert.equal((local.calls.at(-1)![3] as ExecOptions).cwd, "/tmp");
+});
+test("files, stop, renew and remove go to the backend", async () => {
+  const box = await running();
+  await box.files.write("/x", "hi"); await box.stop(); const report = await box.remove({ force: true });
+  assert.deepEqual(local.calls.slice(-3).map(c => c[0]), ["writeFile", "stop", "remove"]);
+  assert.deepEqual(report, { name: "ds9-a", removed: true, backedUp: [], skipped: [] });
+  cloud.boxes = [info("ds9-c", "cloud", "running")];
+  await (await ds9.get("ds9-c", "cloud")).renew("2h"); assert.deepEqual(cloud.calls.at(-1), ["renew", "ds9-c", 7_200_000]);
+});
+test("files read what the backend holds, and network reads the log", async () => {
+  const box = await running();
+  local.files.set("/x", new Uint8Array([1])); assert.deepEqual(await box.files.read("/x"), new Uint8Array([1]));
+  local.log = { reached: [{ host: "a.org:443", count: 1 }], blocked: [{ host: "b.org:443", count: 2 }] };
+  assert.deepEqual(await box.network.reached(), [{ host: "a.org:443", count: 1 }]); assert.deepEqual(await box.network.blocked(), [{ host: "b.org:443", count: 2 }]);
+});

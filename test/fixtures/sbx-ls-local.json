@@ -1,0 +1,27 @@
+[
+  {
+    "name": "ds9-open-aaaa",
+    "id": "d924f621-b2b6-4e42-a870-1a4b6919daf6",
+    "agent": "sbx-kit-claude",
+    "status": "running",
+    "last_used_at": "2026-11-01T22:38:48.146535Z",
+    "created_at": "2026-11-01T22:36:49Z",
+    "detached": true
+  },
+  {
+    "name": "ds9-closed-bbbb",
+    "id": "06a659b3-fc84-4b57-9f60-db2d9e0f2ad5",
+    "agent": "sbx-kit-claude",
+    "status": "stopped",
+    "last_used_at": "2026-10-30T18:25:34.05401Z",
+    "created_at": "2026-10-30T01:25:43Z"
+  },
+  {
+    "name": "other-thing",
+    "id": "9a034d28-494a-4c57-98e4-ebabfe6f8776",
+    "agent": "claude",
+    "status": "running",
+    "last_used_at": "2026-10-31T15:37:16.695207Z",
+    "created_at": "2026-10-29T14:51:02Z"
+  }
+]
