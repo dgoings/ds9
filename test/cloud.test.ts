@@ -5,7 +5,7 @@ import type { CloudCreate, CloudSandbox } from "../src/cloud/api.ts";
 import { Ds9Error } from "../src/errors.ts";
 import type { CreateSpec } from "../src/types.ts";
 import { FakeCloudApi } from "./fakes.ts";
-import { isoTime } from "../src/cloud/sdk.ts";
+import { isoTime, launchOptions } from "../src/cloud/sdk.ts";
 
 const spec = (over: Partial<CreateSpec>): CreateSpec => ({
   name: "ds9-a", base: "claude", kits: [], cpus: 4, memoryGb: 8, ttlMs: 28_800_000, onTimeout: "stop", arch: "arm64",
@@ -127,3 +127,9 @@ test("allow without the hook needs restart, then edits the policy and restarts",
   assert.deepEqual(api.calls.at(-3)!.slice(1), ["pol_1", ["example.com:443", "pypi.org:443"]]);
 });
 test("allow on a sandbox with no policy of its own says why", async () => { api.policy = undefined; await assert.rejects(backend.allow("ds9-a", ["x.io:443"], { restart: true }), /no rules of its own/); });
+
+test("launchOptions sends no storage block without secrets, because the cloud refuses an empty list", () => {
+  const input: CloudCreate = { displayName: "ds9-a", kit: "claude", cpus: 2, memoryMib: 4096, timeoutMs: 1000, onTimeout: "stop", arch: "arm64", secretIds: [], labels: {} };
+  assert.equal("storage" in launchOptions(input), false);
+  assert.deepEqual(launchOptions({ ...input, secretIds: ["secrets/s1"] }).storage, { secrets: ["secrets/s1"] });
+});

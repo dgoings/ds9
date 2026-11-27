@@ -23,6 +23,19 @@ const running = (s: Sandbox): Sandbox => {
   return s;
 };
 
+// The cloud refuses an empty secrets list (repeated.min_items), so the storage block is left out when there are none.
+export function launchOptions(input: CloudCreate): KitLaunchOptions {
+  return {
+    displayName: input.displayName,
+    resources: { cpus: input.cpus, memoryMib: input.memoryMib },
+    platform: { os: "linux", architecture: input.arch },
+    lifecycle: { timeoutMs: input.timeoutMs, onTimeout: input.onTimeout },
+    ...(input.secretIds.length === 0 ? {} : { storage: { secrets: input.secretIds } }),
+    labels: input.labels,
+    ...(input.allowNetworks === undefined ? {} : { network: { policies: [{ mode: "denyAll" as const, allowNetworks: input.allowNetworks }] } }),
+  };
+}
+
 export function sdkApi(docker: { username: string; token: string }): CloudApi {
   const client = new Sandboxes({ auth: pat({ username: docker.username, personalAccessToken: docker.token }) });
 
@@ -39,15 +52,7 @@ export function sdkApi(docker: { username: string; token: string }): CloudApi {
 
   return {
     async create(input: CloudCreate): Promise<CloudSandbox> {
-      const opts: KitLaunchOptions = {
-        displayName: input.displayName,
-        resources: { cpus: input.cpus, memoryMib: input.memoryMib },
-        platform: { os: "linux", architecture: input.arch },
-        lifecycle: { timeoutMs: input.timeoutMs, onTimeout: input.onTimeout },
-        storage: { secrets: input.secretIds },
-        labels: input.labels,
-        ...(input.allowNetworks === undefined ? {} : { network: { policies: [{ mode: "denyAll" as const, allowNetworks: input.allowNetworks }] } }),
-      };
+      const opts = launchOptions(input);
       const sandbox = input.kit !== undefined
         ? await client.kits.launch(input.kit, opts)
         : await client.create({ ...opts, ...(input.image === undefined ? { imageRef: input.imageRef } : { image: input.image }) });
