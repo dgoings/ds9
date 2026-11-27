@@ -1,0 +1,76 @@
+import type { Ds9Error } from "../errors.ts";
+import type { RemoveReport } from "../box.ts";
+import type { BoxInfo, NetworkEntry } from "../types.ts";
+
+export const USAGE = `Usage: ds9 <command> [flags]
+
+  ds9 create [--cloud] [--name N] [--base B] [--kit K]... [--repo owner/name] [--ref R] [--upload DIR]
+             [--cpus N] [--memory GB] [--ttl 8h] [--on-timeout stop|delete] [--secret S]...
+             [--restricted] [--allow HOST]... [--arch arm64|amd64]
+  ds9 run [create flags] [--keep] [--cwd DIR] [--timeout 90s] [--no-upload] -- <cmd>...
+  ds9 exec <box> [--cloud] [--cwd DIR] [--timeout 90s] -- <cmd>...
+  ds9 ls
+  ds9 stop <box> [--cloud]
+  ds9 start <box> [--cloud]
+  ds9 rm <box> [--cloud] [--force]
+  ds9 net <box> [--cloud]
+  ds9 net allow <box> <host>... [--cloud] [--restart]
+  ds9 net save <box> [--cloud] [--dir DIR]
+
+Every command takes --json.
+`;
+
+// A line of our own goes on a line of its own, even after output that did not end in a newline.
+export function lineBreak(text: string): string {
+  return text === "" || text.endsWith("\n") ? "" : "\n";
+}
+
+export const warningLine = (text: string): string => `ds9: warning: ${text}\n`;
+
+export function refusedLine(entry: NetworkEntry, box: string, kept: boolean): string {
+  return `ds9: refused ${entry.host} (${entry.count}). ` +
+    (kept ? `Allow it: ds9 net allow ${box} ${entry.host}` : `Allow it next time: --allow ${entry.host}`) + "\n";
+}
+
+export const TRUNCATED = "the output was cut at the size limit";
+
+export function age(createdAt: string | undefined, now: Date): string {
+  if (createdAt === undefined) return "-";
+  const then = Date.parse(createdAt);
+  if (Number.isNaN(then)) return "-";
+  const minutes = Math.max(0, Math.floor((now.getTime() - then) / 60_000));
+  if (minutes < 60) return `${minutes}m`;
+  if (minutes < 24 * 60) return `${Math.floor(minutes / 60)}h`;
+  return `${Math.floor(minutes / (24 * 60))}d`;
+}
+
+// Each column is as wide as its longest value plus two spaces; a line has no trailing spaces.
+export function table(rows: string[][]): string {
+  const widths = rows[0]!.map((_, i) => Math.max(...rows.map(r => r[i]!.length)) + 2);
+  return rows.map(r => r.map((c, i) => c.padEnd(widths[i]!)).join("").trimEnd() + "\n").join("");
+}
+
+export function boxTable(boxes: BoxInfo[], now: Date): string {
+  return table([
+    ["NAME", "SIDE", "STATUS", "NETWORK", "AGE"],
+    ...boxes.map(b => [b.name, b.where, b.status, b.network ?? "-", age(b.createdAt, now)]),
+  ]);
+}
+
+export function entryList(title: string, entries: NetworkEntry[]): string {
+  const width = Math.max(0, ...entries.map(e => e.host.length)) + 2;
+  return `${title} (${entries.length})\n` + entries.map(e => `  ${e.host.padEnd(width)}${e.count}\n`).join("");
+}
+
+export function removed(report: RemoveReport): string {
+  return `Removed ${report.name}\n` +
+    report.backedUp.map(p => `Pushed unsaved work in ${p}\n`).join("") +
+    report.skipped.map(p => `Nothing pushed for ${p}\n`).join("");
+}
+
+export function errorJson(e: Ds9Error): string {
+  const error: Record<string, unknown> = { step: e.step, message: e.message };
+  if (e.command !== undefined) error.command = e.command;
+  error.leftBehind = e.leftBehind;
+  return JSON.stringify({ ok: false, error }) + "\n";
+}

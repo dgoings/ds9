@@ -1,0 +1,61 @@
+import { parseArgs } from "node:util";
+import type { Ds9 } from "../core.ts";
+import { Ds9Error } from "../errors.ts";
+import { createDs9 } from "../index.ts";
+import { spawnRunner } from "../proc.ts";
+import { commands, UsageError, type Values } from "./commands.ts";
+import { dockerCredentials } from "./credentials.ts";
+import { errorJson, USAGE } from "./output.ts";
+
+export interface Io { stdout: (text: string) => void; stderr: (text: string) => void; cwd: string; env: Record<string, string | undefined>; ds9?: Ds9; now?: () => Date }
+
+export async function main(argv: string[], io: Io): Promise<number> {
+  const usage = (why?: string): number => {
+    io.stderr((why === undefined ? "" : `ds9: ${why}\n`) + USAGE);
+    return 2;
+  };
+  // Everything after the first `--` is the command to run, untouched.
+  const split = argv.indexOf("--");
+  const flags = split === -1 ? argv : argv.slice(0, split);
+  const rest = split === -1 ? undefined : argv.slice(split + 1);
+  const name = flags[0];
+  const command = name === undefined ? undefined : Object.hasOwn(commands, name) ? commands[name] : undefined;
+  if (name === undefined || command === undefined) return usage(name === undefined ? undefined : `unknown command "${name}"`);
+
+  let values: Values = {};
+  try {
+    const parsed = parseArgs({ args: flags.slice(1), options: command.options, allowPositionals: true, strict: true });
+    values = parsed.values as Values;
+    const job = command.plan({ positionals: parsed.positionals, values, rest, io });
+    const ds9 = io.ds9 ?? createDs9(await dockerOptions(io));
+    return await job(ds9);
+  } catch (e) {
+    if (e instanceof UsageError) return usage(e.message);
+    if (e instanceof TypeError && /^ERR_PARSE_ARGS/.test((e as { code?: string }).code ?? "")) return usage(e.message);
+    const message = e instanceof Error ? e.message : String(e);
+    if (values.json === true) {
+      io.stdout(e instanceof Ds9Error ? errorJson(e) : JSON.stringify({ ok: false, error: { step: "unknown", message, leftBehind: [] } }) + "\n");
+    } else {
+      io.stderr(`ds9 ${name}: ${message}\n`);
+      if (e instanceof Ds9Error && e.leftBehind.length > 0) io.stderr(`Left behind: ${e.leftBehind.join(", ")}\n`);
+    }
+    return 1;
+  }
+}
+
+async function dockerOptions(io: Io): Promise<{ docker?: { username: string; token: string } }> {
+  const docker = await dockerCredentials(io.env, spawnRunner);
+  return docker === undefined ? {} : { docker };
+}
+
+if (import.meta.main) {
+  const code = await main(process.argv.slice(2), {
+    stdout: s => { process.stdout.write(s); },
+    stderr: s => { process.stderr.write(s); },
+    cwd: process.cwd(),
+    env: process.env,
+  });
+  // Let what was written reach a pipe before the process ends.
+  await Promise.all([process.stdout, process.stderr].map(s => new Promise<void>(done => s.write("", () => done()))));
+  process.exit(code);
+}
