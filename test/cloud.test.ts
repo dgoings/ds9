@@ -5,7 +5,7 @@ import type { CloudCreate, CloudSandbox } from "../src/cloud/api.ts";
 import { Ds9Error } from "../src/errors.ts";
 import type { CreateSpec } from "../src/types.ts";
 import { FakeCloudApi } from "./fakes.ts";
-import { isoTime, launchOptions } from "../src/cloud/sdk.ts";
+import { effectiveMode, isoTime, launchOptions } from "../src/cloud/sdk.ts";
 
 const spec = (over: Partial<CreateSpec>): CreateSpec => ({
   name: "ds9-a", base: "claude", kits: [], cpus: 4, memoryGb: 8, ttlMs: 28_800_000, onTimeout: "stop", arch: "arm64",
@@ -132,4 +132,13 @@ test("launchOptions sends no storage block without secrets, because the cloud re
   const input: CloudCreate = { displayName: "ds9-a", kit: "claude", cpus: 2, memoryMib: 4096, timeoutMs: 1000, onTimeout: "stop", arch: "arm64", secretIds: [], labels: {} };
   assert.equal("storage" in launchOptions(input), false);
   assert.deepEqual(launchOptions({ ...input, secretIds: ["secrets/s1"] }).storage, { secrets: ["secrets/s1"] });
+});
+
+test("effectiveMode calls a sandbox open when a ** rule is among the allowed networks, whatever its mode says", () => {
+  const rule = (network: string) => ({ network });
+  const mode = (allowNetworks?: { network: string }[]): string => effectiveMode({ mode: "denyAll", ...(allowNetworks === undefined ? {} : { allowNetworks }) });
+  assert.equal(mode([rule("**"), rule("claude.com:443")]), "allowAll");
+  assert.equal(mode([rule("claude.com:443"), rule("example.com:443")]), "denyAll");
+  assert.equal(mode(), "denyAll");
+  assert.equal(effectiveMode(undefined), "undefined");
 });

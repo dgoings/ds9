@@ -36,6 +36,13 @@ export function launchOptions(input: CloudCreate): KitLaunchOptions {
   };
 }
 
+// The API reports the effective mode as "denyAll" even for an open sandbox: the account's Open default shows up
+// as a "**" entry (layer "default") in allowNetworks. So a "**" there means open.
+export function effectiveMode(effective: { mode?: unknown; allowNetworks?: readonly { network?: unknown }[] } | undefined): string {
+  if (effective?.allowNetworks?.some(a => a.network === "**") === true) return "allowAll";
+  return String(effective?.mode);
+}
+
 export function sdkApi(docker: { username: string; token: string }): CloudApi {
   const client = new Sandboxes({ auth: pat({ username: docker.username, personalAccessToken: docker.token }) });
 
@@ -137,7 +144,7 @@ export function sdkApi(docker: { username: string; token: string }): CloudApi {
     },
 
     async networkMode(id) {
-      return String((await (await handle(id)).networkPolicies.get()).effective?.mode);
+      return effectiveMode((await (await handle(id)).networkPolicies.get()).effective);
     },
 
     async policyLog(id) {
