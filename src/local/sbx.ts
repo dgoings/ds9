@@ -1,0 +1,133 @@
+import { Ds9Error } from "../errors.ts";
+import { check, type Runner } from "../proc.ts";
+import { mergeEntries } from "../netlog.ts";
+import type { Backend, BoxInfo, CreateSpec, ExecOptions, ExecResult, Network, NetworkLog } from "../types.ts";
+
+const BUILDER = "ds9-builder";
+const MINUTE = 60_000;
+
+interface SbxRow { name: string; id: string; status: string; created_at?: string }
+interface PolicyRule { applies_to?: string; decision?: string; resources?: string[] }
+interface LogRow { host: string; count: number; reason?: string }
+
+const status = (s: string): BoxInfo["status"] => (s === "running" || s === "stopped" || s === "stopping" ? s : "other");
+
+export class SbxBackend implements Backend {
+  readonly where = "local" as const;
+  private runner: Runner;
+  private sleep: (ms: number) => Promise<void>;
+
+  constructor(runner: Runner, opts: { sleep?: (ms: number) => Promise<void> } = {}) {
+    this.runner = runner;
+    this.sleep = opts.sleep ?? ((ms) => new Promise(r => setTimeout(r, ms)));
+  }
+
+  async create(spec: CreateSpec): Promise<BoxInfo> {
+    if (spec.kits.length > 0) {
+      const inspect = await this.runner(["docker", "buildx", "inspect", BUILDER]);
+      if (inspect.code !== 0) await check(this.runner, "create", ["docker", "buildx", "create", "--name", BUILDER, "--driver", "docker-container"]);
+    }
+    const argv = ["sbx", "create", "--name", spec.name, "--cpus", String(spec.cpus), "--memory", `${spec.memoryGb}g`, spec.base];
+    for (const kit of spec.kits) argv.push("--kit", kit);
+    await check(this.runner, "create", argv, { env: { BUILDX_BUILDER: BUILDER }, input: "", timeoutMs: 30 * MINUTE });
+    try {
+      if (spec.network === "open") {
+        await check(this.runner, "network", ["sbx", "policy", "allow", "network", "--sandbox", spec.name, "**"]);
+        await check(this.runner, "network", ["sbx", "policy", "deny", "network", "--sandbox", spec.name, "localhost,host.docker.internal"]);
+      } else if (spec.allow.length > 0) {
+        await check(this.runner, "network", ["sbx", "policy", "allow", "network", "--sandbox", spec.name, spec.allow.join(",")]);
+      }
+    } catch (e) {
+      const rm = await this.runner(["sbx", "rm", "--force", spec.name]);
+      const err = e as Ds9Error;
+      throw new Ds9Error("network", err.message, {
+        ...(err.command === undefined ? {} : { command: err.command }),
+        leftBehind: rm.code === 0 ? [] : [spec.name],
+        cause: e,
+      });
+    }
+    return { name: spec.name, where: "local", id: spec.name, status: "running", network: spec.network };
+  }
+
+  private async rows(step: string): Promise<SbxRow[]> {
+    const r = await check(this.runner, step, ["sbx", "ls", "--json"]);
+    return r.stdout.trim() === "" ? [] : (JSON.parse(r.stdout) as SbxRow[]);
+  }
+
+  async list(): Promise<BoxInfo[]> {
+    const rows = (await this.rows("list")).filter(r => r.name.startsWith("ds9-"));
+    let rules: PolicyRule[] | undefined;
+    if (rows.length > 0) {
+      const p = await this.runner(["sbx", "policy", "ls", "--source", "local", "--format", "json"]);
+      if (p.code === 0) {
+        try { rules = (JSON.parse(p.stdout) as { rules?: PolicyRule[] }).rules ?? []; } catch { rules = undefined; }
+      }
+    }
+    return rows.map((r): BoxInfo => {
+      const box: BoxInfo = { name: r.name, where: "local", id: r.id, status: status(r.status) };
+      if (r.created_at !== undefined) box.createdAt = r.created_at;
+      if (rules !== undefined) {
+        const open = rules.some(x => x.applies_to === `sandbox:${r.name}` && x.decision === "allow" && (x.resources ?? []).includes("**"));
+        box.network = (open ? "open" : "restricted") satisfies Network;
+      }
+      return box;
+    });
+  }
+
+  async exec(name: string, argv: string[], opts: ExecOptions = {}): Promise<ExecResult> {
+    const cmd = ["sbx", "exec"];
+    if (opts.input !== undefined) cmd.push("-i");
+    if (opts.cwd !== undefined) cmd.push("-w", opts.cwd);
+    for (const key of Object.keys(opts.env ?? {})) cmd.push("-e", key);
+    cmd.push(name, "--", ...argv);
+    const r = await this.runner(cmd, {
+      ...(opts.env === undefined ? {} : { env: opts.env }),
+      ...(opts.timeoutMs === undefined ? {} : { timeoutMs: opts.timeoutMs }),
+      ...(opts.input === undefined ? {} : { input: opts.input }),
+    });
+    if (r.code === 124) throw new Ds9Error("exec", `the command timed out after ${(opts.timeoutMs ?? 0) / 1000}s in ${name}`, { command: `sbx exec ${name} -- ${argv[0]}` });
+    if (r.code === 125) throw new Ds9Error("exec", `sbx could not run the command in ${name}: ${(r.stderr || r.stdout).trim().slice(-2000)}`, { command: `sbx exec ${name} -- ${argv[0]}` });
+    return { exitCode: r.code, stdout: r.stdout, stderr: r.stderr };
+  }
+
+  async readFile(name: string, path: string): Promise<Uint8Array> {
+    const r = await check(this.runner, "readFile", ["sbx", "exec", name, "--", "base64", path]);
+    return new Uint8Array(Buffer.from(r.stdout.replace(/\s+/g, ""), "base64"));
+  }
+
+  async writeFile(name: string, path: string, data: Uint8Array): Promise<void> {
+    await check(this.runner, "writeFile",
+      ["sbx", "exec", "-i", name, "--", "sh", "-c", 'mkdir -p "$(dirname "$1")" && cat > "$1"', "sh", path], { input: data });
+  }
+
+  async stop(name: string): Promise<void> {
+    await check(this.runner, "stop", ["sbx", "stop", name]);
+  }
+
+  async start(name: string): Promise<void> {
+    for (let waited = 0; waited < 120_000; waited += 5000) {
+      const row = (await this.rows("start")).find(r => r.name === name);
+      if (row?.status !== "stopping") break;
+      await this.sleep(5000);
+    }
+    await check(this.runner, "start", ["sbx", "exec", name, "--", "true"], { timeoutMs: 120_000 });
+  }
+
+  async renew(_name: string, _ttlMs: number): Promise<void> {
+    throw new Ds9Error("renew", "a local sandbox has no time limit");
+  }
+
+  async remove(name: string): Promise<void> {
+    await check(this.runner, "remove", ["sbx", "rm", "--force", name]);
+  }
+
+  async networkLog(name: string): Promise<NetworkLog> {
+    const r = await check(this.runner, "networkLog", ["sbx", "policy", "log", name, "--format", "json"]);
+    const j = JSON.parse(r.stdout) as { allowed?: LogRow[]; blocked?: LogRow[] };
+    return { reached: mergeEntries(j.allowed ?? []), blocked: mergeEntries(j.blocked ?? []) };
+  }
+
+  async allow(name: string, hosts: string[], _opts?: { restart?: boolean }): Promise<void> {
+    await check(this.runner, "allow", ["sbx", "policy", "allow", "network", "--sandbox", name, hosts.join(",")]);
+  }
+}

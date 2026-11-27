@@ -1,0 +1,6 @@
+{ "rules": [
+  { "id": "default-ai-services", "name": "default-ai-services", "policy_id": "local-policy", "scope": "global", "applies_to": "all", "resource_type": "network", "decision": "allow", "resources": ["api.anthropic.com:443"], "actions": ["net:connect:tcp"] },
+  { "id": "r1", "name": "r1", "policy_id": "p1", "scope": "sandbox:ds9-open-aaaa", "applies_to": "sandbox:ds9-open-aaaa", "sandbox_id": "ds9-open-aaaa", "resource_type": "network", "decision": "allow", "resources": ["**"], "origin": "scoped", "layer": "local", "status": "active", "actions": ["net:connect:tcp"] },
+  { "id": "r2", "name": "r2", "policy_id": "p1", "scope": "sandbox:ds9-open-aaaa", "applies_to": "sandbox:ds9-open-aaaa", "sandbox_id": "ds9-open-aaaa", "resource_type": "network", "decision": "deny", "resources": ["localhost"], "origin": "scoped", "layer": "local", "status": "active", "actions": ["net:connect:tcp", "net:connect:udp"] },
+  { "id": "r3", "name": "r3", "policy_id": "p1", "scope": "sandbox:ds9-closed-bbbb", "applies_to": "sandbox:ds9-closed-bbbb", "sandbox_id": "ds9-closed-bbbb", "resource_type": "network", "decision": "allow", "resources": ["example.org:443"], "origin": "scoped", "layer": "local", "status": "active", "actions": ["net:connect:tcp"] }
+] }
