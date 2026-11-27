@@ -1,0 +1,173 @@
+import { Box, WORKDIR } from "./box.ts";
+import { Ds9Error } from "./errors.ts";
+import { generateName, validateName } from "./names.ts";
+import { hostName, normalizeHost, parseDuration } from "./units.ts";
+import type { Backend, BoxInfo, CreateSpec, Network, Project, Where } from "./types.ts";
+
+export { WORKDIR };
+
+export interface CreateOptions {
+  where: Where; name?: string; base?: string; kits?: string[];
+  size?: { cpus?: number; memoryGb?: number }; ttl?: string; onTimeout?: "stop" | "delete"; arch?: "arm64" | "amd64";
+  repo?: string; ref?: string; upload?: string; secrets?: string[]; network?: Network; allow?: string[]; labels?: Record<string, string>;
+}
+// Task 8 defines these.
+export interface RunOptions { where: Where }
+export interface RunOutcome { box: Box }
+
+export interface Deps {
+  local?: Backend; cloud?: Backend;
+  project?: (dir: string) => Promise<Project>;
+  snapshot?: (dir: string) => Promise<Uint8Array>;
+  kitPath?: (dir: string, entry: string) => string;
+  saveAllow?: (dir: string, hosts: string[]) => Promise<{ added: string[]; project: Project }>;
+}
+export interface Ds9 {
+  create(options: CreateOptions): Promise<Box>;
+  get(name: string, where?: Where): Promise<Box>;
+  list(options?: { where?: Where }): Promise<{ boxes: BoxInfo[]; warnings: string[] }>;
+  run(options: RunOptions): Promise<RunOutcome>;
+  saveNetwork(box: Box, dir: string): Promise<{ added: string[] }>;
+}
+
+const REPO = /^[\w.-]+\/[\w.-]+$/;
+const LAPTOP = new Set(["localhost", "host.docker.internal"]);
+const reason = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+const byName = (a: BoxInfo, b: BoxInfo): number => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+const other = (where: Where): Where => (where === "local" ? "cloud" : "local");
+
+export function makeDs9(deps: Deps): Ds9 {
+  const side = (where: Where, step: string): Backend => {
+    const backend = where === "local" ? deps.local : deps.cloud;
+    if (backend === undefined) {
+      throw new Ds9Error(step, where === "cloud" ? "the cloud isn't set up: give createDs9 a Docker username and token" : "this entry has no local backend");
+    }
+    return backend;
+  };
+  const box = (info: BoxInfo, warnings: string[] = []): Box =>
+    new Box(info, info.where === "local" ? deps.local! : deps.cloud!, deps.cloud, warnings);
+
+  async function create(options: CreateOptions): Promise<Box> {
+    const { where } = options;
+    const backend = side(where, "create");
+    if (options.repo !== undefined && options.upload !== undefined) {
+      throw new Ds9Error("create", "give either a repo to clone or a folder to upload, not both");
+    }
+    if (options.repo !== undefined && !REPO.test(options.repo)) {
+      throw new Ds9Error("create", `"${options.repo}" is not a repo: use owner/name`);
+    }
+
+    let project: Project | undefined;
+    if (options.upload !== undefined && deps.project !== undefined) project = await deps.project(options.upload);
+    const network: Network = options.network ?? project?.network ?? "open";
+    const allow = [...new Set([...(project?.allow ?? []), ...(options.allow ?? [])].map(normalizeHost))];
+    const kits = [
+      ...(project?.kits ?? []).map(entry =>
+        entry.startsWith("./") && deps.kitPath !== undefined && options.upload !== undefined ? deps.kitPath(options.upload, entry) : entry),
+      ...(options.kits ?? []),
+    ];
+    if (network === "restricted" && options.repo !== undefined && !allow.includes("github.com:443")) allow.push("github.com:443");
+    if (where === "local" && network === "open") {
+      const laptop = allow.find(h => LAPTOP.has(hostName(h)));
+      if (laptop !== undefined) {
+        throw new Ds9Error("create", `${laptop} is on the laptop, and an open sandbox can't reach the laptop. Make the sandbox restricted: --restricted --allow ${laptop}`);
+      }
+    }
+
+    if (options.name !== undefined) validateName(options.name);
+    const warnings: string[] = [];
+    const taken = new Set<string>();
+    for (const w of ["local", "cloud"] as const) {
+      const b = w === "local" ? deps.local : deps.cloud;
+      if (b === undefined) continue;
+      let rows: BoxInfo[];
+      try { rows = await b.list(); } catch (e) {
+        if (w === where) throw e;
+        warnings.push(`can't list ${w} sandboxes (${reason(e)}), so the name was only checked ${where === "local" ? "locally" : "in the cloud"}`);
+        continue;
+      }
+      for (const row of rows) {
+        taken.add(row.name);
+        if (row.name === options.name) {
+          throw new Ds9Error("create", w === where
+            ? `${row.name} already exists and is ${row.status}.`
+            : `${row.name} is a ${w} sandbox, not a ${where} one.`);
+        }
+      }
+    }
+    const name = options.name ?? generateName(
+      options.repo !== undefined ? options.repo.split("/")[1]! : options.upload !== undefined ? (options.upload.split("/").filter(p => p !== "" && p !== "." && p !== "..").at(-1) ?? "box") : "box",
+      taken);
+
+    const local = where === "local";
+    const spec: CreateSpec = {
+      name, base: options.base ?? "claude", kits,
+      cpus: options.size?.cpus ?? (local ? 4 : 2), memoryGb: options.size?.memoryGb ?? (local ? 8 : 4),
+      ttlMs: parseDuration(options.ttl ?? "8h"), onTimeout: options.onTimeout ?? "stop", arch: options.arch ?? "arm64",
+      secrets: options.secrets ?? [], network, allow, labels: options.labels ?? {},
+    };
+    const info = await backend.create(spec);
+    if (network === "open" && info.network === "restricted") {
+      warnings.push(`asked for an open network, but the Docker account's default policy isn't Open, so ${name} is restricted`);
+    }
+
+    let failure: string | undefined;
+    try {
+      const r = await backend.exec(name, ["mkdir", "-p", WORKDIR], undefined);
+      if (r.exitCode !== 0) failure = (r.stderr.trim() || r.stdout.trim() || `exit ${r.exitCode}`);
+    } catch (e) { failure = reason(e); }
+    if (failure !== undefined) {
+      let leftBehind: string[] = [];
+      try { await backend.remove(name); } catch { leftBehind = [name]; }
+      throw new Ds9Error("create", `could not make ${WORKDIR} in ${name}: ${failure}`, { leftBehind });
+    }
+    // Task 6 clones the repo or uploads the folder here.
+    return box(info, warnings);
+  }
+
+  async function get(name: string, where?: Where): Promise<Box> {
+    if (where !== undefined) {
+      const found = (await side(where, "get").list()).find(b => b.name === name);
+      if (found === undefined) throw new Ds9Error("get", `no ${where} sandbox named ${name}`);
+      return box(found);
+    }
+    const mine = deps.local === undefined ? undefined : (await deps.local.list()).find(b => b.name === name);
+    if (mine !== undefined && mine.status !== "stopped") return box(mine);
+    if (deps.cloud === undefined) {
+      if (mine !== undefined) return box(mine);
+      throw new Ds9Error("get", `no sandbox named ${name}`);
+    }
+    let twin: BoxInfo | undefined;
+    try { twin = (await deps.cloud.list()).find(b => b.name === name); } catch (e) {
+      if (mine !== undefined) return box(mine, [`can't list cloud sandboxes (${reason(e)}), so ds9 can't tell whether ${name} was moved to the cloud`]);
+      if (deps.local === undefined) throw e;
+      throw new Ds9Error("get", `no local sandbox named ${name}, and can't list cloud sandboxes (${reason(e)})`, { cause: e });
+    }
+    if (twin !== undefined) return box(twin);
+    if (mine !== undefined) return box(mine);
+    throw new Ds9Error("get", `no sandbox named ${name}`);
+  }
+
+  async function list(options: { where?: Where } = {}): Promise<{ boxes: BoxInfo[]; warnings: string[] }> {
+    const wanted = options.where === undefined ? (["local", "cloud"] as const).filter(w => (w === "local" ? deps.local : deps.cloud) !== undefined) : [options.where];
+    const boxes: BoxInfo[] = [];
+    const warnings: string[] = [];
+    for (const w of wanted) {
+      const backend = side(w, "list");
+      try { boxes.push(...(await backend.list()).sort(byName)); } catch (e) {
+        // A failed cloud listing is a warning only when a local listing is there to show.
+        if (w === "cloud" && options.where === undefined && deps.local !== undefined) warnings.push(`can't list cloud sandboxes (${reason(e)})`);
+        else throw e;
+      }
+    }
+    return { boxes, warnings };
+  }
+
+  return {
+    create, get, list,
+    // Task 8 fills this in.
+    async run() { throw new Ds9Error("run", "ds9.run is not implemented yet"); },
+    // Task 7 fills this in.
+    async saveNetwork() { throw new Ds9Error("net", "ds9.saveNetwork is not implemented yet"); },
+  };
+}

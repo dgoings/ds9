@@ -1,0 +1,64 @@
+import { Ds9Error } from "./errors.ts";
+import { parseDuration } from "./units.ts";
+import type { Backend, BoxInfo, ExecOptions, ExecResult, NetworkEntry } from "./types.ts";
+
+export const WORKDIR = "/home/agent/workspace";
+
+export interface RemoveReport { name: string; removed: boolean; backedUp: string[]; skipped: string[] }
+
+export class Box {
+  readonly info: BoxInfo;
+  readonly warnings: string[];
+  private backend: Backend;
+  private cloud: Backend | undefined;
+
+  constructor(info: BoxInfo, backend: Backend, cloud: Backend | undefined, warnings: string[] = []) {
+    this.info = info;
+    this.backend = backend;
+    this.cloud = cloud;
+    this.warnings = warnings;
+  }
+
+  exec(argv: string[], opts: ExecOptions = {}): Promise<ExecResult> {
+    return this.backend.exec(this.info.name, argv, { cwd: WORKDIR, ...opts });
+  }
+
+  readonly files = {
+    read: (path: string): Promise<Uint8Array> => this.backend.readFile(this.info.name, path),
+    write: (path: string, data: string | Uint8Array): Promise<void> =>
+      this.backend.writeFile(this.info.name, path, typeof data === "string" ? new TextEncoder().encode(data) : data),
+  };
+
+  readonly network = {
+    reached: async (): Promise<NetworkEntry[]> => (await this.backend.networkLog(this.info.name)).reached,
+    blocked: async (): Promise<NetworkEntry[]> => (await this.backend.networkLog(this.info.name)).blocked,
+    // Task 7 fills this in.
+    allow: async (_hosts: string[], _opts?: { restart?: boolean }): Promise<void> => {
+      throw new Ds9Error("network", "box.network.allow is not implemented yet");
+    },
+  };
+
+  stop(): Promise<void> { return this.backend.stop(this.info.name); }
+
+  async resume(): Promise<void> {
+    const name = this.info.name;
+    if (this.info.where === "local" && this.cloud !== undefined) {
+      let twins: BoxInfo[];
+      try { twins = await this.cloud.list(); } catch (e) {
+        throw new Ds9Error("start", `can't list cloud sandboxes (${(e as Error).message}), so ds9 can't tell whether local ${name} was moved to cloud. It isn't started: fix the cloud sign-in and run \`ds9 start ${name}\` again.`, { cause: e });
+      }
+      if (twins.some(b => b.name === name)) {
+        throw new Ds9Error("start", `${name} was moved to the cloud. Start that one: ds9 start ${name} --cloud`);
+      }
+    }
+    await this.backend.start(name);
+  }
+
+  renew(ttl: string): Promise<void> { return this.backend.renew(this.info.name, parseDuration(ttl)); }
+
+  // Task 10 adds the backup before the removal.
+  async remove(_opts: { force?: boolean } = {}): Promise<RemoveReport> {
+    await this.backend.remove(this.info.name);
+    return { name: this.info.name, removed: true, backedUp: [], skipped: [] };
+  }
+}

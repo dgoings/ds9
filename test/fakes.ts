@@ -1,6 +1,6 @@
 import type { ProcOptions, RunResult, Runner } from "../src/proc.ts";
 import type { CloudApi, CloudCreate, CloudSandbox } from "../src/cloud/api.ts";
-import type { ExecResult } from "../src/types.ts";
+import type { Backend, BoxInfo, CreateSpec, ExecOptions, ExecResult, Network, NetworkLog, Where } from "../src/types.ts";
 
 export type FakeAnswer = Partial<RunResult> | ((argv: string[], opts?: ProcOptions) => Partial<RunResult>);
 
@@ -79,5 +79,58 @@ export class FakeCloudApi implements CloudApi {
 
   private setStatus(id: string, status: string): void {
     for (const s of this.sandboxes) if (s.id === id) s.status = status;
+  }
+}
+
+export class FakeBackend implements Backend {
+  readonly where: Where;
+  boxes: BoxInfo[] = [];
+  calls: [method: string, ...args: unknown[]][] = [];
+  fail: Partial<Record<keyof Backend, Error>> = {};
+  log: NetworkLog = { reached: [], blocked: [] };
+  logs: NetworkLog[] = [];
+  files: Map<string, Uint8Array> = new Map();
+  createNetwork: Network | undefined = undefined;
+  execAnswers: (ExecResult | Error)[] = [];
+
+  constructor(where: Where) { this.where = where; }
+
+  private note(method: keyof Backend, ...args: unknown[]): void {
+    this.calls.push([method, ...args]);
+    const err = this.fail[method];
+    if (err !== undefined) throw err;
+  }
+
+  async create(spec: CreateSpec): Promise<BoxInfo> {
+    this.note("create", spec);
+    const info: BoxInfo = { name: spec.name, where: this.where, id: spec.name, status: "running", network: this.createNetwork ?? spec.network };
+    this.boxes.push(info);
+    return info;
+  }
+  async list(): Promise<BoxInfo[]> { this.note("list"); return [...this.boxes]; }
+  async exec(name: string, argv: string[], opts?: ExecOptions): Promise<ExecResult> {
+    this.note("exec", name, argv, opts);
+    const answer = this.execAnswers.shift();
+    if (answer instanceof Error) throw answer;
+    return answer ?? { exitCode: 0, stdout: "", stderr: "" };
+  }
+  async readFile(name: string, path: string): Promise<Uint8Array> {
+    this.note("readFile", name, path);
+    const data = this.files.get(path);
+    if (data === undefined) throw new Error(`no such file: ${path}`);
+    return data;
+  }
+  async writeFile(name: string, path: string, data: Uint8Array): Promise<void> { this.note("writeFile", name, path, data); this.files.set(path, data); }
+  async stop(name: string): Promise<void> { this.note("stop", name); this.setStatus(name, "stopped"); }
+  async start(name: string): Promise<void> { this.note("start", name); this.setStatus(name, "running"); }
+  async renew(name: string, ttlMs: number): Promise<void> { this.note("renew", name, ttlMs); }
+  async remove(name: string): Promise<void> { this.note("remove", name); this.boxes = this.boxes.filter(b => b.name !== name); }
+  async networkLog(name: string): Promise<NetworkLog> { this.note("networkLog", name); return this.logs.shift() ?? this.log; }
+  async allow(name: string, hosts: string[], opts?: { restart?: boolean }): Promise<void> {
+    this.note("allow", name, hosts, ...(opts === undefined ? [] : [opts]));
+  }
+
+  private setStatus(name: string, status: BoxInfo["status"]): void {
+    for (const b of this.boxes) if (b.name === name) b.status = status;
   }
 }
