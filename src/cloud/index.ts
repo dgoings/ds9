@@ -7,3 +7,8 @@ export function createCloud(options: { docker: { username: string; token: string
   const api = "api" in options ? options.api : sdkApi(options.docker);
   return makeDs9({ cloud: new CloudBackend(api) });
 }
+
+export { Ds9Error } from "../errors.ts";
+export type { Ds9, CreateOptions, RunOptions, RunOutcome, GitIdentity } from "../core.ts";
+export type { Box, RemoveReport } from "../box.ts";
+export type { BoxInfo, ExecOptions, ExecResult, NetworkEntry, NetworkLog, Network, Where, Project } from "../types.ts";
