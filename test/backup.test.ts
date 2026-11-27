@@ -20,6 +20,10 @@ const git = (repo: string, ...args: string[]): string[] => ["git", "-C", repo, .
 // The listing script is matched by position; its text is checked on its own.
 const FIND = ["sh", "-c", "<find repos>"];
 const discover = (...repos: string[]): Step => ok(FIND, repos.map(r => r + "\n").join(""));
+// The same listing, with the names in the working folder (hidden ones too) after the repos.
+const discoverIn = (repos: string[], entries: string[]): Step => ok(FIND, [...repos, ...entries.map(e => `entry:${e}`)].map(l => l + "\n").join(""));
+const WORKDIR = "/home/agent/workspace";
+const LOOSE = (name: string): string => `${name}'s working folder has files that are not in a Git checkout (an uploaded folder is not one), so they can't be backed up. Copy out what you need. Nothing was removed. Fix that and retry, or run \`ds9 rm ${name} --force\`, which loses unsaved work.`;
 // `git worktree list --porcelain`; a null branch is a detached HEAD.
 const worktrees = (repo: string, ...entries: [path: string, branch: string | null][]): Step =>
   ok(git(repo, "worktree", "list", "--porcelain"),
@@ -64,7 +68,7 @@ const argvs = (): string[][] => local.calls.filter(c => c[0] === "exec")
 const assertRan = (steps: Step[]): void => assert.deepEqual(argvs(), steps.map(([argv]) => argv));
 const removed = (): boolean => local.calls.some(c => c[0] === "remove");
 
-test("a sandbox with no checkout is removed with nothing backed up", async () => {
+test("a sandbox with no checkout and an empty working folder is removed with nothing backed up", async () => {
   const box = await sandbox();
   const steps = [discover()];
   script(steps);
@@ -314,5 +318,51 @@ test("the report lists what was backed up and what was skipped", async () => {
   ];
   script(steps);
   assert.deepEqual(await box.remove(), { name: "ds9-a", removed: true, backedUp: [REPO], skipped: [OTHER] });
+  assertRan(steps);
+});
+
+// An upload carries the files Git lists, not .git, so the working folder in the sandbox is not a checkout.
+test("a working folder with files outside a checkout is refused, and nothing is removed", async () => {
+  const box = await sandbox();
+  const steps = [discoverIn([], ["package.json", ".env", "src"])];
+  script(steps);
+  await assert.rejects(box.remove(), (e: Ds9Error) => e.step === "backup" && e.message === LOOSE("ds9-a"));
+  assertRan(steps);
+  assert.equal(removed(), false);
+  // The listing names hidden entries in the working folder too.
+  const [, , listing] = local.calls[0]!;
+  assert.match((listing as string[])[2]!, /\/home\/agent\/workspace\/\.\[!\.\]\*/);
+});
+
+test("a working folder that holds only checkouts backs them up and removes", async () => {
+  const box = await sandbox();
+  const a = `${WORKDIR}/a`;
+  const b = `${WORKDIR}/b`;
+  const steps = [
+    discoverIn([a, b], ["a", "b"]),
+    worktrees(a, [a, "feature"]), worktrees(b, [b, "main"]),
+    defaultIsMain(a), dirty(a), ...commit(a), push(a, "feature"),
+    defaultIsMain(b), clean(b), ...ahead(b, "main", 0),
+  ];
+  script(steps);
+  assert.deepEqual(await box.remove(), { name: "ds9-a", removed: true, backedUp: [a], skipped: [b] });
+  assertRan(steps);
+});
+
+test("a working folder with one checkout and one loose file is refused before anything is pushed", async () => {
+  const box = await sandbox();
+  const a = `${WORKDIR}/a`;
+  const steps = [discoverIn([a], ["a", "notes.txt"]), worktrees(a, [a, "feature"])];
+  script(steps);
+  await assert.rejects(box.remove(), (e: Ds9Error) => e.step === "backup" && e.message === LOOSE("ds9-a"));
+  assertRan(steps);
+  assert.equal(removed(), false);
+});
+
+test("a working folder that is itself a checkout keeps its files to its own backup", async () => {
+  const box = await sandbox();
+  const steps = [discoverIn([WORKDIR], ["README.md", ".gitignore", ".git"]), worktrees(WORKDIR, [WORKDIR, "topic"]), defaultIsMain(WORKDIR), dirty(WORKDIR), ...commit(WORKDIR), push(WORKDIR, "topic")];
+  script(steps);
+  assert.deepEqual((await box.remove()).backedUp, [WORKDIR]);
   assertRan(steps);
 });

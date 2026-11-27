@@ -9,9 +9,12 @@ const HOME = "/home/agent";
 const MESSAGE = "ds9: WIP before removal";
 const WORKDIR = `${HOME}/workspace`;
 // The folders directly under the working folder, then those directly under HOME (which include the
-// working folder itself), that have a `.git` (a directory, or a file for a linked worktree).
-// It always exits 0: a folder that isn't a repo, or an empty HOME, isn't an error.
-const FIND_REPOS = `for d in ${WORKDIR}/*/ ${HOME}/*/; do if [ -e "$d.git" ]; then echo "\${d%/}"; fi; done; true`;
+// working folder itself), that have a `.git` (a directory, or a file for a linked worktree). Then every
+// name in the working folder, hidden ones too, each as `entry:<name>`.
+// It always exits 0: a folder that isn't a repo, an empty HOME, or no working folder, isn't an error.
+const FIND_REPOS = `for d in ${WORKDIR}/*/ ${HOME}/*/; do if [ -e "$d.git" ]; then echo "\${d%/}"; fi; done; ` +
+  `for f in ${WORKDIR}/* ${WORKDIR}/.[!.]* ${WORKDIR}/..?*; do if [ -e "$f" ] || [ -L "$f" ]; then echo "entry:\${f##*/}"; fi; done; true`;
+const ENTRY = "entry:";
 
 interface Checkout { path: string; branch?: string } // no branch: a detached HEAD
 
@@ -61,11 +64,13 @@ const git = (box: Box, path: string, ...args: string[]): Promise<string> =>
   must(box, ["git", "-C", path, ...args], `git ${args[0]} failed in ${path}`);
 
 // Every checkout under HOME: each repo's worktrees, each one once. Repos are the folders under HOME
-// and under the working folder, no deeper.
+// and under the working folder, no deeper. Files in the working folder outside a checkout can't be
+// backed up (an upload is not a checkout in the sandbox), so they refuse the backup.
 async function checkouts(box: Box): Promise<Checkout[]> {
-  const listing = await must(box, ["sh", "-c", FIND_REPOS], `could not look for checkouts in ${box.info.name}`);
+  const listing = (await must(box, ["sh", "-c", FIND_REPOS], `could not look for checkouts in ${box.info.name}`)).split("\n").filter(line => line !== "");
   const found = new Map<string, Checkout>();
-  const repos = listing.split("\n").filter(line => line !== "");
+  const repos = listing.filter(line => !line.startsWith(ENTRY));
+  const entries = listing.filter(line => line.startsWith(ENTRY)).map(line => line.slice(ENTRY.length));
   // A clone inside the working folder goes before the working folder itself, so its "commit
   // everything" doesn't run while the clone still has unsaved work.
   const inner = (repo: string): boolean => repo.startsWith(`${WORKDIR}/`);
@@ -74,6 +79,9 @@ async function checkouts(box: Box): Promise<Checkout[]> {
       const { path } = checkout;
       if ((path === HOME || path.startsWith(`${HOME}/`)) && !found.has(path)) found.set(path, checkout);
     }
+  }
+  if (!found.has(WORKDIR) && entries.some(entry => !found.has(`${WORKDIR}/${entry}`))) {
+    throw new Ds9Error("backup", `${box.info.name}'s working folder has files that are not in a Git checkout (an uploaded folder is not one), so they can't be backed up. Copy out what you need`);
   }
   return [...found.values()];
 }
