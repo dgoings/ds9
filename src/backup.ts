@@ -7,9 +7,11 @@ export interface BackupReport { backedUp: string[]; skipped: string[] } // check
 
 const HOME = "/home/agent";
 const MESSAGE = "ds9: WIP before removal";
-// The folders directly under HOME that have a `.git` (a directory, or a file for a linked worktree).
+const WORKDIR = `${HOME}/workspace`;
+// The folders directly under the working folder, then those directly under HOME (which include the
+// working folder itself), that have a `.git` (a directory, or a file for a linked worktree).
 // It always exits 0: a folder that isn't a repo, or an empty HOME, isn't an error.
-const FIND_REPOS = `for d in ${HOME}/*/; do if [ -e "$d.git" ]; then echo "\${d%/}"; fi; done; true`;
+const FIND_REPOS = `for d in ${WORKDIR}/*/ ${HOME}/*/; do if [ -e "$d.git" ]; then echo "\${d%/}"; fi; done; true`;
 
 interface Checkout { path: string; branch?: string } // no branch: a detached HEAD
 
@@ -58,11 +60,16 @@ const tryGit = (box: Box, path: string, ...args: string[]): Promise<ExecResult> 
 const git = (box: Box, path: string, ...args: string[]): Promise<string> =>
   must(box, ["git", "-C", path, ...args], `git ${args[0]} failed in ${path}`);
 
-// Every checkout under HOME: each repo's worktrees, each one once.
+// Every checkout under HOME: each repo's worktrees, each one once. Repos are the folders under HOME
+// and under the working folder, no deeper.
 async function checkouts(box: Box): Promise<Checkout[]> {
   const listing = await must(box, ["sh", "-c", FIND_REPOS], `could not look for checkouts in ${box.info.name}`);
   const found = new Map<string, Checkout>();
-  for (const repo of listing.split("\n").filter(line => line !== "")) {
+  const repos = listing.split("\n").filter(line => line !== "");
+  // A clone inside the working folder goes before the working folder itself, so its "commit
+  // everything" doesn't run while the clone still has unsaved work.
+  const inner = (repo: string): boolean => repo.startsWith(`${WORKDIR}/`);
+  for (const repo of [...repos.filter(inner), ...repos.filter(repo => !inner(repo))]) {
     for (const checkout of parseWorktrees(await git(box, repo, "worktree", "list", "--porcelain"))) {
       const { path } = checkout;
       if ((path === HOME || path.startsWith(`${HOME}/`)) && !found.has(path)) found.set(path, checkout);

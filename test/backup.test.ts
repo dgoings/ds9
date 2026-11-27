@@ -270,6 +270,39 @@ test("--force skips the backup and removes", async () => {
   assert.deepEqual(report, { name: "ds9-a", removed: true, backedUp: [], skipped: [] });
 });
 
+test("a clone inside the working folder is backed up", async () => {
+  const box = await sandbox();
+  const clone = "/home/agent/workspace/x";
+  const steps = [discover(clone), worktrees(clone, [clone, "feature"]), defaultIsMain(clone), dirty(clone), ...commit(clone), push(clone, "feature")];
+  script(steps);
+  const report = await box.remove();
+  assertRan(steps);
+  // The listing looks one level down in the working folder as well as directly under home.
+  const [, , listing] = local.calls[0]!;
+  assert.match((listing as string[])[2]!, /\/home\/agent\/workspace\/\*\/.*\.git/);
+  assert.match((listing as string[])[2]!, /\/home\/agent\/\*\/.*\.git/);
+  assert.deepEqual(report.backedUp, [clone]);
+  assert.deepEqual(local.calls.at(-1), ["remove", "ds9-a"]);
+});
+
+test("the working folder and a clone inside it are both backed up, the inner one first", async () => {
+  const box = await sandbox();
+  const outer = "/home/agent/workspace";
+  const clone = "/home/agent/workspace/x";
+  // The listing may name the outer folder first; the inner one is still handled first.
+  const steps = [
+    discover(outer, clone),
+    worktrees(clone, [clone, "feature"]),
+    worktrees(outer, [outer, "topic"]),
+    defaultIsMain(clone), dirty(clone), ...commit(clone), push(clone, "feature"),
+    defaultIsMain(outer), dirty(outer), ...commit(outer), push(outer, "topic"),
+  ];
+  script(steps);
+  const report = await box.remove();
+  assertRan(steps);
+  assert.deepEqual(report.backedUp, [clone, outer]);
+});
+
 test("the report lists what was backed up and what was skipped", async () => {
   const box = await sandbox();
   const steps = [
