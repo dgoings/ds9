@@ -1,4 +1,4 @@
-import { makeDs9, type Ds9 } from "./core.ts";
+import { makeDs9, type Ds9, type GitIdentity } from "./core.ts";
 import { CloudBackend } from "./cloud/backend.ts";
 import type { CloudApi } from "./cloud/api.ts";
 import { sdkApi } from "./cloud/sdk.ts";
@@ -9,6 +9,18 @@ import { snapshot } from "./snapshot.ts";
 import { resolve } from "node:path";
 
 export interface Ds9Options { docker?: { username: string; token: string }; runner?: Runner; cloudApi?: CloudApi }
+
+// The laptop's Git identity, read through the runner. A non-zero exit means "not set", so it is not checked.
+export async function machineGitIdentity(runner: Runner): Promise<GitIdentity | undefined> {
+  const read = async (key: string): Promise<string> => {
+    const r = await runner(["git", "config", "--global", key]);
+    return r.code === 0 ? r.stdout.trim() : "";
+  };
+  const email = await read("user.email");
+  if (email === "") return undefined;
+  const name = await read("user.name");
+  return name === "" ? { email } : { name, email };
+}
 
 export function createDs9(options: Ds9Options = {}): Ds9 {
   const runner = options.runner ?? spawnRunner;
@@ -24,6 +36,7 @@ export function createDs9(options: Ds9Options = {}): Ds9 {
     }),
     project: readProject,
     saveAllow,
+    gitIdentity: () => machineGitIdentity(runner),
     kitPath: (dir, entry) => resolve(dir, entry),
     snapshot: dir => snapshot(dir, runner),
   });

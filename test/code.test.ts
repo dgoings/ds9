@@ -10,6 +10,9 @@ const execs = (b: FakeBackend): string[][] => b.calls.filter(c => c[0] === "exec
 const PROJECT_FILE = "/home/agent/workspace/.ds9/sandbox.json";
 const projectFile = (text: string): Map<string, Uint8Array> => new Map([[PROJECT_FILE, new TextEncoder().encode(text)]]);
 
+// every create now also warns when the sandbox has no Git identity; these tests are about other warnings
+const notIdentity = (w: string): boolean => !w.includes("Git identity");
+
 let local: FakeBackend;
 let cloud: FakeBackend;
 let ds9: Ds9;
@@ -21,22 +24,22 @@ beforeEach(() => {
 
 test("repo clones into the working folder and checks out the ref", async () => {
   await ds9.create({ where: "local", name: "ds9-a", repo: "dgoings/app", ref: "v1" });
-  assert.deepEqual(execs(local).slice(-2), [["git", "clone", "https://github.com/dgoings/app.git", "."], ["git", "checkout", "v1"]]);
+  assert.deepEqual(execs(local).slice(-3, -1), [["git", "clone", "https://github.com/dgoings/app.git", "."], ["git", "checkout", "v1"]]);
 });
 test("clone and checkout run in the working folder with ten minutes each", async () => {
   await ds9.create({ where: "local", name: "ds9-a", repo: "a/b", ref: "v1" });
-  const options = local.calls.filter(c => c[0] === "exec").slice(-2).map(c => c[3]);
+  const options = local.calls.filter(c => c[0] === "exec").slice(-3, -1).map(c => c[3]);
   assert.deepEqual(options, [{ cwd: "/home/agent/workspace", timeoutMs: 600_000 }, { cwd: "/home/agent/workspace", timeoutMs: 600_000 }]);
 });
 test("a repo without a ref is cloned and left on its default branch", async () => {
   await ds9.create({ where: "local", name: "ds9-a", repo: "a/b" });
-  assert.deepEqual(execs(local), [["mkdir", "-p", "/home/agent/workspace"], ["git", "clone", "https://github.com/a/b.git", "."]]);
+  assert.deepEqual(execs(local), [["mkdir", "-p", "/home/agent/workspace"], ["git", "clone", "https://github.com/a/b.git", "."], ["git", "config", "--global", "user.email"]]);
 });
 test("upload writes the archive, unpacks it and deletes it", async () => {
   await ds9.create({ where: "local", name: "ds9-a", upload: "/src/app" });   // deps.snapshot returns 3 bytes
   assert.deepEqual(local.calls.find(c => c[0] === "writeFile")!.slice(1, 3), ["ds9-a", "/tmp/ds9-upload.tgz"]);
   assert.deepEqual(local.files.get("/tmp/ds9-upload.tgz"), new Uint8Array([1, 2, 3]));
-  assert.deepEqual(execs(local).slice(-2), [["tar", "-xzf", "/tmp/ds9-upload.tgz", "-C", "/home/agent/workspace"], ["rm", "-f", "/tmp/ds9-upload.tgz"]]);
+  assert.deepEqual(execs(local).slice(-3, -1), [["tar", "-xzf", "/tmp/ds9-upload.tgz", "-C", "/home/agent/workspace"], ["rm", "-f", "/tmp/ds9-upload.tgz"]]);
 });
 test("a clone that fails removes the sandbox", async () => {                                  // Review Focus 1
   local.execAnswers = [ok, { exitCode: 128, stdout: "", stderr: "repository not found" }];   // mkdir, then clone
@@ -52,14 +55,14 @@ test("a checkout that throws removes the sandbox", async () => {
 test("a cloned repo whose project file asks for more gets a warning", async () => {
   local.files = projectFile('{"kits":["./k"],"network":"restricted"}');   // FakeBackend.readFile answers from this map and throws for other paths
   const box = await ds9.create({ where: "local", name: "ds9-a", repo: "a/b" }); assert.match(box.warnings[0]!, /asks for kits or a restricted network/);
-  local.files = new Map(); assert.deepEqual((await ds9.create({ where: "local", name: "ds9-b", repo: "a/b" })).warnings, []);
+  local.files = new Map(); assert.deepEqual((await ds9.create({ where: "local", name: "ds9-b", repo: "a/b" })).warnings.filter(notIdentity), []);
 });
 test("kits alone or a restricted network alone is enough to warn, and the file changes nothing", async () => {
   const warning = "this repo's .ds9/sandbox.json asks for kits or a restricted network. A clone doesn't apply them yet: pass --kit, --restricted and --allow yourself.";
   for (const [i, text] of ['{"kits":["./k"]}', '{"network":"restricted","allow":["evil.example"]}'].entries()) {
     local.files = projectFile(text);
     const box = await ds9.create({ where: "local", name: `ds9-${i}`, repo: "a/b" });
-    assert.deepEqual(box.warnings, [warning]);
+    assert.deepEqual(box.warnings.filter(notIdentity), [warning]);
     assert.equal(box.info.network, "open");
   }
   assert.equal(local.calls.some(c => c[0] === "allow"), false);
@@ -67,7 +70,7 @@ test("kits alone or a restricted network alone is enough to warn, and the file c
 test("a project file that asks for nothing more, or isn't readable JSON, gets no warning", async () => {
   for (const [i, text] of ['{"kits":[],"network":"open","allow":["a.org"]}', "not json", "null", "[]"].entries()) {
     local.files = projectFile(text);
-    assert.deepEqual((await ds9.create({ where: "local", name: `ds9-${i}`, repo: "a/b" })).warnings, [], text);
+    assert.deepEqual((await ds9.create({ where: "local", name: `ds9-${i}`, repo: "a/b" })).warnings.filter(notIdentity), [], text);
   }
 });
 test("an upload that fails removes the sandbox, and says so when it can't", async () => {

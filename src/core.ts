@@ -6,10 +6,12 @@ import type { Backend, BoxInfo, CreateSpec, ExecOptions, ExecResult, Network, Pr
 
 export { WORKDIR };
 
+export interface GitIdentity { name?: string; email: string }
 export interface CreateOptions {
   where: Where; name?: string; base?: string; kits?: string[];
   size?: { cpus?: number; memoryGb?: number }; ttl?: string; onTimeout?: "stop" | "delete"; arch?: "arm64" | "amd64";
   repo?: string; ref?: string; upload?: string; secrets?: string[]; network?: Network; allow?: string[]; labels?: Record<string, string>;
+  git?: GitIdentity;
 }
 // Task 8 defines these.
 export interface RunOptions { where: Where }
@@ -20,6 +22,7 @@ export interface Deps {
   project?: (dir: string) => Promise<Project>;
   snapshot?: (dir: string) => Promise<Uint8Array>;
   kitPath?: (dir: string, entry: string) => string;
+  gitIdentity?: () => Promise<GitIdentity | undefined>;
   saveAllow?: (dir: string, hosts: string[]) => Promise<{ added: string[]; project: Project }>;
 }
 export interface Ds9 {
@@ -166,7 +169,33 @@ export function makeDs9(deps: Deps): Ds9 {
       await exec("upload", ["tar", "-xzf", UPLOAD, "-C", WORKDIR]);
       await exec("upload", ["rm", "-f", UPLOAD]);
     }
+    const identity = await giveIdentity(backend, name, options.git);
+    if (identity !== undefined) warnings.push(identity);
     return box(info, warnings);
+  }
+
+  // Cloud workers have no Git identity. Give one, but never replace one. A failure here keeps the sandbox.
+  async function giveIdentity(backend: Backend, name: string, given: GitIdentity | undefined): Promise<string | undefined> {
+    try {
+      const probe = await backend.exec(name, ["git", "config", "--global", "user.email"]);
+      if (probe.exitCode === 0 && probe.stdout.trim() !== "") return undefined;
+      let identity = given;
+      if (identity === undefined && deps.gitIdentity !== undefined) {
+        try { identity = await deps.gitIdentity(); } catch { identity = undefined; }
+      }
+      if (identity === undefined) {
+        return `${name} has no Git identity, so commits there will fail. Pass git: { name, email }, or set one on this machine with git config --global.`;
+      }
+      const write = async (key: string, value: string): Promise<void> => {
+        const r = await backend.exec(name, ["git", "config", "--global", key, value]);
+        if (r.exitCode !== 0) throw new Error(r.stderr.trim() || r.stdout.trim() || `exit ${r.exitCode}`);
+      };
+      if (identity.name !== undefined) await write("user.name", identity.name);
+      await write("user.email", identity.email);
+      return undefined;
+    } catch (e) {
+      return `couldn't set a Git identity in ${name} (${reason(e)})`;
+    }
   }
 
   async function get(name: string, where?: Where): Promise<Box> {

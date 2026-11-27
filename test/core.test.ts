@@ -38,7 +38,7 @@ test("a size with one field keeps the default for the other", async () => {
   await ds9.create({ where: "cloud", name: "ds9-a", size: { cpus: 8 } });
   const spec = createSpec(cloud); assert.equal(spec.cpus, 8); assert.equal(spec.memoryGb, 4);
 });
-test("create makes the working folder", async () => { await ds9.create({ where: "local", name: "ds9-a" }); assert.deepEqual(local.calls.at(-1), ["exec", "ds9-a", ["mkdir", "-p", "/home/agent/workspace"], undefined]); });
+test("create makes the working folder", async () => { await ds9.create({ where: "local", name: "ds9-a" }); assert.deepEqual(local.calls.at(-2), ["exec", "ds9-a", ["mkdir", "-p", "/home/agent/workspace"], undefined]); });
 test("a failed working folder removes the sandbox and throws", async () => {
   local.execAnswers = [{ exitCode: 1, stdout: "", stderr: "denied" }];
   await assert.rejects(ds9.create({ where: "local", name: "ds9-a" }), (e: Ds9Error) => e.step === "create" && /denied/.test(e.message));
