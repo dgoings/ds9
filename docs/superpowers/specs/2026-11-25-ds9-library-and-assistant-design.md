@@ -1093,4 +1093,25 @@ with what each costs if it is wrong.
 | The API says whether a cloud sandbox is open (`allowAll`). | It always says `denyAll`. Open is a `**` row from the account's default in the effective rules. | Measured by the live suite. See `docs/spikes.md`. |
 | `ds9 ls` shows every sandbox's network. | For a cloud sandbox whose rules `sbx` has changed it shows none: the API refuses the read. It is never shown as open. | Measured by the live suite. |
 | `ds9 create <name>` | A stray argument to `create`, or to `run` before `--`, is a usage error. | `ds9 create ds9-a` made a sandbox under another name. |
+| The project file is read from the uploaded folder. | Also from the folders above it, up to the top of its checkout. `ds9 net save` writes to the file it finds. | Final review: `ds9 run` from a subfolder of a restricted project made an open sandbox. |
+| `ds9 rm` backs up, then removes. | It refuses when the working folder has files outside a Git checkout, as an uploaded folder does. `--force` is the way through. | Final review: an uploaded sandbox was removed with nothing saved and no word. |
+| A generated name ends in four random characters. | Five. | Final review: the Python `ds9 sweep` takes the four-character shape for its own workers and would remove them with its narrower backup. |
+| An exit code of 124 from `sbx exec` is a timeout. | Only when DS9 set a timeout and the runner says it fired. Otherwise it is the command's own result. 125 is still "could not run", with the output kept. | Final review: `ds9 run -- timeout 60 npm test` lost its output. |
+| A damaged `.git` was not covered. | An upload is refused when Git won't accept the folder's `.git`. | Final review: ignored files went up with the whole folder. |
+| `--restart` on a cloud allow. | It restarts even when `sbx` could add the rule. | Final review: the flag did nothing on the laptop. |
+| Any host pattern can be allowed. | `**` and `*` are refused in an allow list. | Final review: `--restricted --allow '**'` made an open laptop sandbox with no `localhost` deny. |
+| Nothing about an interrupt. | Ctrl-C during `run` or `create` says a sandbox may be left behind and exits 130. It does not remove it. | Final review. Removal waits for the next plan. |
+
+**Left for Dylan,** from the final review:
+
+- A folder that is in no checkout is uploaded whole. A checkout inside
+  it goes up with its ignored files, a `.env` among them.
+- The backup pushes the branch that is checked out. Stashes and other
+  unpushed branches are not saved.
+- A usage error with `--json` writes nothing on stdout.
+- `ds9 ls` shows no network for a cloud sandbox whose rules `sbx` has
+  changed.
+- A cloud sandbox is open because the Docker account's default is Open.
+  DS9 does not ask for it. On an account with another default the
+  sandbox is restricted, and DS9 says so.
 
