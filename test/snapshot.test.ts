@@ -1,7 +1,7 @@
 import { test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { snapshot } from "../src/snapshot.ts";
@@ -88,4 +88,55 @@ test("a missing git is an error, not a whole-folder upload", async () => {
   write("x.txt");
   const noGit: Runner = async argv => { throw new Ds9Error("spawn", `could not start ${argv[0]}: spawn ${argv[0]} ENOENT`, { command: argv.join(" ") }); };
   await assert.rejects(snapshot(dir, noGit), (e: Ds9Error) => e instanceof Ds9Error && e.step === "upload" && /can't list the files of .* with Git/.test(e.message));
+});
+// A listed name is only safe when nothing on the way to it is a link: tar opens the path through the link.
+test("a file behind a linked folder is not uploaded", async () => {
+  const outside = `${dir}-outside`;
+  try {
+    git("init", "-q");
+    mkdirSync(join(dir, "conf")); write("conf/settings.json", "tracked"); write("a.txt");
+    git("add", "."); git("commit", "-q", "-m", "Add files");
+    mkdirSync(outside); writeFileSync(join(outside, "settings.json"), "OUTSIDE");
+    rmSync(join(dir, "conf"), { recursive: true }); symlinkSync(outside, join(dir, "conf"));
+    const got = names(await snapshot(dir));
+    assert.ok(!got.includes("conf/settings.json"), got.join(","));
+    assert.ok(got.includes("a.txt"));
+  } finally { rmSync(outside, { recursive: true, force: true }); }
+});
+test("a nested repo behind a linked folder is not listed", async () => {
+  const outside = `${dir}-outside`;
+  try {
+    git("init", "-q");
+    write("a.txt");
+    mkdirSync(join(outside, "sub"), { recursive: true });
+    execFileSync("git", ["init", "-q", join(outside, "sub")], { stdio: "pipe" });
+    writeFileSync(join(outside, "sub", "other.txt"), "OUTSIDE");
+    git("update-index", "--add", "--cacheinfo", `160000,${"1".repeat(40)},conf/sub`);
+    symlinkSync(outside, join(dir, "conf"));
+    const got = names(await snapshot(dir));
+    assert.deepEqual(got.filter(n => n.startsWith("conf/")), []);
+    assert.ok(got.includes("a.txt"));
+  } finally { rmSync(outside, { recursive: true, force: true }); }
+});
+test("a nested repo's files obey the outer ignore rules", async () => {
+  git("init", "-q");
+  write(".gitignore", "*.env\n");
+  git("init", "-q", "inner");
+  write("inner/secret.env"); write("inner/n.txt");
+  assert.deepEqual(names(await snapshot(dir)).sort(), [".gitignore", "inner/n.txt"]);
+});
+test("a checkout with a broken .git pointer is refused", async () => {
+  write(".git", "gitdir: /no/such/dir\n"); write("a.txt"); write("secret.env");
+  await assert.rejects(snapshot(dir), (e: Ds9Error) =>
+    e instanceof Ds9Error && e.step === "upload" && /can't list the files of .* with Git/.test(e.message));
+});
+test("odd file names are archived as they are", async () => {
+  git("init", "-q");
+  const odd = ["-dash", " sp", "new\nline"];
+  for (const n of odd) write(n);
+  const out = mkdtempSync(join(tmpdir(), "ds9-snapshot-out-"));
+  try {
+    execFileSync("tar", ["-xzf", "-", "-C", out], { input: await snapshot(dir) });
+    assert.deepEqual(readdirSync(out).sort(), [...odd].sort());
+  } finally { rmSync(out, { recursive: true, force: true }); }
 });

@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { lstat, readdir } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { Ds9Error } from "./errors.ts";
 import { spawnRunner, type Runner } from "./proc.ts";
 
@@ -17,22 +17,51 @@ async function lsFiles(dir: string, runner: Runner): Promise<string | undefined>
     throw refused((cause as Error).message, cause);
   }
   if (r.code === 0) return r.stdout;
-  if (/not a git repository/i.test(r.stderr)) return undefined;
+  // Only Git's message for a folder in no repository at all. A broken .git pointer says "not a git repository: <path>".
+  if (/not a git repository \(or any/i.test(r.stderr)) return undefined;
   throw refused(r.stderr.trim().split("\n").pop() || `git exited with code ${r.code}`);
 }
 
+// True when a part of `name` above its last component is a symbolic link (or missing): tar would open the path through it.
+async function behindLink(dir: string, name: string): Promise<boolean> {
+  for (let parent = dirname(name); parent !== "." && parent !== "/"; parent = dirname(parent)) {
+    const found = await lstat(join(dir, parent)).catch(() => undefined);
+    if (found === undefined || found.isSymbolicLink()) return true;
+  }
+  return false;
+}
+
+// `files` (relative to `dir`) without those that `dir`'s own ignore rules match, even for files Git tracks elsewhere.
+async function notIgnoredBy(dir: string, files: string[], runner: Runner): Promise<string[]> {
+  if (files.length === 0) return files;
+  const argv = ["git", "-C", dir, "check-ignore", "--no-index", "-z", "--stdin"];
+  const refused = (why: string, cause?: unknown) =>
+    new Ds9Error("upload", `can't list the files of ${dir} with Git (${why}). Nothing was uploaded.`, { command: argv.join(" "), cause });
+  let r;
+  try { r = await runner(argv, { env: { LC_ALL: "C" }, input: files.map(f => `${f}\0`).join("") }); } catch (cause) {
+    throw refused((cause as Error).message, cause);
+  }
+  if (r.code === 1) return files;
+  if (r.code !== 0) throw refused(r.stderr.trim().split("\n").pop() || `git exited with code ${r.code}`);
+  const ignored = new Set(r.stdout.split("\0"));
+  return files.filter(f => !ignored.has(f));
+}
+
 // The files and links behind Git's listing of `dir`. Git names a submodule, or another repo inside the checkout,
-// as one folder, and tar would take all of it, ignored files and .git too. So Git lists each such folder itself.
+// as one folder, and tar would take all of it, ignored files and .git too. So Git lists each such folder itself,
+// and `dir`'s own ignore rules are applied to what that listing returns.
 async function listedFiles(dir: string, listing: string, runner: Runner): Promise<string[]> {
   const files = new Set<string>();
   for (const name of new Set(listing.split("\0"))) {
     if (name === "" || name === "./") continue; // "./" is how a submodule that isn't checked out lists itself
+    if (await behindLink(dir, name)) continue;
     const found = await lstat(join(dir, name)).catch(() => undefined);
     if (found === undefined) continue;
     if (!found.isDirectory()) { files.add(name); continue; }
     const inner = await lsFiles(join(dir, name), runner);
     if (inner === undefined) throw new Ds9Error("upload", `can't list the files of ${join(dir, name)} with Git (not a git repository). Nothing was uploaded.`);
-    for (const file of await listedFiles(join(dir, name), inner, runner)) files.add(join(name, file));
+    const nested = (await listedFiles(join(dir, name), inner, runner)).map(file => join(name, file));
+    for (const file of await notIgnoredBy(dir, nested, runner)) files.add(file);
   }
   return [...files];
 }
@@ -40,8 +69,8 @@ async function listedFiles(dir: string, listing: string, runner: Runner): Promis
 async function filesToTake(dir: string, runner: Runner): Promise<string[]> {
   const r = await lsFiles(dir, runner);
   if (r !== undefined) return listedFiles(dir, r, runner);
-  // Git says this is not a Git checkout: take everything (tar goes down into the folders).
-  try { return await readdir(dir); } catch (cause) {
+  // Git says this is in no repository at all: take everything (tar goes down into the folders), but never a .git.
+  try { return (await readdir(dir)).filter(name => name !== ".git"); } catch (cause) {
     throw new Ds9Error("upload", `can't read ${dir}: ${(cause as Error).message}`, { cause });
   }
 }
