@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { lstat, readdir } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { Ds9Error } from "./errors.ts";
 import { spawnRunner, type Runner } from "./proc.ts";
 
@@ -17,9 +17,19 @@ async function lsFiles(dir: string, runner: Runner): Promise<string | undefined>
     throw refused((cause as Error).message, cause);
   }
   if (r.code === 0) return r.stdout;
-  // Only Git's message for a folder in no repository at all. A broken .git pointer says "not a git repository: <path>".
-  if (/not a git repository \(or any/i.test(r.stderr)) return undefined;
-  throw refused(r.stderr.trim().split("\n").pop() || `git exited with code ${r.code}`);
+  const why = r.stderr.trim().split("\n").pop() || `git exited with code ${r.code}`;
+  // Only Git's message for a folder in no repository at all. A broken .git pointer says "not a git repository: <path>",
+  // and a damaged or empty .git folder gives the same message as no repository: a .git in or above `dir` refuses it.
+  if (/not a git repository \(or any/i.test(r.stderr) && !await gitAbove(dir)) return undefined;
+  throw refused(why);
+}
+
+// True when `dir` or a folder above it has a `.git` entry (a folder or a file).
+async function gitAbove(dir: string): Promise<boolean> {
+  for (let d = resolve(dir); ; d = dirname(d)) {
+    if (await lstat(join(d, ".git")).then(() => true, () => false)) return true;
+    if (dirname(d) === d) return false;
+  }
 }
 
 // True when a part of `name` above its last component is a symbolic link (or missing): tar would open the path through it.

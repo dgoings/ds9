@@ -130,6 +130,15 @@ test("a checkout with a broken .git pointer is refused", async () => {
   await assert.rejects(snapshot(dir), (e: Ds9Error) =>
     e instanceof Ds9Error && e.step === "upload" && /can't list the files of .* with Git/.test(e.message));
 });
+// An interrupted clone, or a backup restored without HEAD: Git says "not a git repository", but it is a checkout.
+test("a checkout whose .git folder Git won't accept is refused, not uploaded whole", async () => {
+  mkdirSync(join(dir, ".git")); write(".gitignore", ".env\nnode_modules/\n"); write("a.txt"); write(".env", "SECRET=1");
+  await assert.rejects(snapshot(dir), (e: Ds9Error) =>
+    e instanceof Ds9Error && e.step === "upload" && /can't list the files of .* with Git/.test(e.message) && /Nothing was uploaded/.test(e.message));
+  // A folder below it is refused too: the .git is above it.
+  mkdirSync(join(dir, "sub")); write("sub/b.txt");
+  await assert.rejects(snapshot(join(dir, "sub")), (e: Ds9Error) => e instanceof Ds9Error && e.step === "upload" && /Nothing was uploaded/.test(e.message));
+});
 test("odd file names are archived as they are", async () => {
   git("init", "-q");
   const odd = ["-dash", " sp", "new\nline"];
