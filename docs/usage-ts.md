@@ -138,10 +138,13 @@ ds9 exec ds9-demo --cloud --cwd /tmp -- ls
 
 Runs a command in an existing sandbox, in `/home/agent/workspace` unless
 `--cwd`. A non-zero exit is the command's result, and is the exit code of
-`ds9`.
+`ds9`. `--timeout 90s` (forms like `90s`, `30m`, `1h30m`) stops a command
+that runs longer than that. On the laptop `ds9` then fails with a "timed
+out" error instead of reporting an exit code. `warnings` appears in the JSON
+only when there is one.
 
 ```json
-{"exitCode":0,"stdout":"ok\n","stderr":"","blocked":[],"warnings":[]}
+{"exitCode":0,"stdout":"ok\n","stderr":"","blocked":[]}
 ```
 
 ### `ds9 ls`

@@ -1438,3 +1438,25 @@ ran, as in S5.
   host on an open laptop sandbox, because the deny rule would silently
   win.
 - **S5 is closed for sandboxes the laptop made.**
+
+## Cloud network mode as `list` reads it (2026-11-27)
+
+Checked by the live suite (`ds9-live-` sandboxes, made and removed by the
+tests), printing `networkPolicies.get().effective` for each case.
+
+- **Open sandbox.** `mode` is `"denyAll"`, and `allowNetworks` starts with
+  `{"layer":"default","network":"**"}` (the account's Open default), then
+  the agent's `layer:"kit"` hosts. DS9 reads the `**` entry as open.
+- **Restricted sandbox (`--restricted --allow example.com`).** `mode` is
+  `"denyAll"`, and `allowNetworks` has `{"layer":"attached","network":"example.com:443"}`
+  and the kit hosts. No `**` entry, so `list` shows `restricted`.
+- **Restricted, after an allow through the API (restart).** Same, with
+  `{"layer":"attached","network":"example.org:443"}` added. `list` shows
+  `restricted`.
+- **Restricted, after an allow through `sbx`.** The API refuses
+  `networkPolicies.get()` with HTTP 409 `failedPrecondition`, and the
+  governance policies still show only the hosts the sandbox was made with.
+  `list` therefore leaves the network blank. It is never shown as open.
+- **An empty `storage.secrets` list is refused on create** (400,
+  `features.stored_secrets.secrets: repeated.min_items`), so DS9 leaves
+  `storage` out when there are no secrets.

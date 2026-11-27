@@ -38,6 +38,7 @@ export function launchOptions(input: CloudCreate): KitLaunchOptions {
 
 // The API reports the effective mode as "denyAll" even for an open sandbox: the account's Open default shows up
 // as a "**" entry (layer "default") in allowNetworks. So a "**" there means open.
+// The "**" string is the measured value (docs/spikes.md, 2026-11-27 cloud network check).
 export function effectiveMode(effective: { mode?: unknown; allowNetworks?: readonly { network?: unknown }[] } | undefined): string {
   if (effective?.allowNetworks?.some(a => a.network === "**") === true) return "allowAll";
   return String(effective?.mode);

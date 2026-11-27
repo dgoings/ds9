@@ -53,6 +53,10 @@ async function out(box: Box, argv: string[], env?: Record<string, string>): Prom
   assert.equal(r.exitCode, 0, `${argv.join(" ")} exited ${r.exitCode}: ${r.stderr.slice(-300)}`);
   return r.stdout;
 }
+// What list() says the sandbox's network is, found by name in the cloud listing.
+async function listedNetwork(ds9: Ds9, name: string): Promise<string | undefined> {
+  return (await ds9.list({ where: "cloud" })).boxes.find(b => b.name === name)?.network;
+}
 const hosts = (entries: { host: string }[]): string[] => entries.map(e => e.host);
 const reaches = (entries: { host: string }[], host: string): boolean => hosts(entries).some(h => h === host || h.startsWith(host + ":"));
 
@@ -170,27 +174,36 @@ cloudTest("cloud: create, run, list, renew, remove", async () => {
 });
 
 cloudTest("cloud: a restricted sandbox reaches only its hosts", async () => {
-  await withBox(full(), { where: "cloud", ttl: "1h", network: "restricted", allow: ["example.com"] }, async box => {
+  const ds9 = full();
+  await withBox(ds9, { where: "cloud", ttl: "1h", network: "restricted", allow: ["example.com"] }, async box => {
     assert.equal(await status(box, "https://example.com"), "200");
-    assert.notEqual(await status(box, "https://example.org"), "200", "example.org should be refused");
+    assert.match(await status(box, "https://example.org"), /^(000|403)$/, "example.org should be refused");
+    assert.equal(await listedNetwork(ds9, box.info.name), "restricted", "list() doesn't show the sandbox as restricted");
   });
 });
 
 cloudTest("cloud: allow a host on a restricted sandbox while it runs", async () => {
-  await withBox(full(), { where: "cloud", ttl: "1h", network: "restricted", allow: ["example.com"] }, async box => {
-    assert.notEqual(await status(box, "https://example.org"), "200", "example.org should be refused before the allow");
+  const ds9 = full();
+  await withBox(ds9, { where: "cloud", ttl: "1h", network: "restricted", allow: ["example.com"] }, async box => {
+    assert.match(await status(box, "https://example.org"), /^(000|403)$/, "example.org should be refused before the allow");
     await box.network.allow(["example.org"]);
     assert.equal(await status(box, "https://example.org"), "200");
     assert.equal(await status(box, "https://example.com"), "200", "example.com stopped working after the allow");
+    // sbx took over this sandbox's rules with the allow, so the API refuses to say what they are (HTTP 409, failedPrecondition)
+    // and list() leaves the network blank. What matters is that a restricted sandbox is never listed as open.
+    const listed = await listedNetwork(ds9, box.info.name);
+    assert.ok(listed !== "open", "list() shows a restricted sandbox as open after the allow");
   });
 });
 
 cloudTest("cloud: allow with the laptop off restarts the sandbox", async () => {
-  await withBox(cloudOnly(), { where: "cloud", ttl: "1h", network: "restricted", allow: ["example.com"] }, async box => {
+  const ds9 = cloudOnly();
+  await withBox(ds9, { where: "cloud", ttl: "1h", network: "restricted", allow: ["example.com"] }, async box => {
     await assert.rejects(box.network.allow(["example.org"]), /restart/i);
     await box.network.allow(["example.org"], { restart: true });
     assert.equal(await status(box, "https://example.org"), "200");
     assert.equal(await status(box, "https://example.com"), "200");
+    assert.equal(await listedNetwork(ds9, box.info.name), "restricted", "list() shows the sandbox as open after the restart");
   });
 });
 
