@@ -10,11 +10,11 @@ export interface CloudApi {
   waitRunning(id: string): Promise<CloudSandbox>; // resolves when the sandbox is running, rejects if it fails to start
   list(): Promise<CloudSandbox[]>;
   run(id: string, argv: string[], opts: { cwd?: string; env?: Record<string, string>; timeoutMs?: number }): Promise<ExecResult>; // truncated when the API cut the output
-  allowed(id: string): Promise<string[]>; // the hosts in force now. Throws once sbx has changed this sandbox's rules.
+  allowed(id: string): Promise<string[] | undefined>; // the hosts in force now. undefined means the API can't read this sandbox's rules because sbx changed them, and nothing else. Any other failure rejects.
   read(id: string, path: string): Promise<Uint8Array>;
   write(id: string, path: string, data: Uint8Array): Promise<void>;
   stop(id: string): Promise<void>; // resolves when stopped
-  start(id: string): Promise<void>; // resolves when running
+  start(id: string): Promise<void>; // resolves when running, rejects if it ends in another state
   renew(id: string, timeoutMs: number): Promise<void>;
   remove(id: string): Promise<void>; // resolves when gone
   networkMode(id: string): Promise<string>; // "allowAll" or "denyAll"

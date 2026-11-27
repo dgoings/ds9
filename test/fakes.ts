@@ -34,7 +34,7 @@ export class FakeCloudApi implements CloudApi {
   log: { resource: string; decision: string; count: number; reason?: string }[] = [];
   secretList: { id: string; displayName: string }[] = [];
   policy: { policyId: string; hosts: string[] } | undefined = undefined;
-  allowedHosts: string[] = [];
+  allowedHosts: string[] | undefined = [];
 
   // networkMode and waitRunning are steps create makes on every sandbox: they are answered but not recorded,
   // so `calls` shows what a test did, not what the backend checked afterwards.
@@ -60,7 +60,7 @@ export class FakeCloudApi implements CloudApi {
     this.note("run", id, argv, opts);
     return { exitCode: 0, stdout: "", stderr: "", ...this.runAnswer };
   }
-  async allowed(id: string): Promise<string[]> { this.note("allowed", id); return [...this.allowedHosts]; }
+  async allowed(id: string): Promise<string[] | undefined> { this.note("allowed", id); return this.allowedHosts === undefined ? undefined : [...this.allowedHosts]; }
   async read(id: string, path: string): Promise<Uint8Array> { this.note("read", id, path); return new Uint8Array(); }
   async write(id: string, path: string, data: Uint8Array): Promise<void> { this.note("write", id, path, data); }
   async stop(id: string): Promise<void> { this.note("stop", id); this.setStatus(id, "stopped"); }

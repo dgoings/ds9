@@ -5,6 +5,7 @@ import type { CloudCreate, CloudSandbox } from "../src/cloud/api.ts";
 import { Ds9Error } from "../src/errors.ts";
 import type { CreateSpec } from "../src/types.ts";
 import { FakeCloudApi } from "./fakes.ts";
+import { isoTime } from "../src/cloud/sdk.ts";
 
 const spec = (over: Partial<CreateSpec>): CreateSpec => ({
   name: "ds9-a", base: "claude", kits: [], cpus: 4, memoryGb: 8, ttlMs: 28_800_000, onTimeout: "stop", arch: "arm64",
@@ -99,9 +100,24 @@ test("allow through the CLI hook sends the hosts already in force with the new o
 });
 test("when the rules can't be read, sbx owns them: the hook gets the new hosts only, and the restart route is refused", async () => {
   const seen: unknown[] = []; const b = new CloudBackend(api, { cliAllow: async (_n, h) => { seen.push(h); } });
-  api.fail.allowed = new Error("failedPrecondition");
+  api.allowedHosts = undefined;
   await b.allow("ds9-a", ["pypi.org:443"]); assert.deepEqual(seen, [["pypi.org:443"]]);
   await assert.rejects(backend.allow("ds9-a", ["pypi.org:443"], { restart: true }), /only sbx can change them/);
+});
+test("an unreadable rule list changes nothing", async () => {
+  const seen: unknown[] = []; const b = new CloudBackend(api, { cliAllow: async (_n, h) => { seen.push(h); } });
+  api.fail.allowed = new Error("503");
+  await assert.rejects(b.allow("ds9-a", ["pypi.org:443"]), (e: Ds9Error) => e.step === "allow" && /can't read ds9-a's network rules \(503\), so nothing was changed/.test(e.message));
+  assert.deepEqual(seen, []);
+});
+test("an unreadable rule list changes nothing on the restart route either", async () => {
+  api.fail.allowed = new Error("503");
+  await assert.rejects(backend.allow("ds9-a", ["pypi.org:443"], { restart: true }), (e: Ds9Error) => e.step === "allow" && /can't read ds9-a's network rules \(503\), so nothing was changed/.test(e.message));
+  assert.equal(api.calls.some(c => ["setPolicyHosts", "stop", "start"].includes(c[0])), false);
+});
+test("isoTime writes a Date as ISO text and anything else as a string", () => {
+  assert.equal(isoTime(new Date("2026-11-27T15:00:00Z")), "2026-11-27T15:00:00.000Z");
+  assert.equal(isoTime("2026-11-27T15:00:00Z"), "2026-11-27T15:00:00Z");
 });
 test("allow without the hook needs restart, then edits the policy and restarts", async () => {
   await assert.rejects(backend.allow("ds9-a", ["pypi.org:443"]), (e: Ds9Error) => e.step === "allow" && /restart/.test(e.message));

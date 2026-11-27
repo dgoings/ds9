@@ -5,8 +5,23 @@ import type { CloudApi, CloudCreate, CloudSandbox } from "./api.ts";
 const MIB = 1024 * 1024;
 const RETRY = /precondition|conflict|hibernat|stopping/i;
 const NOT_FOUND = /NotFound|not.found|404/i;
+const PRECONDITION = /failed.?precondition/i;
 const sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
 const errorText = (e: unknown) => `${(e as { name?: string } | undefined)?.name} ${(e as { message?: string } | undefined)?.message}`;
+
+// A Date from the SDK's Sandbox class becomes ISO text, like the raw rows list() reads.
+export const isoTime = (v: unknown): string => (v instanceof Date ? v.toISOString() : String(v));
+
+const errorFull = (e: unknown): string => {
+  const x = e as { code?: unknown; name?: unknown; message?: unknown } | undefined;
+  return `${x?.code} ${x?.name} ${x?.message}`;
+};
+
+// waitUntilRunning returns without throwing when the sandbox is stopping, stopped, deleting or degraded.
+const running = (s: Sandbox): Sandbox => {
+  if (String(s.status) !== "running") throw new Error(`ended as ${String(s.status)}`);
+  return s;
+};
 
 export function sdkApi(docker: { username: string; token: string }): CloudApi {
   const client = new Sandboxes({ auth: pat({ username: docker.username, personalAccessToken: docker.token }) });
@@ -16,9 +31,9 @@ export function sdkApi(docker: { username: string; token: string }): CloudApi {
   const summary = (s: Sandbox): CloudSandbox => {
     const out: CloudSandbox = { id: s.name, displayName: s.displayName ?? "", status: String(s.status) };
     const createdAt = s.core?.createdAt;
-    if (createdAt !== undefined && createdAt !== null) out.createdAt = String(createdAt);
+    if (createdAt !== undefined && createdAt !== null) out.createdAt = isoTime(createdAt);
     const expiresAt = s.effectiveFeatures?.timeouts?.expiresAt;
-    if (expiresAt !== undefined && expiresAt !== null) out.expiresAt = String(expiresAt);
+    if (expiresAt !== undefined && expiresAt !== null) out.expiresAt = isoTime(expiresAt);
     return out;
   };
 
@@ -40,15 +55,15 @@ export function sdkApi(docker: { username: string; token: string }): CloudApi {
     },
 
     async waitRunning(id: string): Promise<CloudSandbox> {
-      return summary(await (await handle(id)).waitUntilRunning());
+      return summary(running(await (await handle(id)).waitUntilRunning()));
     },
 
     async list(): Promise<CloudSandbox[]> {
       const out: CloudSandbox[] = [];
       for await (const s of client.allSandboxes({ query: { pageSize: 50 } })) {
         const row: CloudSandbox = { id: s.name, displayName: s.displayName ?? "", status: String(s.core?.status ?? "") };
-        if (s.core?.createdAt) row.createdAt = String(s.core.createdAt);
-        if (s.effectiveFeatures?.timeouts?.expiresAt) row.expiresAt = String(s.effectiveFeatures.timeouts.expiresAt);
+        if (s.core?.createdAt) row.createdAt = isoTime(s.core.createdAt);
+        if (s.effectiveFeatures?.timeouts?.expiresAt) row.expiresAt = isoTime(s.effectiveFeatures.timeouts.expiresAt);
         out.push(row);
       }
       return out;
@@ -66,8 +81,14 @@ export function sdkApi(docker: { username: string; token: string }): CloudApi {
     },
 
     async allowed(id) {
-      const policies = await (await handle(id)).networkPolicies.get();
-      return (policies.effective?.allowNetworks ?? []).map(r => String((r as { network?: string }).network));
+      let policies;
+      try { policies = await (await handle(id)).networkPolicies.get(); } catch (e) {
+        if (PRECONDITION.test(errorFull(e))) return undefined; // the SDK's RequestError carries code "failedPrecondition" (HTTP 412)
+        throw e;
+      }
+      const hosts: string[] = [];
+      for (const r of policies.effective?.allowNetworks ?? []) if (r.network !== undefined) hosts.push(r.network);
+      return hosts;
     },
 
     async read(id, path) {
@@ -87,7 +108,7 @@ export function sdkApi(docker: { username: string; token: string }): CloudApi {
     async start(id) {
       const sandbox = await handle(id);
       await sandbox.start();
-      await (await handle(id)).waitUntilRunning();
+      running(await (await handle(id)).waitUntilRunning());
     },
 
     async renew(id, timeoutMs) {
