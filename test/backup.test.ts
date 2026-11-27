@@ -197,8 +197,8 @@ test("unpushed commits with a clean tree are pushed", async () => {
 
 test("worktrees are backed up too", async () => {
   const box = await sandbox();
-  // Both folders list the same worktrees: each is handled once, and one outside /home/agent not at all.
-  const entries: [string, string][] = [[REPO, "feature"], [LINKED, "other-feature"], ["/tmp/scratch", "scratch"]];
+  // Both folders list the same worktrees: each is handled once.
+  const entries: [string, string][] = [[REPO, "feature"], [LINKED, "other-feature"]];
   const steps = [
     discover(REPO, LINKED),
     worktrees(REPO, ...entries),
@@ -210,6 +210,16 @@ test("worktrees are backed up too", async () => {
   const report = await box.remove();
   assertRan(steps);
   assert.deepEqual(report.backedUp, [REPO, LINKED]);
+});
+
+test("a worktree outside /home/agent stops the removal, and says where it is", async () => {
+  const box = await sandbox();
+  const steps = [discover(REPO), worktrees(REPO, [REPO, "feature"], ["/tmp/scratch", "scratch"])];
+  script(steps);
+  await assert.rejects(box.remove(), (e: Ds9Error) => e.step === "backup" && e.message ===
+    "/tmp/scratch, a worktree of /home/agent/repo, is outside /home/agent, so it can't be backed up. Copy out what you need. Nothing was removed. Fix that and retry, or run `ds9 rm ds9-a --force`, which loses unsaved work.");
+  assertRan(steps);
+  assert.equal(removed(), false);
 });
 
 test("a stopped sandbox is started first, and one that won't start stops the removal", async () => {

@@ -77,7 +77,10 @@ async function checkouts(box: Box): Promise<Checkout[]> {
   for (const repo of [...repos.filter(inner), ...repos.filter(repo => !inner(repo))]) {
     for (const checkout of parseWorktrees(await git(box, repo, "worktree", "list", "--porcelain"))) {
       const { path } = checkout;
-      if ((path === HOME || path.startsWith(`${HOME}/`)) && !found.has(path)) found.set(path, checkout);
+      if (path !== HOME && !path.startsWith(`${HOME}/`)) {
+        throw new Ds9Error("backup", `${path}, a worktree of ${repo}, is outside ${HOME}, so it can't be backed up. Copy out what you need`);
+      }
+      if (!found.has(path)) found.set(path, checkout);
     }
   }
   if (!found.has(WORKDIR) && entries.some(entry => !found.has(`${WORKDIR}/${entry}`))) {
