@@ -49,7 +49,7 @@ test("a failed working folder removes the sandbox and throws", async () => {
   assert.deepEqual(local.calls.at(-1), ["remove", "ds9-a"]);
 });
 test("a generated name comes from the repo and avoids both sides", async () => {
-  const box = await ds9.create({ where: "local", repo: "dgoings/My-App" }); assert.match(box.info.name, /^ds9-my-app-[a-z0-9]{4}$/);
+  const box = await ds9.create({ where: "local", repo: "dgoings/My-App" }); assert.match(box.info.name, /^ds9-my-app-[a-z0-9]{5}$/);
 });
 test("a bad name is refused before anything is created", async () => { await assert.rejects(ds9.create({ where: "local", name: "tests" }), (e: Ds9Error) => e.step === "name"); assert.equal(local.calls.some(c => c[0] === "create"), false); });
 test("a name in use on the same side is refused", async () => { local.boxes = [info("ds9-a", "local", "stopped")]; await assert.rejects(ds9.create({ where: "local", name: "ds9-a" }), /ds9-a already exists and is stopped/); });

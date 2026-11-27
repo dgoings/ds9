@@ -12,9 +12,21 @@ test("slug", () => {
   assert.equal(slug("a".repeat(40)).length, 28);
 });
 test("generateName skips taken names", () => {
-  const seq = ["aaaa", "bbbb"]; let i = 0;
-  assert.equal(generateName("My Repo", new Set(["ds9-my-repo-aaaa"]), () => seq[i++]!), "ds9-my-repo-bbbb");
+  const seq = ["aaaaa", "bbbbb"]; let i = 0;
+  assert.equal(generateName("My Repo", new Set(["ds9-my-repo-aaaaa"]), () => seq[i++]!), "ds9-my-repo-bbbbb");
 });
 test("generateName gives up after 50 tries", () =>
-  assert.throws(() => generateName("x", new Set(["ds9-x-aaaa"]), () => "aaaa"), (e: Ds9Error) => e.step === "name"));
-test("a generated name is valid", () => validateName(generateName("a".repeat(60), new Set())));
+  assert.throws(() => generateName("x", new Set(["ds9-x-aaaaa"]), () => "aaaaa"), (e: Ds9Error) => e.step === "name"));
+test("a generated name is valid, and the longest is 38 characters", () => {
+  const name = generateName("a".repeat(60), new Set());
+  validateName(name);
+  assert.equal(name.length, 38);
+});
+// The Python ds9 sweep acts on ds9-<anything>-<4 letters or digits>; a five-character suffix never has that shape.
+test("a generated name ends in five letters or digits, which the Python sweep's pattern doesn't match", () => {
+  const name = generateName("my-app", new Set());
+  assert.match(name, /^ds9-my-app-[a-z0-9]{5}$/);
+  assert.doesNotMatch(name, /^ds9-[a-z0-9-]+-[a-z0-9]{4}$/);
+});
+test("the name message gives the pattern's real limit", () =>
+  assert.throws(() => validateName("ds9-" + "a".repeat(36)), (e: Ds9Error) => /at most 39 characters/.test(e.message)));

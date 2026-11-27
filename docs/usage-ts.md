@@ -99,7 +99,7 @@ ds9 create --upload ./my-project --json
 Flags: `--cloud`, `--name`, `--base` (default `claude`), `--kit`, `--repo`,
 `--ref`, `--upload DIR`, `--cpus`, `--memory GB`, `--ttl`,
 `--on-timeout stop|delete`, `--secret`, `--restricted`, `--allow HOST`,
-`--arch arm64|amd64`. Without `--name` the name is `ds9-<repo or folder>-<4
+`--arch arm64|amd64`. Without `--name` the name is `ds9-<repo or folder>-<5
 letters or digits>`. A cloud sandbox always has a time limit: `8h` unless you
 say, and `stop` when it runs out. `--repo` and `--upload` are exclusive. A
 failed create removes the sandbox it made.
@@ -124,7 +124,7 @@ on stderr (`ds9: refused example.org (2). Allow it next time: --allow
 example.org`). The sandbox is removed without a backup.
 
 ```json
-{"exitCode":0,"stdout":"hello\n","stderr":"","box":"ds9-box-k3x9","kept":false,"blocked":[{"host":"example.org","count":2}],"warnings":[]}
+{"exitCode":0,"stdout":"hello\n","stderr":"","box":"ds9-box-k3x9q","kept":false,"blocked":[{"host":"example.org","count":2}],"warnings":[]}
 ```
 
 `truncated:true` appears when the output was cut at the size limit.
@@ -154,9 +154,9 @@ ds9 ls
 ```
 
 ```
-NAME             SIDE   STATUS   NETWORK     AGE
-ds9-demo         local  running  open        12m
-ds9-clone-k3x9   cloud  running  restricted  3h
+NAME              SIDE   STATUS   NETWORK     AGE
+ds9-demo          local  running  open        12m
+ds9-clone-k3x9q   cloud  running  restricted  3h
 ```
 
 ```json

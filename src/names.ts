@@ -5,7 +5,7 @@ const ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
 
 export function validateName(name: string): void {
   if (!NAME.test(name)) {
-    throw new Ds9Error("name", `"${name}" is not a valid sandbox name: use "ds9-" then lowercase letters, digits and "-", at most 38 characters, not ending in "-"`);
+    throw new Ds9Error("name", `"${name}" is not a valid sandbox name: use "ds9-" then lowercase letters, digits and "-", at most 39 characters, not ending in "-"`);
   }
 }
 
@@ -14,9 +14,10 @@ export function slug(text: string): string {
   return s === "" ? "box" : s;
 }
 
+// Five characters: the Python ds9 sweep acts on names that end in -<4 letters or digits>, and leaves these alone.
 function randomSuffix(): string {
   let out = "";
-  for (let i = 0; i < 4; i++) out += ALPHABET[Math.floor(Math.random() * ALPHABET.length)];
+  for (let i = 0; i < 5; i++) out += ALPHABET[Math.floor(Math.random() * ALPHABET.length)];
   return out;
 }
 
