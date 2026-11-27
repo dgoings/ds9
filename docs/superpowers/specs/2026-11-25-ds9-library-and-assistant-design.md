@@ -385,6 +385,19 @@ and it doesn't travel in a move. Two ways in:
   sandbox don't come back by themselves: read them with `box.files`, or
   push a branch.
 
+An upload never takes a file from outside the folder: a file reached
+through a linked parent folder is left out. A checkout nested inside the
+folder follows the ignore rules of the checkouts around it. A folder
+that is not a Git checkout is uploaded whole.
+
+**A Git identity.** A new sandbox gets a Git name and email as the last
+step of `create`, so that commits work there, the WIP commit of the
+backup before `ds9 rm` included. The identity is the `git` option, or
+else this machine's own (`createDs9` reads it; `createCloud` has no
+machine to read, so its caller passes one). DS9 never replaces an
+identity the sandbox already has. With none to give, `create` succeeds
+and warns.
+
 ### Credentials
 
 - **Docker:** the access token given to `createDs9`, for the cloud
@@ -1062,3 +1075,22 @@ default, and `network: "restricted"` is the choice a project makes.
 **Still open:** whether Claude runs on the laptop in a sandbox the API
 made, which arrives as a `shell` sandbox. The next plan's first task
 checks it.
+
+## Changes from the build
+
+Made on 2026-11-27, while the core plan was built. Each is a call the
+build made without Dylan; the final message of that build lists them
+with what each costs if it is wrong.
+
+| What the design or plan said | What the code does | Why |
+|---|---|---|
+| Nothing about a Git identity. | `create` gives a new sandbox one (see "Getting code in"). | A cloud sandbox had none, so `git commit` failed there, and so did the backup before `ds9 rm`. |
+| `ds9 rm` backs up the repos in the sandbox's home folder. | It also backs up repos inside `/home/agent/workspace`, inner repos first. | An upload of a folder that holds several checkouts puts them there. |
+| An upload falls back to the whole folder when Git fails. | Only when Git says the folder is not a checkout. Any other Git failure stops the create. | A broken checkout would have been uploaded with its ignored files, secrets included. |
+| A failed `run` removes its sandbox. | It does, and when the removal fails too, or `keep` is set, the error names the sandbox. | A generated name can't be found by the caller. |
+| `ds9 exec` reports the hosts refused during the command. | It still does. When the network log can't be read, the command's result is kept and one warning says so. | The command has already run. |
+| A cloud create resolves when the sandbox is running. | The adapter creates, then waits. A sandbox that doesn't start is removed. | A half-made cloud sandbox was left behind and billed. |
+| The API says whether a cloud sandbox is open (`allowAll`). | It always says `denyAll`. Open is a `**` row from the account's default in the effective rules. | Measured by the live suite. See `docs/spikes.md`. |
+| `ds9 ls` shows every sandbox's network. | For a cloud sandbox whose rules `sbx` has changed it shows none: the API refuses the read. It is never shown as open. | Measured by the live suite. |
+| `ds9 create <name>` | A stray argument to `create`, or to `run` before `--`, is a usage error. | `ds9 create ds9-a` made a sandbox under another name. |
+
