@@ -1100,18 +1100,24 @@ with what each costs if it is wrong.
 | A damaged `.git` was not covered. | An upload is refused when Git won't accept the folder's `.git`. | Final review: ignored files went up with the whole folder. |
 | `--restart` on a cloud allow. | It restarts even when `sbx` could add the rule. | Final review: the flag did nothing on the laptop. |
 | Any host pattern can be allowed. | `**` and `*` are refused in an allow list. | Final review: `--restricted --allow '**'` made an open laptop sandbox with no `localhost` deny. |
-| Nothing about an interrupt. | Ctrl-C during `run` or `create` says a sandbox may be left behind and exits 130. It does not remove it. | Final review. Removal waits for the next plan. |
+| Nothing about an interrupt. | `create` and `run` take a `signal`. When it fires, DS9 removes the sandbox the call made and rejects. `ds9 run` and `ds9 create` do this on Ctrl-C and exit 130. A kept sandbox is left and named. A sandbox under a name the person gave is not removed when the create itself failed, because another call may have made it. | Final review, then Dylan's answer of 2026-11-27. |
+| A usage error with `--json` wrote nothing on stdout. | It writes one JSON line with step `usage`, and exits 2. | Dylan's answer of 2026-11-27. |
 
-**Left for Dylan,** from the final review:
+**Answered by Dylan on 2026-11-27,** after the build:
 
-- A folder that is in no checkout is uploaded whole. A checkout inside
-  it goes up with its ignored files, a `.env` among them.
-- The backup pushes the branch that is checked out. Stashes and other
-  unpushed branches are not saved.
-- A usage error with `--json` writes nothing on stdout.
-- `ds9 ls` shows no network for a cloud sandbox whose rules `sbx` has
-  changed.
-- A cloud sandbox is open because the Docker account's default is Open.
-  DS9 does not ask for it. On an account with another default the
-  sandbox is restricted, and DS9 says so.
+1. **The three calls of the final review stand:** `ds9 rm` refuses a
+   working folder that is not a checkout, generated names end in five
+   characters, and the project file is found from a subfolder.
+2. **A folder that is in no checkout is uploaded whole.** A checkout
+   inside it goes up with its ignored files. That stays.
+3. **The backup pushes the branch that is checked out.** Stashes and
+   other unpushed branches are not saved. That stays.
+4. **A usage error with `--json` writes one JSON line.** Done.
+5. **`ds9 ls` shows no network for a cloud sandbox whose rules `sbx`
+   has changed.** That stays.
+6. **`run` and `create` clean up after an interrupt.** Done.
 
+**Still open, for the next plan:** a cloud sandbox is open because the
+Docker account's default is Open. DS9 does not ask for it. The API may
+take an explicit rule that allows every host at create. Check that
+once, so that open means open on any account.
