@@ -85,8 +85,17 @@ export class SbxBackend implements Backend {
       ...(opts.timeoutMs === undefined ? {} : { timeoutMs: opts.timeoutMs }),
       ...(opts.input === undefined ? {} : { input: opts.input }),
     });
-    if (r.code === 124) throw new Ds9Error("exec", `the command timed out after ${(opts.timeoutMs ?? 0) / 1000}s in ${name}`, { command: `sbx exec ${name} -- ${argv[0]}` });
-    if (r.code === 125) throw new Ds9Error("exec", `sbx could not run the command in ${name}: ${(r.stderr || r.stdout).trim().slice(-2000)}`, { command: `sbx exec ${name} -- ${argv[0]}` });
+    const command = `sbx exec ${name} -- ${argv[0]}`;
+    // 124 is a timeout only when DS9 set one and the runner marked it; otherwise it is the command's own exit code.
+    if (r.code === 124 && opts.timeoutMs !== undefined && r.stderr.endsWith(`timed out after ${opts.timeoutMs / 1000}s`)) {
+      throw new Ds9Error("exec", `the command timed out after ${opts.timeoutMs / 1000}s in ${name}`, { command });
+    }
+    // 125 may be sbx's or the command's: DS9 can't tell, so it is an error that keeps the tail of both outputs.
+    if (r.code === 125) {
+      const tail = (text: string): string => text.trim().slice(-2000);
+      const output = [r.stderr.trim() === "" ? "" : tail(r.stderr), r.stdout.trim() === "" ? "" : `stdout: ${tail(r.stdout)}`].filter(s => s !== "").join("\n");
+      throw new Ds9Error("exec", `sbx could not run the command in ${name}: ${output || "exit 125"}`, { command });
+    }
     return { exitCode: r.code, stdout: r.stdout, stderr: r.stderr };
   }
 

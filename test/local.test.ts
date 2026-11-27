@@ -2,6 +2,7 @@ import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { SbxBackend } from "../src/local/sbx.ts";
+import { spawnRunner } from "../src/proc.ts";
 import { Ds9Error } from "../src/errors.ts";
 import type { CreateSpec } from "../src/types.ts";
 import { FakeRunner, type FakeAnswer } from "./fakes.ts";
@@ -82,6 +83,25 @@ test("exec that cannot run is a Ds9Error", async () => {
 test("exec with a timeout that lapses is a Ds9Error", async () => {
   setup([[["sbx", "exec"], { code: 124, stderr: "timed out after 0.005s" }]]);
   await assert.rejects(backend.exec("ds9-a", ["x"], { timeoutMs: 5 }), (e: Ds9Error) => e.step === "exec" && /timed out/.test(e.message));
+});
+// `timeout 60 npm test` exits 124 by itself: that is the command's result, with its output.
+test("exit 124 with no timeout set is the command's result", async () => {
+  setup([[["sbx", "exec"], { code: 124, stdout: "tests ran\n", stderr: "hung\n" }]]);
+  assert.deepEqual(await backend.exec("ds9-a", ["timeout", "60", "npm", "test"]), { exitCode: 124, stdout: "tests ran\n", stderr: "hung\n" });
+});
+test("exit 124 with a timeout set but no timeout marker is the command's result", async () => {
+  setup([[["sbx", "exec"], { code: 124, stdout: "o", stderr: "e" }]]);
+  assert.deepEqual(await backend.exec("ds9-a", ["x"], { timeoutMs: 60_000 }), { exitCode: 124, stdout: "o", stderr: "e" });
+});
+// The marker is the one spawnRunner writes: a real process that outlives its timeout.
+test("a real runner's timeout is recognised as one", async () => {
+  const slow = new SbxBackend((_argv, opts) => spawnRunner(["sleep", "5"], opts));
+  await assert.rejects(slow.exec("ds9-a", ["x"], { timeoutMs: 50 }), (e: Ds9Error) => e.step === "exec" && /timed out after 0.05s/.test(e.message));
+});
+test("exit 125 is a Ds9Error that keeps the tail of the command's stdout", async () => {
+  setup([[["sbx", "exec"], { code: 125, stdout: "bisect found it\n", stderr: "no such sandbox\n" }]]);
+  await assert.rejects(backend.exec("ds9-a", ["x"]), (e: Ds9Error) =>
+    e.step === "exec" && /no such sandbox/.test(e.message) && /bisect found it/.test(e.message));
 });
 test("writeFile sends the bytes on stdin and readFile decodes base64", async () => {
   await backend.writeFile("ds9-a", "/x/y z", new TextEncoder().encode("hi"));
