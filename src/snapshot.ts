@@ -6,8 +6,20 @@ import { spawnRunner, type Runner } from "./proc.ts";
 
 export const MAX_UPLOAD_BYTES = 200 * 1024 * 1024;
 
-const lsFiles = (dir: string, runner: Runner) =>
-  runner(["git", "-C", dir, "ls-files", "-z", "--cached", "--others", "--exclude-standard"]);
+// Git's listing of `dir`, or undefined when Git itself says `dir` is not in a repository. Any other failure
+// (dubious ownership, a damaged index, no git) throws: taking the folder whole would upload the ignored files too.
+async function lsFiles(dir: string, runner: Runner): Promise<string | undefined> {
+  const argv = ["git", "-C", dir, "ls-files", "-z", "--cached", "--others", "--exclude-standard"];
+  const refused = (why: string, cause?: unknown) =>
+    new Ds9Error("upload", `can't list the files of ${dir} with Git (${why}). Nothing was uploaded.`, { command: argv.join(" "), cause });
+  let r;
+  try { r = await runner(argv, { env: { LC_ALL: "C" } }); } catch (cause) {
+    throw refused((cause as Error).message, cause);
+  }
+  if (r.code === 0) return r.stdout;
+  if (/not a git repository/i.test(r.stderr)) return undefined;
+  throw refused(r.stderr.trim().split("\n").pop() || `git exited with code ${r.code}`);
+}
 
 // The files and links behind Git's listing of `dir`. Git names a submodule, or another repo inside the checkout,
 // as one folder, and tar would take all of it, ignored files and .git too. So Git lists each such folder itself.
@@ -19,16 +31,16 @@ async function listedFiles(dir: string, listing: string, runner: Runner): Promis
     if (found === undefined) continue;
     if (!found.isDirectory()) { files.add(name); continue; }
     const inner = await lsFiles(join(dir, name), runner);
-    if (inner.code !== 0) throw new Ds9Error("upload", `git can't list ${join(dir, name)}: ${inner.stderr.trim()}`);
-    for (const file of await listedFiles(join(dir, name), inner.stdout, runner)) files.add(join(name, file));
+    if (inner === undefined) throw new Ds9Error("upload", `can't list the files of ${join(dir, name)} with Git (not a git repository). Nothing was uploaded.`);
+    for (const file of await listedFiles(join(dir, name), inner, runner)) files.add(join(name, file));
   }
   return [...files];
 }
 
 async function filesToTake(dir: string, runner: Runner): Promise<string[]> {
   const r = await lsFiles(dir, runner);
-  if (r.code === 0) return listedFiles(dir, r.stdout, runner);
-  // Not a Git checkout: take everything (tar goes down into the folders).
+  if (r !== undefined) return listedFiles(dir, r, runner);
+  // Git says this is not a Git checkout: take everything (tar goes down into the folders).
   try { return await readdir(dir); } catch (cause) {
     throw new Ds9Error("upload", `can't read ${dir}: ${(cause as Error).message}`, { cause });
   }

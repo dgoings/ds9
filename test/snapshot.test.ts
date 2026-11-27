@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { snapshot } from "../src/snapshot.ts";
+import type { Runner } from "../src/proc.ts";
 import { Ds9Error } from "../src/errors.ts";
 
 let dir: string;
@@ -74,4 +75,17 @@ test("an empty Git checkout gives an empty archive, not an error", async () => {
 });
 test("a folder that doesn't exist is a Ds9Error", async () => {
   await assert.rejects(snapshot("/no/such/folder"), (e: Ds9Error) => e instanceof Ds9Error && e.step === "upload");
+});
+test("a checkout Git can't list is refused, not uploaded whole", async () => {
+  git("init", "-q");
+  write(".gitignore", "*.env\n"); write("a.txt"); write("secret.env");
+  git("add", "a.txt", ".gitignore"); git("commit", "-q", "-m", "Add files");
+  writeFileSync(join(dir, ".git", "index"), "junk");
+  await assert.rejects(snapshot(dir), (e: Ds9Error) =>
+    e instanceof Ds9Error && e.step === "upload" && /can't list the files of .* with Git/.test(e.message) && /Nothing was uploaded/.test(e.message));
+});
+test("a missing git is an error, not a whole-folder upload", async () => {
+  write("x.txt");
+  const noGit: Runner = async argv => { throw new Ds9Error("spawn", `could not start ${argv[0]}: spawn ${argv[0]} ENOENT`, { command: argv.join(" ") }); };
+  await assert.rejects(snapshot(dir, noGit), (e: Ds9Error) => e instanceof Ds9Error && e.step === "upload" && /can't list the files of .* with Git/.test(e.message));
 });
