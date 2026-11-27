@@ -27,6 +27,7 @@ class FakeDs9 {
   runOutcome: RunOutcome = { exitCode: 0, stdout: "", stderr: "", box: "ds9-x", kept: false, blocked: [], warnings: [] };
   execResult: ExecResult = { exitCode: 0, stdout: "", stderr: "" };
   blockedAnswers: NetworkEntry[][] = [];
+  blockedFails = false;
   reachedAnswer: NetworkEntry[] = [];
   listed: { boxes: BoxInfo[]; warnings: string[] } = { boxes: [], warnings: [] };
 
@@ -37,7 +38,7 @@ class FakeDs9 {
       exec: async (argv: string[], opts: ExecOptions = {}) => { self.execed.push([argv, opts]); return self.execResult; },
       network: {
         reached: async () => self.reachedAnswer,
-        blocked: async () => self.blockedAnswers.shift() ?? [],
+        blocked: async () => { if (self.blockedFails) throw new Error("log unreadable"); return self.blockedAnswers.shift() ?? []; },
         allow: async (hosts: string[], opts?: { restart?: boolean }) => { self.allowed.push([hosts, opts]); },
       },
       stop: async () => { self.stopped.push(info.name); self.status = "stopped"; },
@@ -162,6 +163,31 @@ test("exec --json prints the result and the newly refused hosts", async () => {
   await main(["exec", "ds9-a", "--json", "--", "true"], t);
   assert.deepEqual(JSON.parse(t.out), { exitCode: 0, stdout: "", stderr: "", blocked: [{ host: "b.io:443", count: 1 }] });
 });
+test("exec keeps the command's result when the network log can't be read", async () => {
+  t.ds9.blockedFails = true;
+  t.ds9.execResult = { exitCode: 3, stdout: "out", stderr: "", };
+  assert.equal(await main(["exec", "ds9-a", "--", "make"], t), 3);
+  assert.equal(t.out, "out");
+  assert.equal(t.err, "ds9: warning: couldn't read ds9-a's network log, so the refused hosts may be missing\n");
+});
+test("exec --json keeps the command's result and carries the one warning when the network log can't be read", async () => {
+  t.ds9.blockedFails = true;
+  t.ds9.execResult = { exitCode: 3, stdout: "out", stderr: "e" };
+  assert.equal(await main(["exec", "ds9-a", "--json", "--", "make"], t), 3);
+  assert.equal(t.out.split("\n").length, 2);
+  assert.deepEqual(JSON.parse(t.out), { exitCode: 3, stdout: "out", stderr: "e", blocked: [], warnings: ["couldn't read ds9-a's network log, so the refused hosts may be missing"] });
+  assert.equal(t.err, "");
+});
+// "exec --json prints the result and the newly refused hosts" above compares the whole object, so it pins that there is no warnings key.
+test("a flag missing its value is a usage error", async () => {
+  assert.equal(await main(["exec", "ds9-a", "--cwd", "--", "ls"], t), 2);
+  assert.match(t.err, /Usage: ds9/);
+  assert.deepEqual(t.ds9.execed, []);
+});
+test("an empty argument and one with a space reach the library unchanged", async () => {
+  await main(["exec", "ds9-a", "--", "echo", "", "a b"], t);
+  assert.deepEqual(t.ds9.execed[0], [["echo", "", "a b"], {}]);
+});
 test("ls prints a table with ages and warnings", async () => {
   t.ds9.listed = { boxes: [{ name: "ds9-a", where: "local", id: "1", status: "running", network: "open", createdAt: "2026-11-26T10:00:00Z" }, { name: "ds9-b", where: "cloud", id: "2", status: "stopped" }], warnings: ["can't list cloud sandboxes (401)"] };
   await main(["ls"], t);
@@ -231,7 +257,7 @@ test("with --json a Ds9Error is one JSON line on stdout", async () => {
   assert.equal(await main(["create", "--json"], t), 1);
   assert.deepEqual(JSON.parse(t.out), { ok: false, error: { step: "clone", message: "repository not found", leftBehind: ["ds9-a"] } });
 });
-for (const bad of [[], ["frobnicate"], ["exec"], ["exec", "ds9-a"], ["run", "--no-upload"], ["create", "--nope"], ["net", "allow", "ds9-a"], ["net", "allow"], ["stop"], ["create", "--cpus", "x"]])
+for (const bad of [[], ["frobnicate"], ["exec"], ["exec", "ds9-a"], ["run", "--no-upload"], ["create", "--nope"], ["net", "allow", "ds9-a"], ["net", "allow"], ["stop"], ["create", "--cpus", "x"], ["create", "ds9-a"], ["run", "extra", "--", "true"]])
   test(`usage error: ds9 ${bad.join(" ")}`, async () => {
     assert.equal(await main(bad, t), 2);
     assert.match(t.err, /Usage: ds9/);

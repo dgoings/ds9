@@ -3,7 +3,7 @@ import { dirname, join, resolve } from "node:path";
 import type { Ds9, CreateOptions, RunOptions } from "../core.ts";
 import type { Box } from "../box.ts";
 import { newlyBlocked } from "../netlog.ts";
-import type { ExecOptions, Where } from "../types.ts";
+import type { ExecOptions, NetworkEntry, Where } from "../types.ts";
 import { parseDuration } from "../units.ts";
 import type { Io } from "./main.ts";
 import { boxTable, entryList, lineBreak, refusedLine, removed, TRUNCATED, warningLine } from "./output.ts";
@@ -104,6 +104,7 @@ function report(io: Io, v: Values, stderr: string, lines: string[]): void {
 const create: Command = {
   options: { ...createFlags, ...json },
   plan: p => {
+    if (p.positionals.length > 0) throw new UsageError("create takes no arguments: name the sandbox with --name");
     const options = createOptions(p);
     return async ds9 => {
       const b = await ds9.create(options);
@@ -118,6 +119,7 @@ const create: Command = {
 const run: Command = {
   options: { ...createFlags, keep: { type: "boolean" }, cwd: { type: "string" }, timeout: { type: "string" }, "no-upload": { type: "boolean" }, ...json },
   plan: p => {
+    if (p.positionals.length > 0) throw new UsageError("run takes no arguments before --");
     const cmd = command(p);
     const options: RunOptions = { ...createOptions(p), command: cmd };
     if (options.repo === undefined && options.upload === undefined && !flag(p.values, "no-upload") && inCheckout(p.io.cwd)) options.upload = p.io.cwd;
@@ -148,16 +150,25 @@ const exec: Command = {
     const timeout = str(p.values, "timeout"); if (timeout !== undefined) options.timeoutMs = parseDuration(timeout);
     return async ds9 => {
       const b = await ds9.get(name, where(p.values));
-      const before = await b.network.blocked();
+      // As in ds9.run: a log that can't be read counts as empty, and says so once.
+      let logFailed = false;
+      const blockedNow = async (): Promise<NetworkEntry[]> => {
+        try { return await b.network.blocked(); } catch { logFailed = true; return []; }
+      };
+      const before = await blockedNow();
       const r = await b.exec(cmd, options);
-      const blocked = newlyBlocked(before, await b.network.blocked());
-      if (flag(p.values, "json")) { p.io.stdout(JSON.stringify({ exitCode: r.exitCode, stdout: r.stdout, stderr: r.stderr, blocked }) + "\n"); return r.exitCode; }
+      const blocked = newlyBlocked(before, await blockedNow());
+      const warnings = [...b.warnings, ...(logFailed ? [`couldn't read ${name}'s network log, so the refused hosts may be missing`] : [])];
+      if (flag(p.values, "json")) {
+        p.io.stdout(JSON.stringify({ exitCode: r.exitCode, stdout: r.stdout, stderr: r.stderr, blocked, ...(warnings.length > 0 ? { warnings } : {}) }) + "\n");
+        return r.exitCode;
+      }
       p.io.stdout(r.stdout);
       report(p.io, p.values, r.stderr, [
         ...blocked.map(e => refusedLine(e, name, true)),
         ...(r.truncated === true ? [warningLine(TRUNCATED)] : []),
       ]);
-      warn(p.io, p.values, b.warnings);
+      warn(p.io, p.values, warnings);
       return r.exitCode;
     };
   },
