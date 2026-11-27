@@ -329,6 +329,9 @@ await box.remove(); // backs up first; { force: true } skips that
 `ds9.list()`, `ds9.get(name, where?)` and `box.files.read/write`,
 `box.stop()`, `box.resume()`, `box.renew("1h")` are the rest. Every failure is
 a `Ds9Error` with the step, the command, and what was left behind.
+`create` and `run` take `signal`, an `AbortSignal`: aborting it removes the
+sandbox (`run` with `keep: true` leaves it) and rejects with step
+`interrupted`, whose `leftBehind` names the sandbox when it is still there.
 
 The cloud alone, with no `sbx` and no `node:child_process`, so it runs in a
 server or a worker:

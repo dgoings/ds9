@@ -93,7 +93,29 @@ export class FakeBackend implements Backend {
   createNetwork: Network | undefined = undefined;
   execAnswers: (ExecResult | Error)[] = [];
 
+  private holds: { method: keyof Backend; when: (args: unknown[]) => boolean; arrived: () => void; gate: Promise<Error | undefined> }[] = [];
+
   constructor(where: Where) { this.where = where; }
+
+  // The next call to `method` whose arguments match waits until `release`; `reached` resolves when that call arrives.
+  // `release(err)` makes the held call reject with err.
+  hold(method: keyof Backend, when: (args: unknown[]) => boolean = () => true): { reached: Promise<void>; release: (err?: Error) => void } {
+    let arrived!: () => void;
+    let release!: (err?: Error) => void;
+    const reached = new Promise<void>(r => { arrived = r; });
+    const gate = new Promise<Error | undefined>(r => { release = r; });
+    this.holds.push({ method, when, arrived, gate });
+    return { reached, release };
+  }
+
+  private async held(method: keyof Backend, ...args: unknown[]): Promise<void> {
+    const i = this.holds.findIndex(h => h.method === method && h.when(args));
+    if (i < 0) return;
+    const [h] = this.holds.splice(i, 1);
+    h!.arrived();
+    const err = await h!.gate;
+    if (err !== undefined) throw err;
+  }
 
   private note(method: keyof Backend, ...args: unknown[]): void {
     this.calls.push([method, ...args]);
@@ -103,6 +125,7 @@ export class FakeBackend implements Backend {
 
   async create(spec: CreateSpec): Promise<BoxInfo> {
     this.note("create", spec);
+    await this.held("create", spec);
     const info: BoxInfo = { name: spec.name, where: this.where, id: spec.name, status: "running", network: this.createNetwork ?? spec.network };
     this.boxes.push(info);
     return info;
@@ -110,6 +133,7 @@ export class FakeBackend implements Backend {
   async list(): Promise<BoxInfo[]> { this.note("list"); return [...this.boxes]; }
   async exec(name: string, argv: string[], opts?: ExecOptions): Promise<ExecResult> {
     this.note("exec", name, argv, opts);
+    await this.held("exec", name, argv, opts);
     const answer = this.execAnswers.shift();
     if (answer instanceof Error) throw answer;
     return answer ?? { exitCode: 0, stdout: "", stderr: "" };
@@ -124,8 +148,12 @@ export class FakeBackend implements Backend {
   async stop(name: string): Promise<void> { this.note("stop", name); this.setStatus(name, "stopped"); }
   async start(name: string): Promise<void> { this.note("start", name); this.setStatus(name, "running"); }
   async renew(name: string, ttlMs: number): Promise<void> { this.note("renew", name, ttlMs); }
-  async remove(name: string): Promise<void> { this.note("remove", name); this.boxes = this.boxes.filter(b => b.name !== name); }
-  async networkLog(name: string): Promise<NetworkLog> { this.note("networkLog", name); return this.logs.shift() ?? this.log; }
+  async remove(name: string): Promise<void> {
+    this.note("remove", name);
+    await this.held("remove", name);
+    this.boxes = this.boxes.filter(b => b.name !== name);
+  }
+  async networkLog(name: string): Promise<NetworkLog> { this.note("networkLog", name); await this.held("networkLog", name); return this.logs.shift() ?? this.log; }
   async allow(name: string, hosts: string[], opts?: { restart?: boolean }): Promise<void> {
     this.note("allow", name, hosts, ...(opts === undefined ? [] : [opts]));
   }

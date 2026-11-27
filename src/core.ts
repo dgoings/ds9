@@ -13,6 +13,8 @@ export interface CreateOptions {
   size?: { cpus?: number; memoryGb?: number }; ttl?: string; onTimeout?: "stop" | "delete"; arch?: "arm64" | "amd64";
   repo?: string; ref?: string; upload?: string; secrets?: string[]; network?: Network; allow?: string[]; labels?: Record<string, string>;
   git?: GitIdentity;
+  // Aborting removes the sandbox (none is left half made) and rejects with step "interrupted".
+  signal?: AbortSignal;
 }
 export interface RunOptions extends CreateOptions { command: string[]; cwd?: string; env?: Record<string, string>; timeoutMs?: number; keep?: boolean }
 export interface RunOutcome {
@@ -45,8 +47,9 @@ const UPLOAD = "/tmp/ds9-upload.tgz";
 const CLONE_TIMEOUT_MS = 10 * 60_000;
 
 // One step in a sandbox that was just made. If it throws or exits non-zero, the sandbox goes with it.
+// `discard` removes the sandbox and says whether it is gone.
 async function setUp(
-  backend: Backend, name: string, step: string, command: string, action: () => Promise<ExecResult | void>,
+  discard: () => Promise<boolean>, name: string, step: string, command: string, action: () => Promise<ExecResult | void>,
   explain: (why: string) => string = why => why,
 ): Promise<void> {
   let failure: string;
@@ -56,10 +59,41 @@ async function setUp(
     if (r === undefined || r.exitCode === 0) return;
     failure = r.stderr.trim() || r.stdout.trim() || `exit ${r.exitCode}`;
   } catch (e) { failure = reason(e); cause = e; }
-  let leftBehind: string[] = [];
-  try { await backend.remove(name); } catch { leftBehind = [name]; }
+  const leftBehind = (await discard()) ? [] : [name];
   throw new Ds9Error(step, explain(failure), { command, leftBehind, cause });
 }
+
+// Removes a sandbox. A removal that fails because the sandbox isn't there counts as done.
+async function removeSure(remove: () => Promise<unknown>, backend: Backend, name: string): Promise<boolean> {
+  try { await remove(); return true; } catch {
+    try { return !(await backend.list()).some(b => b.name === name); } catch { return false; }
+  }
+}
+
+// What a step rejects with once the signal has fired. It never leaves create or run.
+class Stop extends Error {}
+
+// A step raced against the signal: it rejects with Stop when the signal fires, at once or after the step
+// settled, so an abort is never missed because the step finished first. A step left running is still
+// handled, so a later rejection from it is not unhandled.
+function step<T>(signal: AbortSignal | undefined, p: Promise<T>): Promise<T> {
+  if (signal === undefined) return p;
+  p.catch(() => {});
+  if (signal.aborted) return Promise.reject(new Stop());
+  return new Promise<T>((resolve, reject) => {
+    const stop = (): void => reject(new Stop());
+    signal.addEventListener("abort", stop, { once: true });
+    const settle = (fn: () => void): void => { signal.removeEventListener("abort", stop); if (signal.aborted) stop(); else fn(); };
+    p.then(v => settle(() => resolve(v)), (e: unknown) => settle(() => reject(e)));
+  });
+}
+
+// A function, not an inline check, because TypeScript would otherwise keep an earlier check's answer.
+const aborted = (signal: AbortSignal | undefined): boolean => signal?.aborted === true;
+const notMade = (): Ds9Error => new Ds9Error("interrupted", "interrupted before a sandbox was made");
+const interrupted = (name: string, removed: boolean): Ds9Error => removed
+  ? new Ds9Error("interrupted", `interrupted: ${name} was removed`)
+  : new Ds9Error("interrupted", `interrupted: ${name} is still there`, { leftBehind: [name] });
 
 // A clone's project file comes from inside the sandbox, so nothing in it is applied: it only says whether to warn.
 async function asksForMore(backend: Backend, name: string): Promise<boolean> {
@@ -80,8 +114,12 @@ export function makeDs9(deps: Deps): Ds9 {
   const box = (info: BoxInfo, warnings: string[] = []): Box =>
     new Box(info, info.where === "local" ? deps.local! : deps.cloud!, deps.cloud, warnings);
 
-  async function create(options: CreateOptions): Promise<Box> {
-    const { where } = options;
+  const create = (options: CreateOptions): Promise<Box> => make(options, false);
+
+  // `keep` is run's: an interrupt then removes nothing.
+  async function make(options: CreateOptions, keep: boolean): Promise<Box> {
+    const { where, signal } = options;
+    if (aborted(signal)) throw notMade();
     const backend = side(where, "create");
     if (options.repo !== undefined && options.upload !== undefined) {
       throw new Ds9Error("create", "give either a repo to clone or a folder to upload, not both");
@@ -94,89 +132,104 @@ export function makeDs9(deps: Deps): Ds9 {
       throw new Ds9Error("upload", "this entry can't read a local folder");
     }
 
-    let project: Project | undefined;
-    let projectDir: string | undefined;
-    if (options.upload !== undefined && deps.project !== undefined) ({ dir: projectDir, project } = await deps.project(options.upload));
-    const network: Network = options.network ?? project?.network ?? "open";
-    const allow = [...new Set([...(project?.allow ?? []), ...(options.allow ?? [])].map(allowHost))];
-    const kits = [
-      ...(project?.kits ?? []).map(entry =>
-        entry.startsWith("./") && deps.kitPath !== undefined && projectDir !== undefined ? deps.kitPath(projectDir, entry) : entry),
-      ...(options.kits ?? []),
-    ];
-    if (network === "restricted" && options.repo !== undefined && !allow.includes("github.com:443")) allow.push("github.com:443");
-    if (where === "local" && network === "open") {
-      const laptop = allow.find(h => LAPTOP.has(hostName(h)));
-      if (laptop !== undefined) {
-        throw new Ds9Error("create", `${laptop} is on the laptop, and an open sandbox can't reach the laptop. Make the sandbox restricted: --restricted --allow ${laptop}`);
-      }
-    }
-
-    if (options.name !== undefined) validateName(options.name);
-    const warnings: string[] = [];
-    const taken = new Set<string>();
-    for (const w of ["local", "cloud"] as const) {
-      const b = w === "local" ? deps.local : deps.cloud;
-      if (b === undefined) continue;
-      let rows: BoxInfo[];
-      try { rows = await b.list(); } catch (e) {
-        if (w === where) throw e;
-        warnings.push(`can't list ${w} sandboxes (${reason(e)}), so the name was only checked ${where === "local" ? "locally" : "in the cloud"}`);
-        continue;
-      }
-      for (const row of rows) {
-        taken.add(row.name);
-        if (row.name === options.name) {
-          throw new Ds9Error("create", w === where
-            ? `${row.name} already exists and is ${row.status}.`
-            : `${row.name} is a ${w} sandbox, not a ${where} one.`);
+    // Set once the backend is asked to make the sandbox: from then on an interrupt removes it.
+    let made: string | undefined;
+    // One removal however many paths ask for it: a step's own cleanup and the interrupt's share it.
+    let removal: Promise<boolean> | undefined;
+    const discard = (): Promise<boolean> => (removal ??= removeSure(() => backend.remove(made!), backend, made!));
+    try {
+      let project: Project | undefined;
+      let projectDir: string | undefined;
+      if (options.upload !== undefined && deps.project !== undefined) ({ dir: projectDir, project } = await step(signal, deps.project(options.upload)));
+      const network: Network = options.network ?? project?.network ?? "open";
+      const allow = [...new Set([...(project?.allow ?? []), ...(options.allow ?? [])].map(allowHost))];
+      const kits = [
+        ...(project?.kits ?? []).map(entry =>
+          entry.startsWith("./") && deps.kitPath !== undefined && projectDir !== undefined ? deps.kitPath(projectDir, entry) : entry),
+        ...(options.kits ?? []),
+      ];
+      if (network === "restricted" && options.repo !== undefined && !allow.includes("github.com:443")) allow.push("github.com:443");
+      if (where === "local" && network === "open") {
+        const laptop = allow.find(h => LAPTOP.has(hostName(h)));
+        if (laptop !== undefined) {
+          throw new Ds9Error("create", `${laptop} is on the laptop, and an open sandbox can't reach the laptop. Make the sandbox restricted: --restricted --allow ${laptop}`);
         }
       }
-    }
-    const name = options.name ?? generateName(
-      options.repo !== undefined ? options.repo.split("/")[1]! : options.upload !== undefined ? (options.upload.split("/").filter(p => p !== "" && p !== "." && p !== "..").at(-1) ?? "box") : "box",
-      taken);
 
-    // Packed before the sandbox exists, so a folder that can't be packed, or is too large, costs nothing.
-    let archive: Uint8Array | undefined;
-    if (options.upload !== undefined) {
-      try { archive = await deps.snapshot!(options.upload); } catch (e) {
-        if (e instanceof Ds9Error && e.step === "upload") throw e;
-        throw new Ds9Error("upload", reason(e), { cause: e });
+      if (options.name !== undefined) validateName(options.name);
+      const warnings: string[] = [];
+      const taken = new Set<string>();
+      for (const w of ["local", "cloud"] as const) {
+        const b = w === "local" ? deps.local : deps.cloud;
+        if (b === undefined) continue;
+        let rows: BoxInfo[];
+        try { rows = await step(signal, b.list()); } catch (e) {
+          if (w === where || e instanceof Stop) throw e;
+          warnings.push(`can't list ${w} sandboxes (${reason(e)}), so the name was only checked ${where === "local" ? "locally" : "in the cloud"}`);
+          continue;
+        }
+        for (const row of rows) {
+          taken.add(row.name);
+          if (row.name === options.name) {
+            throw new Ds9Error("create", w === where
+              ? `${row.name} already exists and is ${row.status}.`
+              : `${row.name} is a ${w} sandbox, not a ${where} one.`);
+          }
+        }
       }
-    }
+      const name = options.name ?? generateName(
+        options.repo !== undefined ? options.repo.split("/")[1]! : options.upload !== undefined ? (options.upload.split("/").filter(p => p !== "" && p !== "." && p !== "..").at(-1) ?? "box") : "box",
+        taken);
 
-    const local = where === "local";
-    const spec: CreateSpec = {
-      name, base: options.base ?? "claude", kits,
-      cpus: options.size?.cpus ?? (local ? 4 : 2), memoryGb: options.size?.memoryGb ?? (local ? 8 : 4),
-      ttlMs: parseDuration(options.ttl ?? "8h"), onTimeout: options.onTimeout ?? "stop", arch: options.arch ?? "arm64",
-      secrets: options.secrets ?? [], network, allow, labels: options.labels ?? {},
-    };
-    const info = await backend.create(spec);
-    if (network === "open" && info.network === "restricted") {
-      warnings.push(`asked for an open network, but the Docker account's default policy isn't Open, so ${name} is restricted`);
-    }
-
-    const exec = (step: string, argv: string[], opts?: ExecOptions, explain?: (why: string) => string) =>
-      setUp(backend, name, step, argv.join(" "), () => backend.exec(name, argv, opts), explain);
-    await exec("create", ["mkdir", "-p", WORKDIR], undefined, why => `could not make ${WORKDIR} in ${name}: ${why}`);
-    if (options.repo !== undefined) {
-      const inWorkdir = { cwd: WORKDIR, timeoutMs: CLONE_TIMEOUT_MS };
-      await exec("clone", ["git", "clone", `https://github.com/${options.repo}.git`, "."], inWorkdir);
-      if (options.ref !== undefined) await exec("clone", ["git", "checkout", options.ref], inWorkdir);
-      if (await asksForMore(backend, name)) {
-        warnings.push("this repo's .ds9/sandbox.json asks for kits or a restricted network. A clone doesn't apply them yet: pass --kit, --restricted and --allow yourself.");
+      // Packed before the sandbox exists, so a folder that can't be packed, or is too large, costs nothing.
+      let archive: Uint8Array | undefined;
+      if (options.upload !== undefined) {
+        try { archive = await step(signal, deps.snapshot!(options.upload)); } catch (e) {
+          if (e instanceof Stop) throw e;
+          if (e instanceof Ds9Error && e.step === "upload") throw e;
+          throw new Ds9Error("upload", reason(e), { cause: e });
+        }
       }
+
+      const local = where === "local";
+      const spec: CreateSpec = {
+        name, base: options.base ?? "claude", kits,
+        cpus: options.size?.cpus ?? (local ? 4 : 2), memoryGb: options.size?.memoryGb ?? (local ? 8 : 4),
+        ttlMs: parseDuration(options.ttl ?? "8h"), onTimeout: options.onTimeout ?? "stop", arch: options.arch ?? "arm64",
+        secrets: options.secrets ?? [], network, allow, labels: options.labels ?? {},
+      };
+      // Not raced: the removal must not run before the sandbox exists. A create that rejects may still have made one.
+      made = name;
+      const info = await backend.create(spec);
+      if (aborted(signal)) throw new Stop();
+      if (network === "open" && info.network === "restricted") {
+        warnings.push(`asked for an open network, but the Docker account's default policy isn't Open, so ${name} is restricted`);
+      }
+
+      const exec = (stepName: string, argv: string[], opts?: ExecOptions, explain?: (why: string) => string) =>
+        step(signal, setUp(discard, name, stepName, argv.join(" "), () => backend.exec(name, argv, opts), explain));
+      await exec("create", ["mkdir", "-p", WORKDIR], undefined, why => `could not make ${WORKDIR} in ${name}: ${why}`);
+      if (options.repo !== undefined) {
+        const inWorkdir = { cwd: WORKDIR, timeoutMs: CLONE_TIMEOUT_MS };
+        await exec("clone", ["git", "clone", `https://github.com/${options.repo}.git`, "."], inWorkdir);
+        if (options.ref !== undefined) await exec("clone", ["git", "checkout", options.ref], inWorkdir);
+        if (await step(signal, asksForMore(backend, name))) {
+          warnings.push("this repo's .ds9/sandbox.json asks for kits or a restricted network. A clone doesn't apply them yet: pass --kit, --restricted and --allow yourself.");
+        }
+      }
+      if (archive !== undefined) {
+        await step(signal, setUp(discard, name, "upload", `writeFile ${UPLOAD}`, () => backend.writeFile(name, UPLOAD, archive)));
+        await exec("upload", ["tar", "-xzf", UPLOAD, "-C", WORKDIR]);
+        await exec("upload", ["rm", "-f", UPLOAD]);
+      }
+      const identity = await step(signal, giveIdentity(backend, name, options.git));
+      if (identity !== undefined) warnings.push(identity);
+      return box(info, warnings);
+    } catch (e) {
+      if (!aborted(signal)) throw e;
+      if (made === undefined) throw notMade();
+      throw interrupted(made, keep ? false : await discard());
     }
-    if (archive !== undefined) {
-      await setUp(backend, name, "upload", `writeFile ${UPLOAD}`, () => backend.writeFile(name, UPLOAD, archive));
-      await exec("upload", ["tar", "-xzf", UPLOAD, "-C", WORKDIR]);
-      await exec("upload", ["rm", "-f", UPLOAD]);
-    }
-    const identity = await giveIdentity(backend, name, options.git);
-    if (identity !== undefined) warnings.push(identity);
-    return box(info, warnings);
   }
 
   // Cloud workers have no Git identity. Give one, but never replace one. A failure here keeps the sandbox.
@@ -244,17 +297,20 @@ export function makeDs9(deps: Deps): Ds9 {
   // One command in a throwaway sandbox. The sandbox is removed without a backup: nothing in it is worth pushing.
   async function run(options: RunOptions): Promise<RunOutcome> {
     const { command, cwd, env, timeoutMs, keep, ...createOptions } = options;
+    const { signal } = options;
+    if (aborted(signal)) throw notMade();
     if (command.length === 0) throw new Ds9Error("run", "give a command to run");
-    const sandbox = await create(createOptions);
+    const sandbox = await make(createOptions, keep === true);
     const name = sandbox.info.name;
     const warnings = [...sandbox.warnings];
     let logFailed = false;
     const blockedNow = async (): Promise<NetworkEntry[]> => {
       try { return await sandbox.network.blocked(); } catch { logFailed = true; return []; }
     };
+    // Never raced: an interrupt waits for the removal (a second signal is the way out of one that hangs).
     const discard = async (): Promise<boolean> => {
       if (keep === true) return false;
-      try { await sandbox.remove({ force: true }); return true; } catch { return false; }
+      return removeSure(() => sandbox.remove({ force: true }), side(sandbox.info.where, "run"), name);
     };
 
     // Everything after the create sits inside one try, so a throw anywhere still reaches the cleanup.
@@ -262,15 +318,16 @@ export function makeDs9(deps: Deps): Ds9 {
     let result: ExecResult;
     let blocked: NetworkEntry[];
     try {
-      const before = await blockedNow();
+      const before = await step(signal, blockedNow());
       const execOptions: ExecOptions = {};
       if (cwd !== undefined) execOptions.cwd = cwd;
       if (env !== undefined) execOptions.env = env;
       if (timeoutMs !== undefined) execOptions.timeoutMs = timeoutMs;
-      result = await sandbox.exec(command, execOptions);
-      blocked = newlyBlocked(before, await blockedNow());
+      result = await step(signal, sandbox.exec(command, execOptions));
+      blocked = newlyBlocked(before, await step(signal, blockedNow()));
     } catch (e) {
       removed = await discard();
+      if (aborted(signal)) throw interrupted(name, removed);
       if (removed) throw e;
       // Still there, because removal failed or keep is set: say which sandbox, since a generated name can't be found otherwise.
       throw new Ds9Error("run", reason(e), {
@@ -281,6 +338,8 @@ export function makeDs9(deps: Deps): Ds9 {
     }
     if (logFailed) warnings.push(`couldn't read ${name}'s network log, so the refused hosts may be missing`);
     removed = await discard();
+    // An interrupt that came after the command ended still ends in a rejection.
+    if (aborted(signal)) throw interrupted(name, removed);
     if (keep !== true && !removed) warnings.push(`couldn't remove ${name}: it is still there`);
 
     const outcome: RunOutcome = { exitCode: result.exitCode, stdout: result.stdout, stderr: result.stderr, box: name, kept: !removed, blocked, warnings };
