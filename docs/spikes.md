@@ -634,3 +634,807 @@ ID for cloud workers), so ds9 reports the host itself.
   after a move. Without it, re-delegating is the fallback.
 - **`ds9 link` renews links.** `ds9 ls` shows each link's expiry, and sweep
   renews any link with under 7 days left (my call).
+
+## Pairing with the hub doesn't show its workers (2026-11-02)
+
+Workbook task: "Spike: check whether pairing with the hub reaches its
+linked workers".
+
+### What was run
+
+- The hub's T3 was published on the tailnet with Tailscale Serve.
+- Dylan paired his phone with the hub's T3.
+- `ds9-workbook-mukw` was running, reachable and linked on the hub at the
+  time.
+
+### What happened
+
+- The phone showed the hub's environment only. No worker environment
+  appeared.
+- `t3 environment link` describes a link as "so agents here can work
+  there". Links serve the hub's agents. T3 doesn't pass them on to apps
+  paired with the hub.
+
+Not checked:
+- whether a hub thread's delegated results can be read from the phone;
+- pairing the phone straight to a worker with `ds9 pair`. Direct pairing
+  did work from the desktop and the phone in the 10-31 tests.
+
+### Decision
+
+A device paired with the hub doesn't reach the hub's workers. Seeing every
+thread from one place is the portal's job (the 2026-11-10 design). The
+unchecked items are dropped, because nothing depends on them now.
+
+## The cloud 24-hour ceiling (2026-11-01 to 11-10)
+
+Workbook task: "Spike: measure the cloud 24h ceiling and TTL after a
+move".
+
+### Setup
+
+`ds9-s5-ceiling`: a cloud sandbox created on 2026-11-01 at 23:56Z with
+`--ttl 1h --on-timeout stop`, 4 vCPU and 8 GiB. sbx 0.50.1.
+
+### Before the ceiling (11-01)
+
+- `sbx --cloud ttl` calls the ceiling "24h-from-creation".
+- `sbx --cloud ttl +D <sandbox>` extends the TTL and can't shorten it. An
+  extension past 24 hours from creation is refused ("must not exceed 86400
+  seconds").
+- A move to cloud starts a fresh 24 hours, because the cloud copy is a new
+  sandbox.
+
+### At the ceiling and after (11-05 to 11-10)
+
+- **The sandbox was stopped, not deleted.** It was still listed, stopped,
+  4 days and 9 days after creation. So were three other cloud sandboxes
+  from 10-31 and 11-01.
+- **A stopped sandbox reports no TTL:** "Sandbox is stopped; its TTL
+  restarts when it does."
+- **It restarted 9 days after creation.** There's no `sbx --cloud start`;
+  `sbx --cloud exec` starts a stopped sandbox, as `attach` does. The start
+  took 1 to 2 seconds. Its files were intact, and `uptime` read one hour,
+  the time it had run before stopping.
+- **A restart gives a fresh TTL equal to the create-time TTL.** After the
+  restart: "Expires in 59m (MAX remaining: 0s)", and `ls --json` showed
+  `expires_at` one hour after the restart.
+- **An extension was accepted after the restart,** despite the reported
+  maximum of 0s: `ttl +10m` answered "Extended TTL" and "Expires in 1h9m
+  (MAX remaining: 0s)".
+
+Not tested:
+- a sandbox created with a longer TTL;
+- how far a restarted sandbox can be extended;
+- whether a thread's turn starts again by itself after a TTL stop. It did
+  after a manual stop and start of a local sandbox (see "Stopping a worker
+  mid-task").
+
+### Decision
+
+- **A cloud sandbox past its ceiling isn't lost,** and ds9 doesn't remove
+  one for its age. `cloud_max_age_hours` stops being a removal threshold.
+- **`cloud_ttl` stays at 8h.**
+- **`sweep` keeps cloud work alive** instead: it extends the TTL of a
+  sandbox whose thread is working, and restarts one that stopped at its
+  TTL with work unfinished (the 2026-11-10 design, Component F).
+- The untested items are a follow-up spike, to run before `sweep` changes.
+- The spike sandbox was removed on 2026-11-10.
+
+## Moving back to local on sbx 0.51.0 (2026-11-25)
+
+**Question:** does `sbx move --to local` work now? It failed on 0.50.1 for
+a sandbox built on the v3 kit workload.
+
+**Method:** three throwaway sandboxes with no workspace, 2 CPUs and 4 GB.
+Each got a marker file, was moved to the cloud with a 1h TTL, and was moved
+back under a new name. sbx was v0.51.0. The release notes for 0.51.0 to
+0.54.1 don't mention a fix.
+
+| Created from | To cloud | Back to local |
+|---|---|---|
+| `docker.io/docker/sbx-kit-claude:latest` | worked | failed, same error as 0.50.1 |
+| built-in `claude` | worked | worked |
+| built-in `claude` with `--kit ./kits/harness` | worked | worked |
+
+- **The failure** is unchanged: `load agent artifact for "sbx-kit-claude":
+  … open agents/sbx-kit-claude/spec.yml: file does not exist`. The failed
+  move left the cloud copy in place.
+- **The built-in name** resolves to a published v3 kit since 0.51.0
+  (`docker.io/sbx/claude:latest`). The harness mixin layers applied on it:
+  `/opt/t3` was present locally, in the cloud, and after the move back.
+- **The marker file** survived both directions in the two working cases.
+- **A cloud sandbox that was just moved to local** is "stopping" for up to
+  a minute. `sbx --cloud rm` fails with `failed_precondition` until it
+  settles, so a caller has to retry.
+- **Each move leaves a template** on the side it arrived at:
+  `moved-<name>-<hash>` in the cloud, and
+  `docker.io/library/moved-<name>-<hash>` locally. Both have to be removed
+  after the sandbox.
+
+**Not tested:** the tailnet kit, a project kit, a running T3 thread, the
+Claude session folders (volumes, which don't travel), and sbx 0.54.1.
+
+### Decision
+
+- **DS9 can use `sbx move` in both directions** if it creates sandboxes
+  from the built-in `claude` name instead of the kit reference.
+  `config.claude_image` and the harness kit's header comment still name
+  the old reference; neither is changed yet.
+- All test sandboxes and templates were removed the same day.
+
+## A Convex action drives a cloud sandbox (2026-11-26)
+
+Spike S1 of `docs/superpowers/plans/2026-11-26-ds9-spikes.md`. Run with
+`@docker/sandboxes` 0.53.0, `convex` 1.51.0 and sbx 0.54.1.
+
+**Question:** can a Convex Node action create a cloud sandbox, run a
+command in it, and delete it through the SDK?
+
+**Method:** a throwaway Convex project (`ds9-spike`, in the personal
+team) with one Node action, `spike:roundTrip`
+(`spikes/ts/s1-convex/convex/spike.ts`). The action signs in with a Docker
+access token held in the deployment's environment variables, launches the
+bundled `shell` kit at `micro` size with a one-hour timeout and
+`onTimeout: "stop"`, runs `sh -c "echo hello && uname -m"`, and deletes
+the sandbox. `convex.json` sets `node.nodeVersion` to `"26"`. Run twice
+with `npx convex run spike:roundTrip`.
+
+**Results:** yes, both times.
+
+| Run | Create to running | Run the command | Delete | Exit code | Output |
+|---|---|---|---|---|---|
+| 1 | 4.3 s | 0.7 s | 0.9 s | 0 | `hello`, `x86_64` |
+| 2 | 4.2 s | 0.7 s | 0.7 s | 0 | `hello`, `x86_64` |
+
+- **The SDK bundled as it is.** No `externalPackages` entry and no change
+  to the import. The action ran on Node v26.13.1.
+- **The whole round trip took about 6 seconds,** far inside Convex's
+  ten-minute limit for an action.
+- **No sandbox was left** in the account after either run.
+- **The account needs Cloud Sandboxes turned on.** A token with the
+  `sandbox:use` scope on an account without it signs in, and every call
+  then answers 403 with the cause `NOT_ENTITLED`. Access started working
+  about a minute after Dylan signed the account up.
+- **The token exchange takes the Docker username, not an email,** and
+  answers 401 for a token that belongs to another account.
+- **Cloud sandboxes are x86_64.** The laptop is arm64.
+
+**Not tested:** the `claude` kit (S2), a custom kit (S3), a long process
+with paged output, files, and a sandbox larger than `micro`.
+
+### Decision
+
+- **The cloud backend uses the SDK as designed,** with no workaround.
+  `ds9/cloud` can be imported into a Convex Node action.
+- **DS9's error for a 403 with `NOT_ENTITLED`** should say the account
+  hasn't turned on Cloud Sandboxes, since the scope looks right and the
+  message from the API is only "Forbidden".
+
+## Claude headless in an API-made sandbox (2026-11-26)
+
+Spike S2 of `docs/superpowers/plans/2026-11-26-ds9-spikes.md`. Run with
+`@docker/sandboxes` 0.53.0. The bundled `claude` kit had Claude Code
+2.1.306. Script: `spikes/ts/s2-claude.mjs`.
+
+**Questions:** does the Claude CLI run headless in an API-made sandbox on
+a `claude setup-token` token? Can the token be a Docker stored secret, so
+the sandbox never holds it?
+
+**Method:** each part launches the bundled `claude` kit through the API
+and runs, as the kit's `agent` user:
+
+```
+claude -p "Reply with the single word: pong" --output-format json --permission-mode bypassPermissions
+```
+
+Afterwards it greps the sandbox's `/home`, `/root` and `/tmp` for
+anything shaped like an OAuth token, and deletes the sandbox and the
+secret.
+
+**Results:**
+
+| Part | How the token got there | Result |
+|---|---|---|
+| A | `CLAUDE_CODE_OAUTH_TOKEN` in that one process's environment | Worked twice. `pong`, a `session_id`, first reply in about 6 s. |
+| B1 | Stored secret, `serviceType: "anthropic"`, `token` material | Failed. The sandbox gets `SBX_CRED_ANTHROPIC_MODE=apikey`, the token is sent as an API key, and Anthropic answers 401 "Invalid API key". Claude retried for over four minutes before giving up. |
+| B2 | Custom stored secret with header injection for `api.anthropic.com` | Refused at create: `host "api.anthropic.com" is served by a managed integration; use that service's secret instead`. |
+| B3 | Stored secret, `serviceType: "anthropic"`, `oauth` material: the token as `initialAccessToken`, an `expiresAt` 300 days out, a made-up `refreshToken`, and Claude Code's public OAuth client id | Worked twice. The sandbox gets `SBX_CRED_ANTHROPIC_MODE=oauth`. `pong`, first reply in about 6 s. |
+
+- **No token on disk** in any part: the scan found nothing.
+- **In B3 the sandbox never holds the token.** No environment variable
+  in the sandbox contained it. Docker's proxy adds it to the request
+  outside the sandbox.
+- **In A the agent's own process holds the token,** in its environment.
+  An agent that is tricked can read it.
+- **The default model differed:** `claude-sonnet-5-5` in A and
+  `claude-opus-5-5` in B3. Neither run named a model.
+- **`claude -p` waits 3 seconds for stdin** and warns when nothing is
+  piped. A caller should close stdin.
+- **An `oauth` secret needs a `clientId`.** Without one the API answers
+  `clientId is required for oauth_refresh secrets`.
+
+**Not tested:** what Docker's proxy does when it decides to refresh the
+B3 secret. The refresh token is made up, so a refresh must fail. The
+access token is good for a year and `expiresAt` was set 300 days out, so
+no refresh happened in these runs. B3 is not a route Docker documents for
+a `setup-token` token. Also not tested: a long session, tool calls, and
+`--resume` (S5).
+
+### Decision
+
+- **The laptop-off case works as designed.** A cloud sandbox made by the
+  API runs the Claude CLI on the subscription token.
+- **`box.agent` and the runner must always name the model,** since the
+  default changes with how the token arrives.
+- **`box.agent` closes stdin** when it starts the CLI.
+- **For the Claude token in a cloud sandbox, use B3 where it holds up,
+  and A otherwise.** B3 keeps the token away from the agent, which
+  matters most for a thread started by a webhook. Because B3 leans on a
+  made-up refresh token, DS9 must fall back to A (the token in the one
+  process's environment, passed in memory) if creating the secret or the
+  first reply fails. This is a call for Dylan to confirm.
+- **B1 and B2 are dead ends** for a subscription token.
+
+## Kits through the API (2026-11-26)
+
+Spike S3 of `docs/superpowers/plans/2026-11-26-ds9-spikes.md`. Run with
+`@docker/sandboxes` 0.53.0 and `sbx` 0.54.1, both signed in to the same
+Docker account. Scripts: `spikes/ts/s3-kits.mjs` and
+`spikes/ts/s3-images.mjs`. Kit: `spikes/ts/kit-marker`.
+
+**Question:** can DS9's kits be sent inline to the API, or does the cloud
+need a prebuilt image?
+
+**Method:** the marker kit is a version 3 mixin, like DS9's own kits. Its
+Dockerfile writes `marker-1` to `/opt/ds9-marker` and its network policy
+allows `example.com:443`. Each route makes a sandbox with Claude and the
+marker, then checks the marker file, `https://example.com` (allowed by
+the kit) and `https://example.org` (allowed by nothing).
+
+**Results:**
+
+| Route | Accepted | Marker | `example.com` | `example.org` | Time to running |
+|---|---|---|---|---|---|
+| Local: `sbx create … claude --kit ./kit-marker` | yes | yes | 200 | refused (403) | about 40 s the first time |
+| API, version 2 mixin sent inline on top of the bundled `claude` kit | yes, twice | yes | 200 | **200** | 4 to 5 s |
+| API, the same mixin with `schemaVersion: "3"` | **no**: `unsupported schemaVersion "3" (supported: [1 2])` | | | | |
+| `sbx --cloud create … claude --kit ./kit-marker` | yes, twice | yes | 200 | refused | 85 s, then 47 s |
+| API, `image:` naming the cloud template the row above built | yes, twice | yes | 200 | **200** | 2 to 3 s |
+| API, `imageRef:` naming a public image on Docker Hub | yes, twice | (image has none) | 200 | **200** | 3 to 4 s |
+
+- **The API takes kits inline only, in the version 2 format.** The
+  create call's kit type requires the `inline` bytes; there is no way to
+  name a kit in a registry. The version 2 format is one JSON document
+  with a manifest, network rules, environment, install and startup
+  commands, and files. It has no Dockerfile. `sbx kit pack` and
+  `sbx kit push` make version 3 artifacts, which the API refuses.
+- **A version 2 mixin's install commands do run** at create, as the user
+  the kit names. That is how the marker file got there on the inline
+  route.
+- **`sbx --cloud create --kit <folder>` builds the kit set into a cloud
+  template** and creates the sandbox from it. The template is private to
+  the account, and the API lists it with `client.images.all()` as
+  `images/tmpl_…`. The API can then create from it by name in 2 to 3
+  seconds, without `sbx`.
+- **A sandbox made from an image alone has no kit applied.** Claude is
+  on the path, because it is in the image, but `SBX_CRED_ANTHROPIC_MODE`
+  is unset and the `claude` kit's volumes and credential handling are
+  missing. Sending the bundled `claude` kit inline with the image puts
+  them back, and costs about one second.
+- **The architecture follows the image.** A sandbox the API makes from
+  its own bundled kits is x86_64. One made from the template built on
+  this laptop is aarch64.
+- **An API-made sandbox has an open network.** In every API row it
+  reached `example.org`, which no kit allows. The kit's network rules
+  are accepted and then make no difference. A sandbox `sbx --cloud`
+  made refused the same request. So through the API, a network limit has
+  to come from a policy attached at create (`network.policies`), which
+  S8 tests.
+- **`sbx` and the API must be signed in to the same Docker account.**
+  At first they were not, and the sandbox `sbx` made was invisible to
+  the API.
+
+**Not tested:** an image in a private registry outside Docker
+(`ghcr.io`). It was in the plan and I left it out: the account's own
+template store already gives a private image, and a public image works
+by reference, so nothing in DS9 needs a third place. Also not tested:
+building a template without creating a sandbox
+(`sbx --cloud template load` exists and may do it), startup commands in
+an inline kit, and a kit's `files` section.
+
+### Decision
+
+- **In the cloud, a DS9 kit set is an image.** `ds9 kit build --push`
+  builds the version 3 kits into a cloud template in the Docker
+  account, and prints the template's name (`images/tmpl_…`). Today the
+  way to build one is `sbx --cloud create --kit …` followed by removing
+  the sandbox; the core plan should try `sbx --cloud template load`
+  first, since it may skip the sandbox.
+- **`ds9/cloud` accepts an image name, plus the bundled `claude` kit
+  sent inline.** It never sends DS9's own kits inline, because they are
+  version 3 and need a Dockerfile.
+- **`ds9/cloud` also accepts small version 2 mixins inline,** for a
+  caller with no laptop that needs a file or a setting added at create.
+  This is an extra, not the main route.
+- **A kit's network rules don't reach an API-made sandbox.** Until S8
+  shows a policy that holds, the design's "no open network by default"
+  is not true for sandboxes the runner makes through the API. This
+  changes something Dylan approved, so it goes on the review page.
+- **Build templates on the architecture they will run on, or accept
+  arm64 in the cloud.** A template built on this laptop runs as arm64
+  there, and it worked.
+
+## sbx and the API see the same sandboxes (2026-11-26)
+
+Spike S7 of `docs/superpowers/plans/2026-11-26-ds9-spikes.md`. Run with
+`sbx` 0.54.1 and `@docker/sandboxes` 0.53.0, both signed in to the same
+Docker account. Script: `spikes/ts/s7-visibility.mjs`.
+
+**Questions:** does a sandbox that `sbx` moved to the cloud show up in
+the API, so the cloud backend can drive it? Can `sbx` see, and move to
+this laptop, a sandbox the API made?
+
+**`sbx` to the API** (run twice, the same both times):
+
+```
+sbx create --name ds9-s7a claude
+sbx move ds9-s7a --to cloud --ttl 1h --on-timeout stop -f --name ds9-s7a
+```
+
+The move took 53 s. The API then listed the sandbox, and every call on
+it worked:
+
+| Call through the API | Result |
+|---|---|
+| Run `echo from-api` | exit 0, 1.2 to 1.4 s |
+| Renew the timeout | worked, 0.2 s, the expiry moved forward |
+| Stop | worked, 53 to 55 s until `stopped` |
+| Start | worked, 3 to 4 s until `running` |
+| Run again after the start | exit 0 |
+| Delete | worked, 0.4 s |
+
+- **Names:** the `sbx` name is the API's `displayName`. The API's own
+  `name` is `sandboxes/<id>`, where `<id>` is the `sbx_…` id that
+  `sbx move` prints.
+- **The moved sandbox has no kits applied** as the API sees it, and runs
+  from the template the move made (`images/tmpl_…`, arm64).
+- **The move leaves things behind:** the local sandbox, stopped, and a
+  cloud template `moved-<name>-…` that outlives the cloud sandbox.
+
+**The API to `sbx`** (run three times):
+
+| Run | How the API made it | Result |
+|---|---|---|
+| 1 | bundled `claude` kit, no platform named | `sbx --cloud ls` lists it. **The move to local is refused:** `image platform mismatch: cloud sandbox … is linux/amd64, but this host runs sandboxes on linux/arm64 (sandboxes has no CPU emulation)`. |
+| 2 | the same, with `platform: { os: "linux", architecture: "arm64" }` | Listed. Moved in 35 s. `/home/agent/s7.txt` reads `from-api`. |
+| 3 | as run 2 | The same, 37 s. |
+
+- **The API makes x86_64 sandboxes unless asked,** and one of those can
+  never move to an Apple-silicon laptop. Asking for arm64 at create
+  works with the bundled kit.
+- **`sbx` shows an API-made sandbox with no agent.** After the move the
+  local sandbox is a `shell` sandbox, not a `claude` one. Claude is
+  still on the path, but the local sandbox has none of `sbx`'s Claude
+  credential handling (no `SBX_CRED_…` variable is set). Naming an agent
+  at create is refused for a named kit: `A named kit supplies its image
+  and agent`.
+- **The cloud sandbox keeps running after a move to local.** `sbx` says
+  it has no agent and so can't be resumed once it sleeps, and leaves it
+  until its timeout. Whoever moves it has to delete it.
+- **A move to local also leaves a local template** `moved-<name>-…`.
+
+**Not tested:** whether Claude can sign in and run in the `shell`
+sandbox a move to local produces (S5 covers Claude sessions across a
+move). A move to local of a sandbox made from a template image rather
+than the bundled kit.
+
+### Decision
+
+- **A move to the cloud is `sbx move`, as designed.** The cloud backend
+  finds the moved sandbox by its display name and drives it in full.
+- **`ds9/cloud` asks for the laptop's architecture at create,** arm64 by
+  default. Otherwise a thread started with the laptop off can never
+  come home.
+- **A move to local is `sbx move`, then DS9 deletes the cloud
+  sandbox,** since `sbx` leaves it running.
+- **After a move in either direction DS9 removes the `moved-…`
+  template** once the sandbox it backs is gone.
+- **A sandbox that came from the API arrives on the laptop as a `shell`
+  sandbox.** DS9 has to start Claude there itself, with the token in
+  the process's environment (S2 part A), since `sbx`'s own Claude
+  sign-in handling isn't attached. S5 checks that this holds.
+
+## Kits and a session through a round trip (2026-11-26)
+
+Spikes S4 and S5 of `docs/superpowers/plans/2026-11-26-ds9-spikes.md`.
+Run with `sbx` 0.54.1. Script: `spikes/ts/s4-s5-roundtrip.sh`.
+
+**Questions:** do the tailnet kit and a project kit survive a move to
+the cloud and back on the built-in `claude` name? After a move, does
+`claude --resume <id>` continue the session?
+
+**Method:** a sandbox with three kits on the built-in `claude` name:
+
+```
+sbx create --name ds9-s5 claude --kit ./kits/harness --kit ./kits/tailnet --kit ./spikes/ts/kit-marker
+```
+
+The marker kit stands in for a project kit. The tailnet kit was not
+signed in to the tailnet. The sandbox was moved to the cloud, back to
+the laptop, and to the cloud again, with the same checks after each
+move. A Claude session was told to remember the word "heliotrope" and
+later asked for it with `--resume`. All of it was run twice.
+
+**The 11-25 baseline holds on 0.54.1:** a sandbox with the harness kit
+moved to the cloud and back in 1 min 49 s, and `/opt/t3` was there each
+time.
+
+**Kits (S4),** the same in both runs:
+
+| | Made locally | After the move to the cloud | After the move back to local | After a second move to the cloud |
+|---|---|---|---|---|
+| Harness kit: `/opt/t3` | there | there | there | there |
+| Tailnet kit: `tailscaled` on the path | there | there | there | there |
+| Marker kit: `/opt/ds9-marker` | `marker-1` | `marker-1` | `marker-1` | `marker-1` |
+| Marker kit's rule: `example.com` | 200 | 200 | **refused (403)** | **refused** |
+| Tailnet kit's rule: `controlplane.tailscale.com` | 302 | 302 | **refused (403)** | not checked |
+| A host no kit allows: `example.org` | refused | refused | refused | refused |
+| Kit network rules on the sandbox | 16 | | **8** | |
+
+- **A kit's files survive every move.**
+- **The network rules of the added kits survive the move to the cloud
+  and are lost on the move back to local.** The sandbox comes back with
+  only the `claude` agent's own 8 hosts. A later move to the cloud
+  carries that smaller set.
+- **Putting a rule back works on both sides without a prompt:**
+  `sbx policy allow network --sandbox ds9-s5 example.com:443` locally,
+  and the same with `--cloud`. `example.com` answered 200 straight
+  after.
+- **`sbx kit add` is no use for this.** It sees the lost rules as "new
+  permissions beyond what this sandbox was granted" and asks a person
+  at a terminal to approve. There is no flag to skip the question. It
+  also listed the tailnet kit's storage (`/var/lib/tailscale`) as lost.
+- **A move to local leaves the cloud sandbox "hibernating"** for up to
+  a minute, during which it can't be deleted and the name can't be
+  reused. This is the same as on 11-25.
+- **`sbx move` refuses when the name is taken on the other side.** The
+  copy left behind by the last move has to be removed first.
+
+**The session (S5),** the same in both runs:
+
+| Step | Result |
+|---|---|
+| Start the session in the cloud sandbox | `ok`, with a `session_id` |
+| Move to local, nothing carried by hand | The transcript is there: `~/.claude/projects/-home-agent-workspace/<session id>.jsonl`, 29 lines |
+| Move to the cloud again, nothing carried by hand | The transcript is there |
+| `claude -p "What word did I ask you to remember?" --resume <id>` in the cloud | `Heliotrope`, the same `session_id` |
+
+- **The Claude folders travel with the sandbox.** On 0.54.1, with the
+  built-in `claude` name, `~/.claude/projects` and `~/.claude/sessions`
+  arrived on the other side in all four moves without the pack and
+  unpack step from `ds9/move.py`. In the first run I packed them as
+  well, and they were already there before the unpack.
+- **The working folder is the same on both sides**
+  (`/home/agent/workspace`), which `--resume` needs, since Claude files
+  a session under its working folder.
+- **Resume was proven in the cloud only.** On the laptop, Claude could
+  not sign in at all, for a reason that has nothing to do with the
+  move. See the next part.
+
+**Claude's sign-in in a local sandbox:**
+
+- `sbx` has a stored Anthropic sign-in on this laptop (`sbx secret ls`
+  shows `anthropic`, "oauth configured"). It has expired, and Claude
+  says it "reached its time limit and cannot be renewed".
+- **While that stored sign-in exists, `sbx`'s proxy puts it on every
+  request to `api.anthropic.com`,** whatever the sandbox sent. A request
+  with a made-up bearer token got the answer "OAuth access token has
+  expired", which is the answer for the stored one. So passing the
+  `setup-token` token as `CLAUDE_CODE_OAUTH_TOKEN` has no effect
+  locally: 401 each time.
+- A custom secret scoped to the one sandbox, for `api.anthropic.com`,
+  was accepted and made no difference: the stored sign-in still won.
+- An `anthropic` service secret scoped to the one sandbox is sent as an
+  API key, and Anthropic answers "invalid x-api-key". This is the same
+  dead end as part B1 of S2.
+- In the cloud there is no stored sign-in, and the token in the
+  process's environment works, as in S2 part A.
+
+**Not tested:** `--resume` on the laptop after a move back, because of
+the sign-in. Whether the token in the environment works locally once
+`sbx` has no stored Anthropic sign-in. The `todos`, `shell-snapshots`
+and `statsig` folders, which this short session never made. A session
+with tool calls or one that was mid-reply when the move began. The
+tailnet kit signed in to the tailnet.
+
+### Decision
+
+- **S4: all three kinds of kit can sit on a sandbox that moves.** Their
+  files travel. Their network rules don't come back from the cloud, so
+  **after every move DS9 re-applies the rules of each kit it added,
+  with `sbx policy allow network --sandbox`** (with `--cloud` on the
+  cloud side). DS9 reads the hosts from the kit's own file. It does not
+  use `sbx kit add` and it does not need the copy-and-recreate route.
+- **S5: an agent continues after a move with `--resume <id>`.** Proven
+  into the cloud, twice. The folders travel by themselves on this `sbx`,
+  so the pack and unpack step can go. I would keep it as a check
+  instead: after a move DS9 looks for the session's transcript, and
+  only if it is missing falls back to the carried copy. That costs one
+  command and covers an `sbx` that stops carrying them.
+- **Before a move DS9 removes the copy on the far side,** and after a
+  move to local it waits for the cloud copy to settle and deletes it.
+- **Claude in a local sandbox signs in through `sbx`'s stored
+  Anthropic sign-in, not through DS9's token.** The two can't be mixed
+  while the stored one exists. This is new and it changes "box.agent
+  passes the token" for the local backend. It needs Dylan: either he
+  signs `sbx` in to Claude again, or the stored sign-in is removed so
+  the token route can be tested locally. Until one of those, the local
+  half of S5 is open. Closed on 2026-11-27: see "Checks after Dylan's
+  answers".
+
+## Network rules on a running sandbox (2026-11-26)
+
+Spike S8 of `docs/superpowers/plans/2026-11-26-ds9-spikes.md`. Run with
+`sbx` 0.54.1 and `@docker/sandboxes` 0.53.0, the newest of each.
+Scripts: `spikes/ts/s8-network.sh` and `spikes/ts/s8-network.mjs`. Kit:
+`spikes/ts/kit-open`.
+
+**Questions:** does the policy log name refused hosts? Does a refused
+request wait for an answer or fail at once? Does a rule added for one
+sandbox take effect while it runs, and can the API add one with the
+laptop off? Does a kit that allows `**` work?
+
+**On the laptop** (run twice on two sandboxes, the same both times):
+
+| Step | Result |
+|---|---|
+| Request `https://example.org`, which nothing allows | 403, in under a second. It does not wait. `--no-input` makes no difference. |
+| `sbx policy log <sandbox> --format json` | Two lists, `allowed` and `blocked`. The blocked entry has `host` (`example.org:443`), `count`, `reason` ("No matching allow rule (default deny)"), `first_seen` and `last_seen`. It is there straight away. |
+| `sbx policy approval ls` | The refused request also made a pending approval for `example.org:443` on that sandbox, with the options `allow` and `dismiss`. |
+| `sbx policy allow network --sandbox <sandbox> example.org:443` | A rule scoped to that one sandbox. The next request answered 200. No restart. |
+| `sbx policy approval respond <id> --option allow`, for a second host | The same effect: a rule scoped to that sandbox, marked as made by an approval. The next request answered 200. |
+
+- **A refused request fails at once.** The approval is a record a person
+  can answer afterwards. Nothing holds the request open.
+- **Rules added this way go when the sandbox is removed.** So do its
+  pending approvals. Nothing was left to clean up.
+- **The log is kept by sandbox name.** A new sandbox under a name used
+  before starts with the old one's counts.
+
+**Does the rule travel:** no. After `sbx move` to the cloud, the
+`example.org` rule added on the laptop was gone and the request was
+refused. A file written to `~/.ds9/allowed-hosts` before the move was
+there after it.
+
+**In the cloud, through `sbx`** (on the moved sandbox):
+
+| Step | Result |
+|---|---|
+| Request to a host nothing allows | Refused in about a second. The name doesn't resolve (`curl: (6) Could not resolve host`), where the laptop gives a 403. |
+| `sbx --cloud policy log <sandbox> --format json` | The same two lists, but **late**. Empty for the first minute or two, then it showed `example.org` as blocked with a count. |
+| `sbx --cloud policy approval ls` | Not supported in the cloud. |
+| `sbx --cloud policy allow network --sandbox <sandbox> example.org:443` | Worked. The next request answered 200. No restart. |
+
+**In the cloud, through the API:**
+
+| Question | Answer |
+|---|---|
+| Can the API read one sandbox's refused hosts? | Yes: `sandbox.networkPolicies.logs.all()`. Each entry has `resource`, `decision` (`allowed` or `blocked`), `count` and `reason`. It lags by a minute or two, like `sbx`'s view. `sandbox.networkPolicies.get()` gives the rules in force and where each came from (kit, attached, and so on). |
+| Do rules given at create hold? | Yes. `network: { policies: [{ mode: "denyAll", allowNetworks: [...] }] }` made a sandbox that reached the listed hosts and the `claude` kit's own, and nothing else. |
+| Why were API-made sandboxes open in S3? | The Docker account has two default policies, "Balanced" and "Open". "Open" allows `**` and applies to every sandbox that names no policy of its own. A sandbox created with a policy is deny-all. |
+| Can the API change the rules of a running sandbox? | **Not while it runs.** `sbx` does it with a call named `UpdateNetworkPolicy`, which the SDK does not have. The SDK's own update call changes the display name only. |
+| Is there any API route with the laptop off? | Yes, with a restart. A sandbox created with rules gets its own policy in the account ("sandbox sbx_… network policy 1"). `client.governance.policies.update` on it was accepted in 0.1 s. The running sandbox did not pick it up in two minutes. After a stop and a start through the API (51 s and 14 s) the new host answered 200. |
+| Does that work for a sandbox `sbx` moved to the cloud? | No. A moved sandbox has no policy of its own in the account. Its rules are "attached" and only `sbx` can change them. |
+
+- **The sandbox's own policies are removed with the sandbox.**
+
+**The open kit** (run twice): `kit-open` is a mixin whose network policy
+allows `**`. A sandbox made with it reached `example.org` and
+`example.net`, both 200. `sbx policy log` listed both as allowed, with
+counts, which is what `ds9 net save` would read.
+
+**Not tested:** the open kit in the cloud. Launching a new sandbox from a
+snapshot with different rules, which the API's types allow and which
+would be another laptop-off route. Calling `UpdateNetworkPolicy`
+directly. A rule for a port other than 443, and wildcard hosts other
+than `**`.
+
+### Decision
+
+- **`box.network.blocked()`** reads `sbx policy log <name> --format json`
+  on the laptop and `sandbox.networkPolicies.logs` through the API in
+  the cloud. Both give host, count and reason. The cloud answer can be
+  a minute or two old, and the docs for it say so.
+- **A refused request fails at once, so the agent tries again** after
+  the host is allowed. DS9 does not need to expose pending approvals.
+  On the laptop DS9 may answer one as a second way to allow a host, but
+  `sbx policy allow` does the same and also works in the cloud, so DS9
+  uses that one command for both.
+- **`box.network.allow()`** on the laptop, and in the cloud while the
+  laptop is on, is `sbx policy allow network --sandbox` (with `--cloud`
+  there). It takes effect at once on both sides.
+- **With the laptop off, allowing a host needs a restart of the
+  sandbox,** and only works for a sandbox the API made with rules. The
+  runner edits the sandbox's policy, stops it, starts it, and resumes
+  the agent with `--resume`. That is about a minute and it interrupts
+  whatever was running. **This is a limit on the assistant's "allow
+  from any client"**, and it goes to Dylan.
+- **`ds9/cloud` always creates with a deny-all policy** that lists the
+  hosts from the kits and from `.ds9/sandbox.json`. That closes the
+  open network S3 found. `network: "open"` in the cloud is the one case
+  that names no policy.
+- **Rules don't travel in either direction** (S4 found the kit rules
+  lost coming back; this spike found added rules lost going out). After
+  every move DS9 re-applies the full list. `~/.ds9/allowed-hosts`
+  travels and is where DS9 keeps the hosts added while running, as the
+  design says.
+- **`kit-open` becomes the open-network kit** for the laptop.
+  (Changed the same day: see "Follow-up checks after the review"
+  below. DS9 uses one `**` rule, and the last three points here are
+  replaced by that section's decisions.)
+
+## Follow-up checks after the review (2026-11-26)
+
+The final review of the spikes found claims with no run behind them.
+These checks settle them. `sbx` 0.54.1, SDK 0.53.0, arm64.
+
+### Method
+
+- **Laptop:** `spikes/ts/s9-followup.sh`, on a sandbox made from the
+  bare `claude` agent with no kits. A listener bound to `127.0.0.1` on
+  the laptop, serving an empty folder, stood in for "a service on the
+  laptop".
+- **Cloud:** new modes in `spikes/ts/s8-network.mjs` (`allow-restart`,
+  `allow-keep`, `restart`, `probe`, `rm`), on sandboxes the API made
+  with a deny-all policy that allowed `example.com:443`.
+
+### Results
+
+**Laptop:**
+
+| Check | Result |
+|---|---|
+| A new sandbox with no rules added | Reached `github.com` and `api.github.com` (200). `example.org` was refused (403). |
+| `sbx policy allow network --sandbox <box> a:443 b:443` | **Refused:** "unexpected second argument". Nothing was added. |
+| The same with one argument, `a:443,b:443` | Two rules added. Both hosts answered 200. |
+| `sbx policy allow network --sandbox <box> '**'` | One rule, `** [tcp]`. Any host answered 200, on port 443 and port 80. |
+| Stop the sandbox, start it | The `**` rule was still in force. |
+| `sbx policy ls --source local --format json` | An object, `{"rules": [...]}`. A sandbox's rule has `"applies_to": "sandbox:<name>"`, `"scope": "sandbox:<name>"`, `"sandbox_id": "<name>"`, `"decision": "allow"`, `"resources": ["**"]`, `"actions": ["net:connect:tcp"]`. A global rule has `"applies_to": "all"`. |
+| The rules after `sbx rm` | Gone. |
+| **From the open sandbox, the laptop's own loopback listener** (`http://host.docker.internal:<port>`) | **Reached: 200.** The log lists it as `localhost:<port>`. |
+| The laptop's address on the home network, same port | The proxy forwarded the request (it answered 502 only because the listener was loopback-only). The log lists it as allowed. |
+| `sbx policy deny network --sandbox <box> localhost,host.docker.internal` | The loopback listener then answered 403, "Denied by local rule". Other hosts still answered 200. |
+| A UDP query to `8.8.8.8:53` from the open sandbox | Refused: "Direct UDP connections not allowed". Adding `--protocol tcp,udp '**'` made a `** [udp]` rule and the query was still refused. |
+
+**Cloud:**
+
+| Check | Result |
+|---|---|
+| `sbx --cloud policy allow network --sandbox <box> a:443,b:443` on a sandbox the API made | Worked at once, for both hosts. (S8 had tried this only on a sandbox `sbx` moved.) |
+| **The hosts that sandbox had before** | **Gone.** The host allowed at create and the `claude` kit's own hosts, `api.anthropic.com` among them, stopped resolving straight away. `sbx`'s allow replaces the rules an API-made sandbox was created with. Seen on two sandboxes. |
+| A second `sbx` allow | Adds to the first. |
+| `sandbox.networkPolicies.get()` after an `sbx` allow | Fails from then on (`failedPrecondition`). The policy log still reads. |
+| Read the rules through the API first, then give `sbx` the old hosts and the new one together (`allow-keep`) | Everything kept working: the create-time host, the new host and `api.anthropic.com`. Run twice. Still true after a stop and a start. |
+| The laptop-off route, by script: add the host to the sandbox's "network policy 1", stop, start (`allow-restart`) | Worked: the new host and the old one answered 200. Stop took 49 s, start 3 s. With the first run in S8 that is twice. |
+| The same on "network policy 2", which holds the kit's hosts | Accepted, and the host was still refused after the restart. |
+| The same after `sbx` had changed the sandbox's rules | Did not work, and a create-time host was refused afterwards. |
+| `sandbox.files.write` and `read` | Work, for a path with a space and for 3 MiB (0.8 s). `read` throws above 1 MiB unless `maxBytes` is passed. |
+| `processes.run` with 2 MB of output | Cut at 1 MiB with `incomplete: true`. With `maxOutputBytes` set higher it was whole. |
+| `workingDir`, `resources: {cpus, memoryMib}` and `labels` at create | Accepted, and the labels read back. |
+| Leftovers | None: no sandbox, no template, and no per-sandbox policy in the account. |
+
+### Not tested
+
+- A deny rule for the home network's address ranges by CIDR.
+- Whether the deny rule for `localhost` gets in the way of a program in
+  the sandbox calling its own `localhost`. The core plan's live suite
+  checks it.
+- Calling `UpdateNetworkPolicy`, the call `sbx` uses, directly.
+- Whether `github.com` is reachable from a restricted cloud sandbox. Its
+  kit lists only Anthropic's hosts, so it should not be.
+
+### Decision
+
+- **Several hosts go to `sbx policy allow` as one comma-separated
+  argument.**
+- **An open sandbox on the laptop gets two rules:** allow `**`, and deny
+  `localhost,host.docker.internal`. Open means every host on the
+  internet over TCP. It does not mean the laptop's own services. This
+  replaces "`kit-open` becomes the open-network kit". Other machines on
+  the home network stay reachable. Dylan chose to leave that open
+  (2026-11-27).
+- **"Open" is TCP.** `sbx` does not let a sandbox send UDP directly.
+- **Before DS9 allows a host with `sbx` on a cloud sandbox, it reads
+  the sandbox's rules through the API and sends them along.** If the
+  API can't read them, `sbx` already owns the rules and DS9 sends only
+  the new host.
+- **The laptop-off route works only on "network policy 1" of a sandbox
+  whose rules `sbx` has never changed.** Otherwise DS9 says it can't.
+- **DS9 raises the API's output and file limits** and reports output
+  that was cut.
+- **A restricted sandbox that clones a repo gets `github.com:443`
+  added to its list.**
+- **`~/.ds9/allowed-hosts` is dropped.** A program in the sandbox can
+  write to it, so DS9 can't treat it as rules. Before a move DS9 reads
+  the rules from outside the sandbox (`sbx policy ls` on the laptop,
+  `networkPolicies.get()` in the cloud) and applies those afterwards.
+
+## Checks after Dylan's answers (2026-11-27)
+
+Dylan answered the eight items on the review page. Two answers needed a
+check on the laptop: "remove `sbx`'s Claude sign-in and test the
+token", and his question whether one port on the laptop can be opened
+to a sandbox while the rest stays closed.
+
+### Method
+
+A local sandbox `ds9-s9` from the bare `claude` agent, 2 CPUs and 4 GB,
+made and removed several times. Two test listeners on the laptop's
+`127.0.0.1`, ports 18801 and 18802. `spikes/ts/s9-followup.sh` for the
+create and open steps, `spikes/ts/s4-s5-roundtrip.sh` with
+`NAME=ds9-s9` for the session, pack, move and unpack steps, and plain
+`sbx policy` commands for the rules. `sbx` 0.54.1.
+
+### Results
+
+**One laptop port.**
+
+| Sandbox | Rules added | Port 18801 | Port 18802 |
+|---|---|---|---|
+| Open | allow `**` | 200 | 200 |
+| Open | then deny `localhost,host.docker.internal` | 403 | 403 |
+| Open | then allow `localhost:18801,host.docker.internal:18801` | 403 | 403 |
+| Restricted | none | 403 | not asked |
+| Restricted | allow `localhost:18801` | 200 | 403 |
+
+- A deny beats an allow in the same sandbox, whichever is narrower.
+  `sbx policy allow network --help` says the same.
+- `sbx` refuses the patterns `**.*`, `*.*` and `**.**`, so there is no
+  rule that means "every host except `localhost`".
+- The request named `host.docker.internal` and the rule named
+  `localhost`. The log shows the request as `localhost:<port>`.
+- The restricted sandbox still could not reach `example.org`.
+
+**Claude on the token in a local sandbox.**
+
+- `sbx secret rm anthropic -f` removed the stored sign-in. `sbx secret
+  ls` then lists only `github`.
+- A new sandbox has `SBX_CRED_ANTHROPIC_MODE=none`.
+- `claude -p` with the token in `CLAUDE_CODE_OAUTH_TOKEN`, passed with
+  `sbx exec -e`, answered `ok` in 1.1 s.
+
+**The laptop half of S5.**
+
+| Step | Result |
+|---|---|
+| Start a session on the laptop ("remember the word heliotrope") | `ok`; the transcript has 29 lines |
+| Pack, `sbx move --to cloud` | 40 s |
+| Resume in the cloud with `--resume <id>` | "Heliotrope." |
+| Pack, remove the stopped laptop copy, `sbx move --to local` | 38 s |
+| Resume on the laptop | "Heliotrope."; the transcript has 43 lines; `aarch64` |
+
+The transcript was already at its path on each side before the unpack
+ran, as in S5.
+
+### Not tested
+
+- Claude on the laptop in a sandbox the API made, which arrives as a
+  `shell` sandbox.
+- A session with tool calls, or one that was mid-reply when the move
+  began.
+- A deny rule for the home network's address ranges. Dylan chose to
+  leave the home network open, so DS9 does not need one.
+
+### Decision
+
+- **The Claude token goes in the agent process's environment on both
+  sides.** Dylan chose that route only. DS9 stores no Claude secret
+  with Docker.
+- **`sbx` must have no stored Claude sign-in on the laptop.** DS9
+  checks before the first local agent run and says how to remove one.
+- **A sandbox that needs a service on the laptop is restricted, with
+  `localhost:<port>` in its allow list.** DS9 refuses a `localhost`
+  host on an open laptop sandbox, because the deny rule would silently
+  win.
+- **S5 is closed for sandboxes the laptop made.**
