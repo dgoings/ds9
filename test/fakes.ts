@@ -1,4 +1,6 @@
 import type { ProcOptions, RunResult, Runner } from "../src/proc.ts";
+import type { CloudApi, CloudCreate, CloudSandbox } from "../src/cloud/api.ts";
+import type { ExecResult } from "../src/types.ts";
 
 export type FakeAnswer = Partial<RunResult> | ((argv: string[], opts?: ProcOptions) => Partial<RunResult>);
 
@@ -20,4 +22,57 @@ export class FakeRunner {
     }
     return { code: 0, stdout: "", stderr: "", ...partial };
   };
+}
+
+export class FakeCloudApi implements CloudApi {
+  sandboxes: CloudSandbox[] = [];
+  calls: [method: string, ...args: unknown[]][] = [];
+  fail: Partial<Record<keyof CloudApi, Error>> = {};
+  runAnswer: Partial<ExecResult> = {};
+  modes: Record<string, string> = {};
+  defaultMode = "allowAll";
+  log: { resource: string; decision: string; count: number; reason?: string }[] = [];
+  secretList: { id: string; displayName: string }[] = [];
+  policy: { policyId: string; hosts: string[] } | undefined = undefined;
+  allowedHosts: string[] = [];
+
+  // networkMode is a read that create makes on every open sandbox: it is answered but not recorded,
+  // so `calls` shows what a test did, not what the backend checked afterwards.
+  private note(method: keyof CloudApi, ...args: unknown[]): void {
+    this.calls.push([method, ...args]);
+    const err = this.fail[method];
+    if (err !== undefined) throw err;
+  }
+
+  async create(input: CloudCreate): Promise<CloudSandbox> {
+    this.note("create", input);
+    const sandbox: CloudSandbox = { id: `sandboxes/${input.displayName}`, displayName: input.displayName, status: "running" };
+    this.sandboxes.push(sandbox);
+    return sandbox;
+  }
+  async list(): Promise<CloudSandbox[]> { this.note("list"); return [...this.sandboxes]; }
+  async run(id: string, argv: string[], opts: { cwd?: string; env?: Record<string, string>; timeoutMs?: number }): Promise<ExecResult> {
+    this.note("run", id, argv, opts);
+    return { exitCode: 0, stdout: "", stderr: "", ...this.runAnswer };
+  }
+  async allowed(id: string): Promise<string[]> { this.note("allowed", id); return [...this.allowedHosts]; }
+  async read(id: string, path: string): Promise<Uint8Array> { this.note("read", id, path); return new Uint8Array(); }
+  async write(id: string, path: string, data: Uint8Array): Promise<void> { this.note("write", id, path, data); }
+  async stop(id: string): Promise<void> { this.note("stop", id); this.setStatus(id, "stopped"); }
+  async start(id: string): Promise<void> { this.note("start", id); this.setStatus(id, "running"); }
+  async renew(id: string, timeoutMs: number): Promise<void> { this.note("renew", id, timeoutMs); }
+  async remove(id: string): Promise<void> { this.note("remove", id); this.sandboxes = this.sandboxes.filter(s => s.id !== id); }
+  async networkMode(id: string): Promise<string> {
+    const err = this.fail.networkMode;
+    if (err !== undefined) throw err;
+    return this.modes[id] ?? this.defaultMode;
+  }
+  async policyLog(id: string): Promise<{ resource: string; decision: string; count: number; reason?: string }[]> { this.note("policyLog", id); return [...this.log]; }
+  async secrets(): Promise<{ id: string; displayName: string }[]> { this.note("secrets"); return [...this.secretList]; }
+  async sandboxPolicy(id: string): Promise<{ policyId: string; hosts: string[] } | undefined> { this.note("sandboxPolicy", id); return this.policy; }
+  async setPolicyHosts(policyId: string, hosts: string[]): Promise<void> { this.note("setPolicyHosts", policyId, hosts); }
+
+  private setStatus(id: string, status: string): void {
+    for (const s of this.sandboxes) if (s.id === id) s.status = status;
+  }
 }

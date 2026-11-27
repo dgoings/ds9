@@ -1,0 +1,104 @@
+import { test, beforeEach } from "node:test";
+import assert from "node:assert/strict";
+import { CloudBackend } from "../src/cloud/backend.ts";
+import type { CloudCreate, CloudSandbox } from "../src/cloud/api.ts";
+import { Ds9Error } from "../src/errors.ts";
+import type { CreateSpec } from "../src/types.ts";
+import { FakeCloudApi } from "./fakes.ts";
+
+const spec = (over: Partial<CreateSpec>): CreateSpec => ({
+  name: "ds9-a", base: "claude", kits: [], cpus: 4, memoryGb: 8, ttlMs: 28_800_000, onTimeout: "stop", arch: "arm64",
+  secrets: [], network: "open", allow: [], labels: {}, ...over,
+});
+const sb = (name: string, status: string): CloudSandbox => ({ id: `sandboxes/${name}`, displayName: name, status });
+
+let api: FakeCloudApi;
+let backend: CloudBackend;
+beforeEach(() => {
+  api = new FakeCloudApi();
+  api.sandboxes = [sb("ds9-a", "running")];
+  backend = new CloudBackend(api);
+});
+
+test("create launches the named kit as arm64 with a time limit and no policy", async () => {
+  api.sandboxes = [];
+  const box = await backend.create(spec({ cpus: 2, memoryGb: 4, ttlMs: 28_800_000, labels: { purpose: "tests" } }));
+  assert.deepEqual(api.calls[0], ["create", { displayName: "ds9-a", kit: "claude", cpus: 2, memoryMib: 4096, timeoutMs: 28_800_000, onTimeout: "stop", arch: "arm64", secretIds: [], labels: { purpose: "tests", ds9: "1" } }]);
+  assert.equal(box.where, "cloud"); assert.equal(box.name, "ds9-a"); assert.equal(box.network, "open");
+  assert.equal(api.calls.some(c => c[0] === "list" || c[0] === "secrets"), false);
+});
+test("a restricted create sends its hosts, even none", async () => {
+  await backend.create(spec({ network: "restricted" })); assert.deepEqual((api.calls[0][1] as CloudCreate).allowNetworks, []);
+  await backend.create(spec({ name: "ds9-b", network: "restricted", allow: ["x.io:443"] }));
+  assert.deepEqual((api.calls[1][1] as CloudCreate).allowNetworks, ["x.io:443"]);
+});
+test("base picks kit, image or imageRef", async () => {
+  await backend.create(spec({ name: "ds9-b", base: "images/tmpl_1" })); await backend.create(spec({ name: "ds9-c", base: "docker.io/x/y:1" }));
+  const first = api.calls[0][1] as CloudCreate; const second = api.calls[1][1] as CloudCreate;
+  assert.equal(first.image, "images/tmpl_1"); assert.equal("kit" in first, false); assert.equal("imageRef" in first, false);
+  assert.equal(second.imageRef, "docker.io/x/y:1"); assert.equal("kit" in second, false); assert.equal("image" in second, false);
+});
+test("kits are refused before anything is created", async () => {
+  await assert.rejects(backend.create(spec({ kits: ["./k"] })), (e: Ds9Error) => e.step === "create" && /can't build kits/.test(e.message));
+  assert.equal(api.calls.length, 0);
+});
+test("secrets resolve by display name, and a missing one stops the create", async () => {
+  api.secretList = [{ id: "secrets/s1", displayName: "github" }];
+  await backend.create(spec({ secrets: ["github"] })); assert.deepEqual((api.calls.at(-1)![1] as CloudCreate).secretIds, ["secrets/s1"]);
+  const before = api.calls.length;
+  await assert.rejects(backend.create(spec({ name: "ds9-b", secrets: ["nope"] })), (e: Ds9Error) => e.step === "create" && /nope/.test(e.message));
+  assert.deepEqual(api.calls.slice(before).map(c => c[0]), ["secrets"]);
+});
+test("an API failure in create is a Ds9Error with step create", async () => {
+  api.fail.create = new Error("NOT_ENTITLED");
+  await assert.rejects(backend.create(spec({})), (e: Ds9Error) => e instanceof Ds9Error && e.step === "create" && /NOT_ENTITLED/.test(e.message));
+});
+test("an open create that comes back deny-all is reported as restricted", async () => {
+  api.defaultMode = "denyAll"; assert.equal((await backend.create(spec({ name: "ds9-b" }))).network, "restricted");
+});
+test("a failed mode read leaves network out", async () => {
+  api.fail.networkMode = new Error("nope"); const box = await backend.create(spec({ name: "ds9-b" }));
+  assert.equal("network" in box, false);
+});
+test("list keeps ds9- names and reads each running one's mode", async () => {
+  api.sandboxes = [sb("ds9-a", "running"), sb("ds9-b", "stopped"), sb("other", "running")]; api.modes = { "sandboxes/ds9-a": "denyAll" };
+  assert.deepEqual((await backend.list()).map(b => [b.name, b.status, b.network]), [["ds9-a", "running", "restricted"], ["ds9-b", "stopped", undefined]]);
+});
+test("a name is the display name; none and two are errors", async () => {
+  api.sandboxes = [sb("ds9-a", "running"), sb("ds9-a", "running")];
+  await assert.rejects(backend.stop("ds9-a"), /two cloud sandboxes are named ds9-a/); await assert.rejects(backend.stop("ds9-z"), /no cloud sandbox named ds9-z/);
+});
+test("exec returns the exit code and wraps a thrown error", async () => {
+  api.runAnswer = { exitCode: 1, stdout: "", stderr: "bad" };
+  assert.equal((await backend.exec("ds9-a", ["false"], { cwd: "/w" })).exitCode, 1);
+  assert.deepEqual(api.calls.at(-1), ["run", "sandboxes/ds9-a", ["false"], { cwd: "/w" }]);
+  api.fail.run = new Error("gone"); await assert.rejects(backend.exec("ds9-a", ["x"]), (e: Ds9Error) => e.step === "exec" && /gone/.test(e.message));
+});
+test("stop, start, renew and remove address the sandbox by id", async () => {
+  await backend.stop("ds9-a"); await backend.start("ds9-a"); await backend.renew("ds9-a", 5000); await backend.remove("ds9-a");
+  assert.deepEqual(api.calls.filter(c => c[0] !== "list"), [["stop", "sandboxes/ds9-a"], ["start", "sandboxes/ds9-a"], ["renew", "sandboxes/ds9-a", 5000], ["remove", "sandboxes/ds9-a"]]);
+});
+test("networkLog splits and merges the entries", async () => {
+  api.log = [{ resource: "example.org", decision: "blocked", count: 8, reason: "deny" }, { resource: "example.com:443", decision: "allowed", count: 1 }, { resource: "example.com", decision: "allowed", count: 2 }];
+  assert.deepEqual(await backend.networkLog("ds9-a"), { reached: [{ host: "example.com:443", count: 3 }], blocked: [{ host: "example.org", count: 8, reason: "deny" }] });
+});
+test("allow through the CLI hook sends the hosts already in force with the new ones", async () => {
+  const seen: unknown[] = []; const b = new CloudBackend(api, { cliAllow: async (n, h) => { seen.push([n, h]); } });
+  api.allowedHosts = ["api.anthropic.com:443", "example.com:443"];
+  await b.allow("ds9-a", ["pypi.org:443", "example.com:443"]);
+  assert.deepEqual(seen, [["ds9-a", ["api.anthropic.com:443", "example.com:443", "pypi.org:443"]]]); assert.equal(api.calls.some(c => c[0] === "stop"), false);
+});
+test("when the rules can't be read, sbx owns them: the hook gets the new hosts only, and the restart route is refused", async () => {
+  const seen: unknown[] = []; const b = new CloudBackend(api, { cliAllow: async (_n, h) => { seen.push(h); } });
+  api.fail.allowed = new Error("failedPrecondition");
+  await b.allow("ds9-a", ["pypi.org:443"]); assert.deepEqual(seen, [["pypi.org:443"]]);
+  await assert.rejects(backend.allow("ds9-a", ["pypi.org:443"], { restart: true }), /only sbx can change them/);
+});
+test("allow without the hook needs restart, then edits the policy and restarts", async () => {
+  await assert.rejects(backend.allow("ds9-a", ["pypi.org:443"]), (e: Ds9Error) => e.step === "allow" && /restart/.test(e.message));
+  api.policy = { policyId: "pol_1", hosts: ["example.com:443"] };
+  await backend.allow("ds9-a", ["pypi.org:443"], { restart: true });
+  assert.deepEqual(api.calls.slice(-3).map(c => c[0]), ["setPolicyHosts", "stop", "start"]);
+  assert.deepEqual(api.calls.at(-3)!.slice(1), ["pol_1", ["example.com:443", "pypi.org:443"]]);
+});
+test("allow on a sandbox with no policy of its own says why", async () => { api.policy = undefined; await assert.rejects(backend.allow("ds9-a", ["x.io:443"], { restart: true }), /no rules of its own/); });

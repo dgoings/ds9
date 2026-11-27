@@ -1,0 +1,24 @@
+import type { ExecResult } from "../types.ts";
+
+export interface CloudSandbox { id: string; displayName: string; status: string; createdAt?: string; expiresAt?: string } // id is "sandboxes/sbx_..."
+export interface CloudCreate {
+  displayName: string; kit?: string; image?: string; imageRef?: string; cpus: number; memoryMib: number;
+  timeoutMs: number; onTimeout: "stop" | "delete"; arch: "arm64" | "amd64"; secretIds: string[]; allowNetworks?: string[]; labels: Record<string, string>;
+}
+export interface CloudApi {
+  create(input: CloudCreate): Promise<CloudSandbox>; // resolves when the sandbox is running
+  list(): Promise<CloudSandbox[]>;
+  run(id: string, argv: string[], opts: { cwd?: string; env?: Record<string, string>; timeoutMs?: number }): Promise<ExecResult>; // truncated when the API cut the output
+  allowed(id: string): Promise<string[]>; // the hosts in force now. Throws once sbx has changed this sandbox's rules.
+  read(id: string, path: string): Promise<Uint8Array>;
+  write(id: string, path: string, data: Uint8Array): Promise<void>;
+  stop(id: string): Promise<void>; // resolves when stopped
+  start(id: string): Promise<void>; // resolves when running
+  renew(id: string, timeoutMs: number): Promise<void>;
+  remove(id: string): Promise<void>; // resolves when gone
+  networkMode(id: string): Promise<string>; // "allowAll" or "denyAll"
+  policyLog(id: string): Promise<{ resource: string; decision: string; count: number; reason?: string }[]>;
+  secrets(): Promise<{ id: string; displayName: string }[]>;
+  sandboxPolicy(id: string): Promise<{ policyId: string; hosts: string[] } | undefined>;
+  setPolicyHosts(policyId: string, hosts: string[]): Promise<void>;
+}
