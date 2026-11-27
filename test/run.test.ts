@@ -62,6 +62,18 @@ test("when exec throws and keep is set, the sandbox stays", async () => {
   await assert.rejects(ds9.run({ where: "local", name: "ds9-a", command: ["x"], keep: true }), /timed out/);
   assert.equal(local.calls.some(c => c[0] === "remove"), false);
 });
+test("a run whose command and cleanup both fail names the sandbox", async () => {
+  local.execAnswers = [...SETUP, new Ds9Error("exec", "timed out")];
+  local.fail.remove = new Error("busy");
+  await assert.rejects(ds9.run({ where: "local", name: "ds9-a", command: ["x"] }), (e: unknown) =>
+    e instanceof Ds9Error && e.step === "run" && /timed out/.test(e.message) && e.cause instanceof Ds9Error && JSON.stringify(e.leftBehind) === '["ds9-a"]');
+});
+test("a kept run whose command fails names the sandbox", async () => {
+  local.execAnswers = [...SETUP, new Ds9Error("exec", "timed out")];
+  await assert.rejects(ds9.run({ where: "local", name: "ds9-a", command: ["x"], keep: true }), (e: unknown) =>
+    e instanceof Ds9Error && e.step === "run" && /timed out/.test(e.message) && JSON.stringify(e.leftBehind) === '["ds9-a"]');
+  assert.equal(local.calls.some(c => c[0] === "remove"), false);
+});
 test("a failed removal still returns the result, marked kept", async () => {
   local.fail.remove = new Error("busy");
   const out = await ds9.run({ where: "local", name: "ds9-a", command: ["true"] });

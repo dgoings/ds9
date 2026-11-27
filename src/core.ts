@@ -254,19 +254,30 @@ export function makeDs9(deps: Deps): Ds9 {
       try { await sandbox.remove({ force: true }); return true; } catch { return false; }
     };
 
-    const before = await blockedNow();
-    const execOptions: ExecOptions = {};
-    if (cwd !== undefined) execOptions.cwd = cwd;
-    if (env !== undefined) execOptions.env = env;
-    if (timeoutMs !== undefined) execOptions.timeoutMs = timeoutMs;
+    // Everything after the create sits inside one try, so a throw anywhere still reaches the cleanup.
+    let removed = false;
     let result: ExecResult;
-    try { result = await sandbox.exec(command, execOptions); } catch (e) {
-      await discard();
-      throw e;
+    let blocked: NetworkEntry[];
+    try {
+      const before = await blockedNow();
+      const execOptions: ExecOptions = {};
+      if (cwd !== undefined) execOptions.cwd = cwd;
+      if (env !== undefined) execOptions.env = env;
+      if (timeoutMs !== undefined) execOptions.timeoutMs = timeoutMs;
+      result = await sandbox.exec(command, execOptions);
+      blocked = newlyBlocked(before, await blockedNow());
+    } catch (e) {
+      removed = await discard();
+      if (removed) throw e;
+      // Still there, because removal failed or keep is set: say which sandbox, since a generated name can't be found otherwise.
+      throw new Ds9Error("run", reason(e), {
+        cause: e,
+        leftBehind: [name],
+        ...(e instanceof Ds9Error && e.command !== undefined ? { command: e.command } : {}),
+      });
     }
-    const blocked = newlyBlocked(before, await blockedNow());
     if (logFailed) warnings.push(`couldn't read ${name}'s network log, so the refused hosts may be missing`);
-    const removed = await discard();
+    removed = await discard();
     if (keep !== true && !removed) warnings.push(`couldn't remove ${name}: it is still there`);
 
     const outcome: RunOutcome = { exitCode: result.exitCode, stdout: result.stdout, stderr: result.stderr, box: name, kept: !removed, blocked, warnings };
