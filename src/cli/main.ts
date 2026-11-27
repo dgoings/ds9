@@ -7,7 +7,11 @@ import { commands, UsageError, type Values } from "./commands.ts";
 import { dockerCredentials } from "./credentials.ts";
 import { errorJson, USAGE } from "./output.ts";
 
-export interface Io { stdout: (text: string) => void; stderr: (text: string) => void; cwd: string; env: Record<string, string | undefined>; ds9?: Ds9; now?: () => Date }
+export interface Io {
+  stdout: (text: string) => void; stderr: (text: string) => void; cwd: string; env: Record<string, string | undefined>; ds9?: Ds9; now?: () => Date;
+  // Aborted by the first SIGINT or SIGTERM during run or create.
+  signal?: AbortSignal;
+}
 
 export async function main(argv: string[], io: Io): Promise<number> {
   const usage = (why?: string): number => {
@@ -33,6 +37,11 @@ export async function main(argv: string[], io: Io): Promise<number> {
     if (e instanceof UsageError) return usage(e.message);
     if (e instanceof TypeError && /^ERR_PARSE_ARGS/.test((e as { code?: string }).code ?? "")) return usage(e.message);
     const message = e instanceof Error ? e.message : String(e);
+    if (e instanceof Ds9Error && e.step === "interrupted") {
+      if (values.json === true) io.stdout(errorJson(e));
+      else io.stderr(interruptedLine(e, values.cloud === true));
+      return 130;
+    }
     if (values.json === true) {
       io.stdout(e instanceof Ds9Error ? errorJson(e) : JSON.stringify({ ok: false, error: { step: "unknown", message, leftBehind: [] } }) + "\n");
     } else {
@@ -46,14 +55,26 @@ export async function main(argv: string[], io: Io): Promise<number> {
 // Commands that make a sandbox: an interrupt between the create and the end can leave one behind under a name never printed.
 export const interruptible = (command: string | undefined): boolean => command === "run" || command === "create";
 
-// What the first SIGINT or SIGTERM does during one of those: say so, and exit 130. Nothing is removed.
-export function interruptHandler(stderr: (text: string) => void, exit: (code: number) => void): () => void {
-  let seen = false;
+// The one line an interrupted run or create ends with.
+function interruptedLine(e: Ds9Error, cloud: boolean): string {
+  const left = e.leftBehind[0];
+  if (left !== undefined) return `ds9: interrupted. ${left} is still there: remove it with ds9 rm ${left} --force${cloud ? " --cloud" : ""}\n`;
+  const gone = /^interrupted: (\S+) was removed$/.exec(e.message);
+  return gone === null ? `ds9: ${e.message}\n` : `ds9: interrupted. Removed ${gone[1]}\n`;
+}
+
+// What SIGINT or SIGTERM does during one of those. The first asks the command to stop: it removes its sandbox
+// and its own ending prints what happened, so this prints nothing. A second is the way out of a removal that
+// hangs: it says a sandbox may be left behind and exits 130 at once.
+export function interruptHandler(controller: AbortController, stderr: (text: string) => void, exit: (code: number) => void): () => void {
+  let seen = 0;
   return () => {
-    if (seen) return;
-    seen = true;
-    stderr("ds9: interrupted. A sandbox may be left behind: run ds9 ls\n");
-    exit(130);
+    seen += 1;
+    if (seen === 1) controller.abort();
+    else if (seen === 2) {
+      stderr("ds9: interrupted. A sandbox may be left behind: run ds9 ls\n");
+      exit(130);
+    }
   };
 }
 
@@ -63,17 +84,21 @@ async function dockerOptions(io: Io): Promise<{ docker?: { username: string; tok
 }
 
 if (import.meta.main) {
-  if (interruptible(process.argv[2])) {
-    const onSignal = interruptHandler(s => { process.stderr.write(s); }, code => { process.stderr.write("", () => process.exit(code)); });
-    process.on("SIGINT", onSignal);
-    process.on("SIGTERM", onSignal);
-  }
-  const code = await main(process.argv.slice(2), {
+  const io: Io = {
     stdout: s => { process.stdout.write(s); },
     stderr: s => { process.stderr.write(s); },
     cwd: process.cwd(),
     env: process.env,
-  });
+  };
+  // Other commands keep the default: a signal ends them.
+  if (interruptible(process.argv[2])) {
+    const controller = new AbortController();
+    const onSignal = interruptHandler(controller, s => { process.stderr.write(s); }, code => { process.stderr.write("", () => process.exit(code)); });
+    process.on("SIGINT", onSignal);
+    process.on("SIGTERM", onSignal);
+    io.signal = controller.signal;
+  }
+  const code = await main(process.argv.slice(2), io);
   // Let what was written reach a pipe before the process ends.
   await Promise.all([process.stdout, process.stderr].map(s => new Promise<void>(done => s.write("", () => done()))));
   process.exit(code);

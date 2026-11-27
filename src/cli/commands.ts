@@ -78,6 +78,7 @@ function createOptions(p: Parsed): CreateOptions {
   if (flag(v, "restricted")) o.network = "restricted";
   const allow = many(v, "allow"); if (allow !== undefined) o.allow = allow;
   const arch = oneOf(v, "arch", ["arm64", "amd64"]); if (arch !== undefined) o.arch = arch;
+  if (p.io.signal !== undefined) o.signal = p.io.signal;
   return o;
 }
 

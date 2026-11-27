@@ -103,7 +103,8 @@ Flags: `--cloud`, `--name`, `--base` (default `claude`), `--kit`, `--repo`,
 `--arch arm64|amd64`. Without `--name` the name is `ds9-<repo or folder>-<5
 letters or digits>`. A cloud sandbox always has a time limit: `8h` unless you
 say, and `stop` when it runs out. `--repo` and `--upload` are exclusive, and
-`--ref` needs `--repo`. A failed create removes the sandbox it made.
+`--ref` needs `--repo`. A failed create removes the sandbox it made, and so
+does Ctrl-C (see "Ctrl-C" under `ds9 run`).
 
 `--upload DIR` reads the project file, `.ds9/sandbox.json`, from `DIR` or from
 the nearest folder above it, up to the top of the checkout (the folder with
@@ -141,6 +142,15 @@ a backup.
 ```
 
 `truncated:true` appears when the output was cut at the size limit.
+
+**Ctrl-C** (or SIGTERM) during `ds9 run` or `ds9 create` removes the sandbox,
+without a backup, and exits 130 with `ds9: interrupted. Removed <name>`. With
+`--keep` the sandbox is left, and the line names it with the command that
+removes it (`ds9 rm <name> --force`). A Ctrl-C before the sandbox is made
+says `ds9: interrupted before a sandbox was made`. A second Ctrl-C stops
+waiting for the removal and exits 130 at once; the sandbox may then be left
+(`ds9 ls` shows it). With `--json` the one line is the error object, with
+step `interrupted`.
 
 ### `ds9 exec <box> -- <cmd>`
 

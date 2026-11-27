@@ -57,7 +57,7 @@ class FakeDs9 {
     return this.box({ name, where: where ?? "local", id: "1", status: this.status });
   };
   list = async () => this.listed;
-  run = async (o: RunOptions): Promise<RunOutcome> => { this.ran.push(o); return this.runOutcome; };
+  run = async (o: RunOptions): Promise<RunOutcome> => { if (this.fail) throw this.fail; this.ran.push(o); return this.runOutcome; };
   saveNetwork = async (_box: Box, dir: string) => { this.saved.push(dir); return { added: ["pypi.org:443"] }; };
 }
 
@@ -283,12 +283,51 @@ test("credentials come from the environment first, then the keychain, then nothi
   assert.equal(await dockerCredentials({}, linux.run, "linux"), undefined);
   assert.equal(linux.calls.length, 0);
 });
-test("an interrupted run or create says a sandbox may be left behind, and exits 130 once", () => {
+test("run and create pass the signal to the library", async () => {
+  const signal = new AbortController().signal;
+  await main(["run", "--no-upload", "--", "true"], { ...t, signal });
+  await main(["create"], { ...t, signal });
+  assert.equal(t.ds9.ran[0]!.signal, signal);
+  assert.equal(t.ds9.created[0]!.signal, signal);
+});
+test("an interrupted run exits 130 with one line saying the sandbox was removed", async () => {
+  t.ds9.fail = new Ds9Error("interrupted", "interrupted: ds9-a was removed");
+  assert.equal(await main(["run", "--no-upload", "--", "true"], t), 130);
+  assert.equal(t.err, "ds9: interrupted. Removed ds9-a\n");
+  assert.equal(t.out, "");
+});
+test("an interrupted run with --json is one JSON line", async () => {
+  t.ds9.fail = new Ds9Error("interrupted", "interrupted: ds9-a is still there", { leftBehind: ["ds9-a"] });
+  assert.equal(await main(["run", "--no-upload", "--json", "--", "true"], t), 130);
+  assert.equal(t.out.trim().includes("\n"), false);
+  assert.deepEqual(JSON.parse(t.out), { ok: false, error: { step: "interrupted", message: "interrupted: ds9-a is still there", leftBehind: ["ds9-a"] } });
+  assert.equal(t.err, "");
+});
+test("a sandbox an interrupt left says how to remove it, with --cloud for a cloud one", async () => {
+  t.ds9.fail = new Ds9Error("interrupted", "interrupted: ds9-a is still there", { leftBehind: ["ds9-a"] });
+  assert.equal(await main(["run", "--no-upload", "--keep", "--", "true"], t), 130);
+  assert.equal(await main(["create", "--cloud"], t), 130);
+  assert.equal(t.err,
+    "ds9: interrupted. ds9-a is still there: remove it with ds9 rm ds9-a --force\n" +
+    "ds9: interrupted. ds9-a is still there: remove it with ds9 rm ds9-a --force --cloud\n");
+});
+test("an interrupt before anything was made says so", async () => {
+  t.ds9.fail = new Ds9Error("interrupted", "interrupted before a sandbox was made");
+  assert.equal(await main(["create"], t), 130);
+  assert.equal(t.err, "ds9: interrupted before a sandbox was made\n");
+});
+test("the first signal during run or create only aborts; a second says a sandbox may be left behind and exits 130", () => {
   assert.deepEqual(["run", "create", "exec", "rm", "ls"].map(interruptible), [true, true, false, false, false]);
+  const controller = new AbortController();
   let err = "";
   const exits: number[] = [];
-  const handle = interruptHandler(s => { err += s; }, code => { exits.push(code); });
-  handle(); handle();
+  const handle = interruptHandler(controller, s => { err += s; }, code => { exits.push(code); });
+  handle();
+  assert.equal(controller.signal.aborted, true);
+  assert.deepEqual([err, exits], ["", []]);
+  handle();
   assert.equal(err, "ds9: interrupted. A sandbox may be left behind: run ds9 ls\n");
+  assert.deepEqual(exits, [130]);
+  handle();
   assert.deepEqual(exits, [130]);
 });
