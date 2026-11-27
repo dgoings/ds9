@@ -7,7 +7,7 @@
   "bin": { "ds9": "./dist/cli/main.js" },
   "exports": { ".": "./dist/index.js", "./cloud": "./dist/cloud/index.js" },
   "scripts": {
-    "test": "node --test \"test/*.test.ts\"",
+    "test": "node --test \"test/*.test.ts\" \"test/live/*.test.ts\"",
     "test:live": "DS9_LIVE=1 node --test \"test/live/*.test.ts\"",
     "typecheck": "tsc --noEmit",
     "build": "tsc -p tsconfig.build.json"
