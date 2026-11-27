@@ -31,7 +31,7 @@ export interface Ds9 {
 }
 
 const REPO = /^[\w.-]+\/[\w.-]+$/;
-const LAPTOP = new Set(["localhost", "host.docker.internal"]);
+export const LAPTOP = new Set(["localhost", "host.docker.internal"]);
 const reason = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 const byName = (a: BoxInfo, b: BoxInfo): number => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
 const other = (where: Where): Where => (where === "local" ? "cloud" : "local");
@@ -167,7 +167,10 @@ export function makeDs9(deps: Deps): Ds9 {
     create, get, list,
     // Task 8 fills this in.
     async run() { throw new Ds9Error("run", "ds9.run is not implemented yet"); },
-    // Task 7 fills this in.
-    async saveNetwork() { throw new Ds9Error("net", "ds9.saveNetwork is not implemented yet"); },
+    async saveNetwork(box, dir) {
+      if (deps.saveAllow === undefined) throw new Ds9Error("save", "this entry can't write a project file");
+      const { added } = await deps.saveAllow(dir, (await box.network.reached()).map(e => e.host));
+      return { added };
+    },
   };
 }

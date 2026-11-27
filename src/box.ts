@@ -1,5 +1,6 @@
+import { LAPTOP } from "./core.ts";
 import { Ds9Error } from "./errors.ts";
-import { parseDuration } from "./units.ts";
+import { hostName, normalizeHost, parseDuration } from "./units.ts";
 import type { Backend, BoxInfo, ExecOptions, ExecResult, NetworkEntry } from "./types.ts";
 
 export const WORKDIR = "/home/agent/workspace";
@@ -32,9 +33,16 @@ export class Box {
   readonly network = {
     reached: async (): Promise<NetworkEntry[]> => (await this.backend.networkLog(this.info.name)).reached,
     blocked: async (): Promise<NetworkEntry[]> => (await this.backend.networkLog(this.info.name)).blocked,
-    // Task 7 fills this in.
-    allow: async (_hosts: string[], _opts?: { restart?: boolean }): Promise<void> => {
-      throw new Ds9Error("network", "box.network.allow is not implemented yet");
+    allow: async (hosts: string[], opts?: { restart?: boolean }): Promise<void> => {
+      const { name, where, network } = this.info;
+      const wanted = hosts.map(normalizeHost);
+      if (where === "local" && network === "open") {
+        const laptop = wanted.find(h => LAPTOP.has(hostName(h)));
+        if (laptop !== undefined) {
+          throw new Ds9Error("allow", `${laptop} is on the laptop, and ${name} is open, so it can't reach the laptop. Create a restricted sandbox for this: --restricted --allow ${laptop}`);
+        }
+      }
+      await this.backend.allow(name, wanted, opts);
     },
   };
 
