@@ -134,6 +134,8 @@ export function makeDs9(deps: Deps): Ds9 {
 
     // Set once the backend is asked to make the sandbox: from then on an interrupt removes it.
     let made: string | undefined;
+    // Set when the backend's create rejected: after an interrupt, whether anything is this call's to remove is then checked.
+    let createFailed = false;
     // One removal however many paths ask for it: a step's own cleanup and the interrupt's share it.
     let removal: Promise<boolean> | undefined;
     const discard = (): Promise<boolean> => (removal ??= removeSure(() => backend.remove(made!), backend, made!));
@@ -200,7 +202,8 @@ export function makeDs9(deps: Deps): Ds9 {
       };
       // Not raced: the removal must not run before the sandbox exists. A create that rejects may still have made one.
       made = name;
-      const info = await backend.create(spec);
+      let info: BoxInfo;
+      try { info = await backend.create(spec); } catch (e) { createFailed = true; throw e; }
       if (aborted(signal)) throw new Stop();
       if (network === "open" && info.network === "restricted") {
         warnings.push(`asked for an open network, but the Docker account's default policy isn't Open, so ${name} is restricted`);
@@ -228,8 +231,23 @@ export function makeDs9(deps: Deps): Ds9 {
     } catch (e) {
       if (!aborted(signal)) throw e;
       if (made === undefined) throw notMade();
+      if (createFailed) await whoseIsIt(backend, made, options.name !== undefined);
       throw interrupted(made, keep ? false : await discard());
     }
+  }
+
+  // After an interrupted create that rejected: returns when the sandbox is this call's to clean up, else throws.
+  // A generated name is nobody else's, so a sandbox under it is this call's half-made one. A given name may be
+  // another call's, so it is never removed then.
+  async function whoseIsIt(backend: Backend, name: string, given: boolean): Promise<void> {
+    let listed: boolean | undefined;
+    try { listed = (await backend.list()).some(b => b.name === name); } catch { listed = undefined; }
+    if (listed === false) throw notMade();
+    if (!given) return;
+    throw new Ds9Error("interrupted", listed
+      ? `interrupted: creating ${name} failed, and a sandbox named ${name} exists. It was not removed, because another call may have made it`
+      : `interrupted: creating ${name} failed, and DS9 couldn't check whether a sandbox named ${name} exists`,
+    { leftBehind: [name] });
   }
 
   // Cloud workers have no Git identity. Give one, but never replace one. A failure here keeps the sandbox.

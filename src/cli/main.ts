@@ -60,11 +60,13 @@ export async function main(argv: string[], io: Io): Promise<number> {
 export const interruptible = (command: string | undefined): boolean => command === "run" || command === "create";
 
 // The one line an interrupted run or create ends with.
+// Any other interrupt (one whose create failed) is its message, and what it left behind.
 function interruptedLine(e: Ds9Error, cloud: boolean): string {
-  const left = e.leftBehind[0];
-  if (left !== undefined) return `ds9: interrupted. ${left} is still there: remove it with ds9 rm ${left} --force${cloud ? " --cloud" : ""}\n`;
+  const there = /^interrupted: (\S+) is still there$/.exec(e.message);
+  if (there !== null) return `ds9: interrupted. ${there[1]} is still there: remove it with ds9 rm ${there[1]} --force${cloud ? " --cloud" : ""}\n`;
   const gone = /^interrupted: (\S+) was removed$/.exec(e.message);
-  return gone === null ? `ds9: ${e.message}\n` : `ds9: interrupted. Removed ${gone[1]}\n`;
+  if (gone !== null) return `ds9: interrupted. Removed ${gone[1]}\n`;
+  return `ds9: ${e.message}\n` + (e.leftBehind.length > 0 ? `Left behind: ${e.leftBehind.join(", ")}\n` : "");
 }
 
 // What SIGINT or SIGTERM does during one of those. The first asks the command to stop: it removes its sandbox

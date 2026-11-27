@@ -50,13 +50,75 @@ test("create aborted while the backend's create is in flight waits for it, then 
   assert.deepEqual(local.calls.at(-1), ["remove", "ds9-a"]);
 });
 
-test("a backend create that rejects after the abort is still followed by a removal", async () => {
+const notMade = interrupted("interrupted before a sandbox was made", []);
+const createdName = (): string => (local.calls.find(c => c[0] === "create")![1] as { name: string }).name;
+const box = (name: string) => ({ name, where: "local" as const, id: name, status: "running" as const, network: "open" as const });
+
+test("a backend create that rejects after the abort, with no sandbox listed, made nothing and removes nothing", async () => {
   const h = local.hold("create");
   const p = ds9.create({ where: "local", name: "ds9-a", signal: ctl.signal });
   await h.reached;
   ctl.abort();
   h.release(new Error("sbx create exited 130"));
-  await assert.rejects(p, removed);
+  await assert.rejects(p, notMade);
+  assert.equal(removes(), 0);
+});
+
+test("the same with keep: made nothing, and nothing is named", async () => {
+  const h = local.hold("create");
+  const p = ds9.run({ where: "local", name: "ds9-a", command: ["npm", "test"], keep: true, signal: ctl.signal });
+  await h.reached;
+  ctl.abort();
+  h.release(new Error("sbx create exited 130"));
+  await assert.rejects(p, notMade);
+  assert.equal(removes(), 0);
+});
+
+test("a given name whose create rejects after the abort, while a sandbox of that name is listed, is not removed", async () => {
+  const h = local.hold("create");
+  const p = ds9.create({ where: "local", name: "ds9-a", signal: ctl.signal });
+  await h.reached;
+  local.boxes.push(box("ds9-a"));   // another call made it
+  ctl.abort();
+  h.release(new Error("ds9-a already exists"));
+  await assert.rejects(p, interrupted(
+    "interrupted: creating ds9-a failed, and a sandbox named ds9-a exists. It was not removed, because another call may have made it", ["ds9-a"]));
+  assert.equal(removes(), 0);
+});
+
+test("a generated name whose create rejects after the abort, while that name is listed, is removed", async () => {
+  const h = local.hold("create");
+  const p = ds9.create({ where: "local", signal: ctl.signal });
+  await h.reached;
+  const name = createdName();
+  local.boxes.push(box(name));   // half made by this call
+  ctl.abort();
+  h.release(new Error("sbx create exited 130"));
+  await assert.rejects(p, interrupted(`interrupted: ${name} was removed`, []));
+  assert.deepEqual(local.calls.filter(c => c[0] === "remove"), [["remove", name]]);
+});
+
+test("a given name whose create rejects after the abort, when the list can't be read, is not removed", async () => {
+  const h = local.hold("create");
+  const p = ds9.create({ where: "local", name: "ds9-a", signal: ctl.signal });
+  await h.reached;
+  local.fail.list = new Error("sbx ls failed");
+  ctl.abort();
+  h.release(new Error("sbx create exited 130"));
+  await assert.rejects(p, interrupted(
+    "interrupted: creating ds9-a failed, and DS9 couldn't check whether a sandbox named ds9-a exists", ["ds9-a"]));
+  assert.equal(removes(), 0);
+});
+
+test("a generated name whose create rejects after the abort, when the list can't be read, is still removed", async () => {
+  const h = local.hold("create");
+  const p = ds9.create({ where: "local", signal: ctl.signal });
+  await h.reached;
+  const name = createdName();
+  local.fail.list = new Error("sbx ls failed");
+  ctl.abort();
+  h.release(new Error("sbx create exited 130"));
+  await assert.rejects(p, interrupted(`interrupted: ${name} was removed`, []));
   assert.equal(removes(), 1);
 });
 

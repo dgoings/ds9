@@ -149,8 +149,12 @@ a backup.
 **Ctrl-C** (or SIGTERM) during `ds9 run` or `ds9 create` removes the sandbox,
 without a backup, and exits 130 with `ds9: interrupted. Removed <name>`. With
 `--keep` the sandbox is left, and the line names it with the command that
-removes it (`ds9 rm <name> --force`). A Ctrl-C before the sandbox is made
-says `ds9: interrupted before a sandbox was made`. A second Ctrl-C stops
+removes it (`ds9 rm <name> --force`); so does the line when the removal
+fails. A Ctrl-C before the sandbox is made, or one that stops `sbx create`
+before it made anything, says `ds9: interrupted before a sandbox was made`.
+A `--name` you gave is never removed when the create itself failed and a
+sandbox of that name exists, since another call may have made it: the line
+says so and names it under `Left behind:`. A second Ctrl-C stops
 waiting for the removal and exits 130 at once; the sandbox may then be left
 (`ds9 ls` shows it). With `--json` the one line is the error object, with
 step `interrupted`.

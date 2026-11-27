@@ -9,7 +9,8 @@ import { Ds9Error } from "../src/errors.ts";
 import type { Box } from "../src/box.ts";
 import type { CreateOptions, Ds9, RunOptions, RunOutcome } from "../src/core.ts";
 import type { BoxInfo, ExecOptions, ExecResult, NetworkEntry, Where } from "../src/types.ts";
-import { FakeRunner } from "./fakes.ts";
+import { makeDs9 } from "../src/core.ts";
+import { FakeBackend, FakeRunner } from "./fakes.ts";
 import { USAGE } from "../src/cli/output.ts";
 
 class FakeDs9 {
@@ -343,6 +344,47 @@ test("an interrupt before anything was made says so", async () => {
   t.ds9.fail = new Ds9Error("interrupted", "interrupted before a sandbox was made");
   assert.equal(await main(["create"], t), 130);
   assert.equal(t.err, "ds9: interrupted before a sandbox was made\n");
+});
+// The library's own messages, not ones built here, so a change in its wording shows up.
+// `during` runs while the backend's create is held, just before the abort; `release` is what that create rejects with.
+async function interruptedCreate(during: (local: FakeBackend) => void, release?: Error): Promise<{ code: number; err: string; removes: number }> {
+  const local = new FakeBackend("local");
+  const ctl = new AbortController();
+  const h = local.hold("create");
+  const p = main(["create", "--name", "ds9-a"], { ...t, ds9: makeDs9({ local }), signal: ctl.signal });
+  await h.reached;
+  during(local);
+  ctl.abort();
+  h.release(release);
+  const code = await p;
+  return { code, err: t.err, removes: local.calls.filter(c => c[0] === "remove").length };
+}
+test("an interrupted create through the real library prints the removed line", async () => {
+  assert.deepEqual(await interruptedCreate(() => {}), { code: 130, err: "ds9: interrupted. Removed ds9-a\n", removes: 1 });
+});
+test("an interrupted create through the real library whose removal fails prints the still-there line", async () => {
+  assert.deepEqual(await interruptedCreate(local => { local.fail.remove = new Error("busy"); }),
+    { code: 130, err: "ds9: interrupted. ds9-a is still there: remove it with ds9 rm ds9-a --force\n", removes: 1 });
+});
+test("an interrupted create through the real library whose create failed and made nothing says so", async () => {
+  assert.deepEqual(await interruptedCreate(() => {}, new Error("sbx create exited 130")),
+    { code: 130, err: "ds9: interrupted before a sandbox was made\n", removes: 0 });
+});
+test("an interrupted create of a given name that another call made prints the message and what is left behind", async () => {
+  const other = { name: "ds9-a", where: "local", id: "x", status: "running", network: "open" } as const;
+  assert.deepEqual(await interruptedCreate(local => { local.boxes.push(other); }, new Error("ds9-a already exists")), {
+    code: 130,
+    err: "ds9: interrupted: creating ds9-a failed, and a sandbox named ds9-a exists. It was not removed, because another call may have made it\n" +
+      "Left behind: ds9-a\n",
+    removes: 0,
+  });
+});
+test("an interrupted create of a given name that couldn't be checked prints the message and what is left behind", async () => {
+  assert.deepEqual(await interruptedCreate(local => { local.fail.list = new Error("sbx ls failed"); }, new Error("sbx create exited 130")), {
+    code: 130,
+    err: "ds9: interrupted: creating ds9-a failed, and DS9 couldn't check whether a sandbox named ds9-a exists\nLeft behind: ds9-a\n",
+    removes: 0,
+  });
 });
 test("the first signal during run or create only aborts; a second says a sandbox may be left behind and exits 130", () => {
   assert.deepEqual(["run", "create", "exec", "rm", "ls"].map(interruptible), [true, true, false, false, false]);
