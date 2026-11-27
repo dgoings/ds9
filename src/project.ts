@@ -1,5 +1,5 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { lstat, mkdir, readFile, writeFile } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
 import { Ds9Error } from "./errors.ts";
 import { normalizeHost } from "./units.ts";
 import type { Project } from "./types.ts";
@@ -43,22 +43,47 @@ function filePath(dir: string): string {
   return join(dir, ".ds9", "sandbox.json");
 }
 
-export async function readProject(dir: string): Promise<Project> {
-  let text: string;
-  try { text = await readFile(filePath(dir), "utf8"); } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === "ENOENT") return parseProject(undefined);
+// The text of the project file in `dir`, or undefined when there is none.
+async function readIn(dir: string): Promise<string | undefined> {
+  try { return await readFile(filePath(dir), "utf8"); } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     throw new Ds9Error("project", `cannot read ${filePath(dir)}`, { cause: e });
   }
-  return parseProject(text);
 }
 
+// The folders a project file is looked for in: `dir`, then each folder above it up to the first one with a
+// `.git` (a folder or a file). With no `.git` anywhere above, only `dir`.
+async function searched(dir: string): Promise<string[]> {
+  const chain: string[] = [];
+  for (let d = resolve(dir); ; d = dirname(d)) {
+    chain.push(d);
+    if (await lstat(join(d, ".git")).then(() => true, () => false)) return chain;
+    if (dirname(d) === d) return [resolve(dir)];
+  }
+}
+
+// The nearest project file and the folder that holds its `.ds9`, which is where a `./` kit is resolved.
+// With no file, the empty project and `dir`.
+export async function findProject(dir: string): Promise<{ dir: string; project: Project }> {
+  for (const d of await searched(dir)) {
+    const text = await readIn(d);
+    if (text !== undefined) return { dir: d, project: parseProject(text) };
+  }
+  return { dir, project: parseProject(undefined) };
+}
+
+export async function readProject(dir: string): Promise<Project> {
+  return (await findProject(dir)).project;
+}
+
+// Updates the project file `findProject` finds; with none, writes a new one in `dir`.
 export async function saveAllow(dir: string, hosts: string[]): Promise<{ added: string[]; project: Project }> {
-  const current = await readProject(dir);
+  const { dir: home, project: current } = await findProject(dir);
   const have = new Set(current.allow);
   const wanted = [...new Set(hosts.map(normalizeHost).filter((h) => h !== "**"))];
   const added = wanted.filter((h) => !have.has(h)).sort();
   const project: Project = { kits: current.kits, network: "restricted", allow: [...new Set([...current.allow, ...wanted])].sort() };
-  await mkdir(join(dir, ".ds9"), { recursive: true });
-  await writeFile(filePath(dir), JSON.stringify(project, null, 2) + "\n");
+  await mkdir(join(home, ".ds9"), { recursive: true });
+  await writeFile(filePath(home), JSON.stringify(project, null, 2) + "\n");
   return { added, project };
 }

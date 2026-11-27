@@ -4,7 +4,7 @@ import type { CloudApi } from "./cloud/api.ts";
 import { sdkApi } from "./cloud/sdk.ts";
 import { SbxBackend } from "./local/sbx.ts";
 import { check, spawnRunner, type Runner } from "./proc.ts";
-import { readProject, saveAllow } from "./project.ts";
+import { findProject, saveAllow } from "./project.ts";
 import { snapshot } from "./snapshot.ts";
 import { resolve } from "node:path";
 
@@ -34,7 +34,7 @@ export function createDs9(options: Ds9Options = {}): Ds9 {
         },
       }),
     }),
-    project: readProject,
+    project: findProject,
     saveAllow,
     gitIdentity: () => machineGitIdentity(runner),
     kitPath: (dir, entry) => resolve(dir, entry),

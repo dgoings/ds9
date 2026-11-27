@@ -22,7 +22,8 @@ export interface RunOutcome {
 
 export interface Deps {
   local?: Backend; cloud?: Backend;
-  project?: (dir: string) => Promise<Project>;
+  // The project file for an upload folder, and the folder that holds its `.ds9`, which `./` kits are resolved against.
+  project?: (dir: string) => Promise<{ dir: string; project: Project }>;
   snapshot?: (dir: string) => Promise<Uint8Array>;
   kitPath?: (dir: string, entry: string) => string;
   gitIdentity?: () => Promise<GitIdentity | undefined>;
@@ -93,12 +94,13 @@ export function makeDs9(deps: Deps): Ds9 {
     }
 
     let project: Project | undefined;
-    if (options.upload !== undefined && deps.project !== undefined) project = await deps.project(options.upload);
+    let projectDir: string | undefined;
+    if (options.upload !== undefined && deps.project !== undefined) ({ dir: projectDir, project } = await deps.project(options.upload));
     const network: Network = options.network ?? project?.network ?? "open";
     const allow = [...new Set([...(project?.allow ?? []), ...(options.allow ?? [])].map(normalizeHost))];
     const kits = [
       ...(project?.kits ?? []).map(entry =>
-        entry.startsWith("./") && deps.kitPath !== undefined && options.upload !== undefined ? deps.kitPath(options.upload, entry) : entry),
+        entry.startsWith("./") && deps.kitPath !== undefined && projectDir !== undefined ? deps.kitPath(projectDir, entry) : entry),
       ...(options.kits ?? []),
     ];
     if (network === "restricted" && options.repo !== undefined && !allow.includes("github.com:443")) allow.push("github.com:443");

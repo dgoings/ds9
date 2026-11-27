@@ -1,9 +1,13 @@
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { makeDs9, type Ds9 } from "../src/core.ts";
+import { createDs9 } from "../src/index.ts";
 import { Ds9Error } from "../src/errors.ts";
 import type { BoxInfo, CreateSpec, ExecOptions, Where } from "../src/types.ts";
-import { FakeBackend } from "./fakes.ts";
+import { FakeBackend, FakeRunner } from "./fakes.ts";
 
 const info = (name: string, where: Where, status: BoxInfo["status"]): BoxInfo => ({ name, where, id: name, status });
 const createSpec = (b: FakeBackend): CreateSpec => b.calls.find(c => c[0] === "create")![1] as CreateSpec;
@@ -19,7 +23,7 @@ beforeEach(() => {
 
 const projectDeps = () => ({
   local,
-  project: async () => ({ kits: ["./.ds9/kit", "org/kit:1"], network: "restricted" as const, allow: ["pypi.org:443"] }),
+  project: async (dir: string) => ({ dir, project: { kits: ["./.ds9/kit", "org/kit:1"], network: "restricted" as const, allow: ["pypi.org:443"] } }),
   kitPath: (d: string, e: string) => d + "/" + e.slice(2),
   snapshot: async () => new Uint8Array(),
 });
@@ -69,6 +73,18 @@ test("the project file sets network, allow and kits; options win and add", async
   await ds9.create({ where: "local", name: "ds9-a", upload: "/src/app", allow: ["Example.org"], kits: ["./extra"] });
   const spec = createSpec(local);
   assert.equal(spec.network, "restricted"); assert.deepEqual(spec.allow, ["pypi.org:443", "example.org:443"]); assert.deepEqual(spec.kits, ["/src/app/.ds9/kit", "org/kit:1", "./extra"]);
+});
+// The wiring createDs9 makes: a real project file at the top of a checkout, an upload from a folder below it.
+test("an upload from a subfolder of a restricted project is restricted with the project's hosts", async () => {
+  const repo = mkdtempSync(join(tmpdir(), "ds9-core-"));
+  try {
+    mkdirSync(join(repo, ".git")); mkdirSync(join(repo, ".ds9")); mkdirSync(join(repo, "packages/a"), { recursive: true });
+    writeFileSync(join(repo, ".ds9/sandbox.json"), '{"network":"restricted","allow":["pypi.org"]}');
+    const fake = new FakeRunner();
+    await createDs9({ runner: fake.run }).create({ where: "local", name: "ds9-a", upload: join(repo, "packages/a") });
+    const sbx = fake.calls.map(c => c.argv.join(" ")).filter(a => a.startsWith("sbx policy"));
+    assert.deepEqual(sbx, ["sbx policy allow network --sandbox ds9-a pypi.org:443"]);
+  } finally { rmSync(repo, { recursive: true, force: true }); }
 });
 test("network: open in the options overrides a restricted project", async () => {
   const ds9 = makeDs9(projectDeps());
