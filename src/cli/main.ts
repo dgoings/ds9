@@ -43,12 +43,31 @@ export async function main(argv: string[], io: Io): Promise<number> {
   }
 }
 
+// Commands that make a sandbox: an interrupt between the create and the end can leave one behind under a name never printed.
+export const interruptible = (command: string | undefined): boolean => command === "run" || command === "create";
+
+// What the first SIGINT or SIGTERM does during one of those: say so, and exit 130. Nothing is removed.
+export function interruptHandler(stderr: (text: string) => void, exit: (code: number) => void): () => void {
+  let seen = false;
+  return () => {
+    if (seen) return;
+    seen = true;
+    stderr("ds9: interrupted. A sandbox may be left behind: run ds9 ls\n");
+    exit(130);
+  };
+}
+
 async function dockerOptions(io: Io): Promise<{ docker?: { username: string; token: string } }> {
   const docker = await dockerCredentials(io.env, spawnRunner);
   return docker === undefined ? {} : { docker };
 }
 
 if (import.meta.main) {
+  if (interruptible(process.argv[2])) {
+    const onSignal = interruptHandler(s => { process.stderr.write(s); }, code => { process.stderr.write("", () => process.exit(code)); });
+    process.on("SIGINT", onSignal);
+    process.on("SIGTERM", onSignal);
+  }
   const code = await main(process.argv.slice(2), {
     stdout: s => { process.stdout.write(s); },
     stderr: s => { process.stderr.write(s); },

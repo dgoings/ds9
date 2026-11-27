@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { main, type Io } from "../src/cli/main.ts";
+import { interruptHandler, interruptible, main, type Io } from "../src/cli/main.ts";
 import { dockerCredentials } from "../src/cli/credentials.ts";
 import { Ds9Error } from "../src/errors.ts";
 import type { Box } from "../src/box.ts";
@@ -282,4 +282,13 @@ test("credentials come from the environment first, then the keychain, then nothi
   const linux = new FakeRunner();
   assert.equal(await dockerCredentials({}, linux.run, "linux"), undefined);
   assert.equal(linux.calls.length, 0);
+});
+test("an interrupted run or create says a sandbox may be left behind, and exits 130 once", () => {
+  assert.deepEqual(["run", "create", "exec", "rm", "ls"].map(interruptible), [true, true, false, false, false]);
+  let err = "";
+  const exits: number[] = [];
+  const handle = interruptHandler(s => { err += s; }, code => { exits.push(code); });
+  handle(); handle();
+  assert.equal(err, "ds9: interrupted. A sandbox may be left behind: run ds9 ls\n");
+  assert.deepEqual(exits, [130]);
 });
