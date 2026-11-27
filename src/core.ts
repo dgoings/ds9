@@ -1,7 +1,7 @@
 import { Box, WORKDIR } from "./box.ts";
 import { Ds9Error } from "./errors.ts";
 import { generateName, validateName } from "./names.ts";
-import { hostName, normalizeHost, parseDuration } from "./units.ts";
+import { hostName, LAPTOP, normalizeHost, parseDuration } from "./units.ts";
 import type { Backend, BoxInfo, CreateSpec, ExecOptions, ExecResult, Network, Project, Where } from "./types.ts";
 
 export { WORKDIR };
@@ -34,7 +34,6 @@ export interface Ds9 {
 }
 
 const REPO = /^[\w.-]+\/[\w.-]+$/;
-export const LAPTOP = new Set(["localhost", "host.docker.internal"]);
 const reason = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 const byName = (a: BoxInfo, b: BoxInfo): number => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
 const other = (where: Where): Where => (where === "local" ? "cloud" : "local");

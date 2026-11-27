@@ -1,7 +1,6 @@
 import { backUp } from "./backup.ts";
-import { LAPTOP } from "./core.ts";
 import { Ds9Error } from "./errors.ts";
-import { hostName, normalizeHost, parseDuration } from "./units.ts";
+import { hostName, LAPTOP, normalizeHost, parseDuration } from "./units.ts";
 import type { Backend, BoxInfo, ExecOptions, ExecResult, NetworkEntry } from "./types.ts";
 
 export const WORKDIR = "/home/agent/workspace";

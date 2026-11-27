@@ -1,6 +1,8 @@
 import { Ds9Error } from "./errors.ts";
 
 const DURATION = /^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$/;
+// Names that mean the laptop itself, as seen from a sandbox.
+export const LAPTOP = new Set(["localhost", "host.docker.internal"]);
 const HOST = /^[a-z0-9*][a-z0-9.*-]*(:\d{1,5})?$/;
 
 export function parseDuration(text: string): number {
