@@ -22,8 +22,8 @@ sandbox; `--upload` copies one in.
 What waits for the next plan, and what to know until then:
 
 - **A project with kits can't be created in the cloud yet.** The cloud can't
-  build a kit. Build a template on the laptop first and pass its name as
-  `--base`.
+  build a kit, and this version has no command that builds a template from
+  one to pass as `--base`. That comes with the next plan.
 - **Allowing a host in the cloud needs `sbx` signed in to the token's Docker
   account,** or `--restart`. With `sbx`, the rule takes effect at once. With
   `--restart` the sandbox is stopped and started again (about a minute), which
@@ -84,9 +84,10 @@ Docker account as the token.
 ## Commands
 
 Every command takes `--json`, which prints exactly one line of JSON on stdout.
-Progress and warnings go to stderr. `--cloud` picks the cloud for commands that
-name an existing sandbox; without it DS9 looks on the laptop first, then in the
-cloud. `create` and `run` are on the laptop unless you give `--cloud`.
+Warnings go to stderr. There is no progress output: `ds9 run` and `ds9 exec`
+print nothing until the command ends. `--cloud` picks the cloud for commands
+that name an existing sandbox; without it DS9 looks on the laptop first, then
+in the cloud. `create` and `run` are on the laptop unless you give `--cloud`.
 
 ### `ds9 create`
 
@@ -101,8 +102,19 @@ Flags: `--cloud`, `--name`, `--base` (default `claude`), `--kit`, `--repo`,
 `--on-timeout stop|delete`, `--secret`, `--restricted`, `--allow HOST`,
 `--arch arm64|amd64`. Without `--name` the name is `ds9-<repo or folder>-<5
 letters or digits>`. A cloud sandbox always has a time limit: `8h` unless you
-say, and `stop` when it runs out. `--repo` and `--upload` are exclusive. A
-failed create removes the sandbox it made.
+say, and `stop` when it runs out. `--repo` and `--upload` are exclusive, and
+`--ref` needs `--repo`. A failed create removes the sandbox it made.
+
+`--upload DIR` reads the project file, `.ds9/sandbox.json`, from `DIR` or from
+the nearest folder above it, up to the top of the checkout (the folder with
+`.git`). A `./` kit in it is found from the folder that holds `.ds9`. Outside a
+checkout only `DIR` is looked at.
+
+`--secret NAME` attaches a secret already stored in the Docker account, by its
+name; DS9 never sees its value. A secret can only be attached at create. In the
+cloud, a private `--repo` clone needs `--secret github`, and so does the push
+`ds9 rm` makes there to back up the work. Without it that push fails, `rm`
+stops, and only `--force`, which loses the work, removes the sandbox.
 
 ```json
 {"name":"ds9-demo","where":"local","network":"open","warnings":[]}
@@ -119,9 +131,10 @@ ds9 run --keep --restricted --allow registry.npmjs.org -- npm ci
 Makes a sandbox, runs one command, removes it. The command's output and exit
 code are the command's own. Inside a Git checkout it uploads the current
 folder; `--no-upload` skips that. `--cwd` and `--timeout 90s` shape the
-command; `--keep` leaves the sandbox. Hosts the sandbox was refused are listed
-on stderr (`ds9: refused example.org (2). Allow it next time: --allow
-example.org`). The sandbox is removed without a backup.
+command (`ds9 exec` says what a timeout does); `--keep` leaves the sandbox.
+Hosts the sandbox was refused are listed on stderr (`ds9: refused example.org
+(2). Allow it next time: --allow example.org`). The sandbox is removed without
+a backup.
 
 ```json
 {"exitCode":0,"stdout":"hello\n","stderr":"","box":"ds9-box-k3x9q","kept":false,"blocked":[{"host":"example.org","count":2}],"warnings":[]}
@@ -137,11 +150,17 @@ ds9 exec ds9-demo --cloud --cwd /tmp -- ls
 ```
 
 Runs a command in an existing sandbox, in `/home/agent/workspace` unless
-`--cwd`. A non-zero exit is the command's result, and is the exit code of
-`ds9`. `--timeout 90s` (forms like `90s`, `30m`, `1h30m`) stops a command
-that runs longer than that. On the laptop `ds9` then fails with a "timed
-out" error instead of reporting an exit code. `warnings` appears in the JSON
-only when there is one.
+`--cwd`. The exit code is the command's own, and is the exit code of `ds9`,
+with one exception: on the laptop an exit code of 125 is what `sbx` gives when
+it can't run the command, and DS9 can't tell the two apart, so `ds9` reports
+it as a failure to run it, with the end of the command's output.
+
+`--timeout 90s` (forms like `90s`, `30m`, `1h30m`) stops waiting for a command
+that runs longer than that, and `ds9` fails with a "timed out" error. On the
+laptop the `sbx exec` client is killed; in the cloud the command may go on
+running in the sandbox. `ds9 run` removes its sandbox either way.
+
+`warnings` appears in the JSON only when there is one.
 
 ```json
 {"exitCode":0,"stdout":"ok\n","stderr":"","blocked":[]}
@@ -164,7 +183,9 @@ ds9-clone-k3x9q   cloud  running  restricted  3h
 ```
 
 A cloud sandbox also has `expiresAt`. If the cloud can't be listed, the laptop's
-list is still shown and the failure is a warning.
+list is still shown and the failure is a warning. A `-` under NETWORK means DS9
+couldn't read it: a stopped cloud sandbox, or a cloud sandbox whose rules `sbx`
+has changed (`ds9 net allow` with the laptop on does that).
 
 ### `ds9 stop <box>` and `ds9 start <box>`
 
@@ -192,12 +213,29 @@ Removes the sandbox after a backup (below). `--force` skips the backup.
 {"name":"ds9-demo","removed":true,"backedUp":["/home/agent/workspace"],"skipped":[]}
 ```
 
-**What `rm` backs up.** Every Git checkout in the sandbox. A checkout with
-unsaved changes gets a commit, `ds9: WIP before removal`, and its branch is
-pushed. On the default branch nothing is committed or pushed to it: the work
-goes to a new `ds9/<name>-wip` branch. A checkout with nothing to push is
-listed under `skipped`. If the backup fails, nothing is removed and the error
-says why.
+**What `rm` backs up.** The Git checkouts directly under `/home/agent` and
+`/home/agent/workspace`, and their linked worktrees. For each, the branch that
+is checked out: uncommitted changes get a commit, `ds9: WIP before removal`,
+and the branch is pushed. On the default branch nothing is committed or pushed
+to it: the work goes to a new `ds9/<name>-wip` branch. A checkout with nothing
+to push is listed under `skipped`.
+
+What it doesn't back up: stashes, branches that aren't checked out, ignored
+files, and a folder that came from `--upload`, which is not a checkout in the
+sandbox (an upload carries the files, not `.git`).
+
+`rm` refuses, and removes nothing, when `/home/agent/workspace` has files that
+aren't in a checkout (an uploaded folder, say), or a checkout has a worktree
+outside `/home/agent`. Copy out what you need first, then remove with
+`--force`:
+
+```fish
+ds9 exec ds9-demo -- sh -c 'tar -czf - . | base64' | base64 -d > ds9-demo.tgz
+ds9 rm ds9-demo --force
+```
+
+If any other step of the backup fails, nothing is removed and the error says
+why.
 
 ### `ds9 net`
 
@@ -209,9 +247,12 @@ ds9 net save ds9-demo
 ```
 
 `ds9 net <box>` lists the hosts the sandbox reached and the hosts it was
-refused, with counts. `net allow` adds hosts to a running sandbox. `net save`
-writes the hosts the sandbox reached into `.ds9/sandbox.json` in the current
-folder (or `--dir`).
+refused, with counts. `net allow` adds hosts to a running sandbox; in the
+cloud it uses `sbx` when that is signed in, and `--restart` takes the restart
+route instead (see "What waits for the next plan"). `net save` writes the hosts
+the sandbox reached into the project file found from the current folder (or
+`--dir`), as `--upload` finds it, or into a new `.ds9/sandbox.json` there when
+there is none.
 
 ```json
 {"reached":[{"host":"example.com:443","count":3}],"blocked":[{"host":"example.org:443","count":1}]}
@@ -234,7 +275,9 @@ The usual way to a tight list is to start open, then restrict:
    `"network": "restricted"` and the hosts. Commit it.
 4. Later creates with `--upload .` read that file and start restricted with
    those hosts. If a restricted sandbox is refused a host it needs, `ds9 net
-   allow` it and `ds9 net save` again.
+   allow` it and `ds9 net save` again. Work done in an uploaded sandbox has
+   to be copied out, or pushed from a clone, because `ds9 rm` can't back it
+   up.
 
 DS9 never turns a file from inside a sandbox into network rules.
 
@@ -251,6 +294,18 @@ A sandbox that already has an identity (a clone or an image that sets one)
 keeps it: DS9 never replaces one. If no identity is found anywhere, `create`
 still succeeds, with a warning that commits there will fail. A failure setting
 it is a warning too, and the sandbox stays.
+
+## Beside the Python `ds9`
+
+Use the Python `ds9` for the workers it made. Its `rm` also frees the tailnet
+node, unlinks the T3 environment and removes the move template, which
+`ds9t rm` doesn't.
+
+The Python `ds9 sweep` acts on any sandbox named
+`ds9-<name>-<4 letters or digits>`. Names `ds9t` generates end in five, so the
+sweep leaves them alone, but a name you choose with that shape (`ds9-demo-test`,
+say) is not left alone: run `ds9 sweep --dry-run` first. Running `ds9t`
+sandboxes count against the Python CLI's local capacity.
 
 ## The library
 
