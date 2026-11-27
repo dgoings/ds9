@@ -2,7 +2,8 @@ import { Box, WORKDIR } from "./box.ts";
 import { Ds9Error } from "./errors.ts";
 import { generateName, validateName } from "./names.ts";
 import { hostName, LAPTOP, normalizeHost, parseDuration } from "./units.ts";
-import type { Backend, BoxInfo, CreateSpec, ExecOptions, ExecResult, Network, Project, Where } from "./types.ts";
+import { newlyBlocked } from "./netlog.ts";
+import type { Backend, BoxInfo, CreateSpec, ExecOptions, ExecResult, Network, NetworkEntry, Project, Where } from "./types.ts";
 
 export { WORKDIR };
 
@@ -13,9 +14,11 @@ export interface CreateOptions {
   repo?: string; ref?: string; upload?: string; secrets?: string[]; network?: Network; allow?: string[]; labels?: Record<string, string>;
   git?: GitIdentity;
 }
-// Task 8 defines these.
-export interface RunOptions { where: Where }
-export interface RunOutcome { box: Box }
+export interface RunOptions extends CreateOptions { command: string[]; cwd?: string; env?: Record<string, string>; timeoutMs?: number; keep?: boolean }
+export interface RunOutcome {
+  exitCode: number; stdout: string; stderr: string; truncated?: true;
+  box: string; kept: boolean; blocked: NetworkEntry[]; warnings: string[];
+}
 
 export interface Deps {
   local?: Backend; cloud?: Backend;
@@ -235,10 +238,44 @@ export function makeDs9(deps: Deps): Ds9 {
     return { boxes, warnings };
   }
 
+  // One command in a throwaway sandbox. The sandbox is removed without a backup: nothing in it is worth pushing.
+  async function run(options: RunOptions): Promise<RunOutcome> {
+    const { command, cwd, env, timeoutMs, keep, ...createOptions } = options;
+    if (command.length === 0) throw new Ds9Error("run", "give a command to run");
+    const sandbox = await create(createOptions);
+    const name = sandbox.info.name;
+    const warnings = [...sandbox.warnings];
+    let logFailed = false;
+    const blockedNow = async (): Promise<NetworkEntry[]> => {
+      try { return await sandbox.network.blocked(); } catch { logFailed = true; return []; }
+    };
+    const discard = async (): Promise<boolean> => {
+      if (keep === true) return false;
+      try { await sandbox.remove({ force: true }); return true; } catch { return false; }
+    };
+
+    const before = await blockedNow();
+    const execOptions: ExecOptions = {};
+    if (cwd !== undefined) execOptions.cwd = cwd;
+    if (env !== undefined) execOptions.env = env;
+    if (timeoutMs !== undefined) execOptions.timeoutMs = timeoutMs;
+    let result: ExecResult;
+    try { result = await sandbox.exec(command, execOptions); } catch (e) {
+      await discard();
+      throw e;
+    }
+    const blocked = newlyBlocked(before, await blockedNow());
+    if (logFailed) warnings.push(`couldn't read ${name}'s network log, so the refused hosts may be missing`);
+    const removed = await discard();
+    if (keep !== true && !removed) warnings.push(`couldn't remove ${name}: it is still there`);
+
+    const outcome: RunOutcome = { exitCode: result.exitCode, stdout: result.stdout, stderr: result.stderr, box: name, kept: !removed, blocked, warnings };
+    if (result.truncated === true) outcome.truncated = true;
+    return outcome;
+  }
+
   return {
-    create, get, list,
-    // Task 8 fills this in.
-    async run() { throw new Ds9Error("run", "ds9.run is not implemented yet"); },
+    create, get, list, run,
     async saveNetwork(box, dir) {
       if (deps.saveAllow === undefined) throw new Ds9Error("save", "this entry can't write a project file");
       const { added } = await deps.saveAllow(dir, (await box.network.reached()).map(e => e.host));
