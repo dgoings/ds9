@@ -22,6 +22,16 @@ export function normalizeHost(text: string): string {
   return host.includes(":") ? host : `${host}:443`;
 }
 
+export const EVERY_HOST = '"**" allows every host. Leave off --restricted for an open sandbox';
+
+// A host for an allow list: a normal host, but never one that stands for every host.
+export function allowHost(text: string): string {
+  const host = normalizeHost(text);
+  const name = hostName(host);
+  if (name === "*" || name === "**") throw new Ds9Error("host", EVERY_HOST);
+  return host;
+}
+
 export function hostName(entry: string): string {
   const i = entry.lastIndexOf(":");
   return i === -1 ? entry : entry.slice(0, i);

@@ -50,6 +50,14 @@ test("a laptop port is refused on an open local sandbox and allowed on a restric
   await (await ds9.get("ds9-r")).network.allow(["localhost:5432"]);
   assert.deepEqual(local.calls.at(-1), ["allow", "ds9-r", ["localhost:5432"]]);
 });
+test("allowing every host is refused", async () => {
+  const restricted = await ds9.get("ds9-r");
+  for (const host of ["**", "*"]) {
+    await assert.rejects(restricted.network.allow([host]), (e: Ds9Error) =>
+      e.step === "host" && e.message === '"**" allows every host. Leave off --restricted for an open sandbox');
+  }
+  assert.equal(local.calls.some(c => c[0] === "allow"), false);
+});
 test("restart is passed through", async () => {
   await box.network.allow(["x.io"], { restart: true });
   assert.deepEqual(local.calls.find(c => c[0] === "allow")![3], { restart: true });

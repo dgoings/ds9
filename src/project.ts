@@ -1,7 +1,7 @@
 import { lstat, mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { Ds9Error } from "./errors.ts";
-import { normalizeHost } from "./units.ts";
+import { allowHost, EVERY_HOST, normalizeHost } from "./units.ts";
 import type { Project } from "./types.ts";
 
 export const EMPTY_PROJECT: Project = { kits: [], network: "open", allow: [] };
@@ -32,7 +32,8 @@ export function parseProject(json: string | undefined): Project {
   const network = obj.network ?? "open";
   if (network !== "open" && network !== "restricted") throw bad(`"network" must be "open" or "restricted"`);
   const allow = (obj.allow === undefined ? [] : stringList(obj.allow, "allow")).map((h) => {
-    try { return normalizeHost(h); } catch (cause) {
+    try { return allowHost(h); } catch (cause) {
+      if (cause instanceof Ds9Error && cause.message === EVERY_HOST) throw bad(EVERY_HOST);
       throw new Ds9Error("project", `.ds9/sandbox.json: "allow" has an invalid host "${h}"`, { cause });
     }
   });

@@ -21,6 +21,12 @@ test("the Python-era file still reads", () =>
   assert.deepEqual(parseProject('{"kits":["./.ds9/kit"]}'), { kits: ["./.ds9/kit"], network: "open", allow: [] }));
 for (const bad of ['[]', '{"kits":"x"}', '{"kits":[""]}', '{"network":"closed"}', '{"allow":[1]}', '{"other":1}', 'not json'])
   test(`parseProject rejects ${bad}`, () => assert.throws(() => parseProject(bad), (e: Ds9Error) => e.step === "project"));
+test("a project file whose allow names every host is refused", () => {
+  for (const host of ["**", "*"]) {
+    assert.throws(() => parseProject(`{"network":"restricted","allow":["${host}"]}`), (e: Ds9Error) =>
+      e.step === "project" && e.message === '.ds9/sandbox.json: "**" allows every host. Leave off --restricted for an open sandbox');
+  }
+});
 test("readProject reads the file in .ds9", async () => {
   await mkdir(join(dir, ".ds9"));
   await writeFile(join(dir, ".ds9/sandbox.json"), '{"network":"restricted"}');

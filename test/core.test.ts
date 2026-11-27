@@ -123,6 +123,13 @@ test("a laptop port is allowed only on a restricted local sandbox", async () => 
   await ds9.create({ where: "local", name: "ds9-a", network: "restricted", allow: ["localhost:5432"] });
   assert.deepEqual(createSpec(local).allow, ["localhost:5432"]);
 });
+test("an allow list that names every host is refused before anything is created", async () => {
+  for (const host of ["**", "*", "*:80"]) {
+    await assert.rejects(ds9.create({ where: "local", name: "ds9-a", network: "restricted", allow: ["pypi.org", host] }), (e: Ds9Error) =>
+      e.step === "host" && e.message === '"**" allows every host. Leave off --restricted for an open sandbox');
+  }
+  assert.equal(local.calls.some(c => c[0] === "create"), false);
+});
 test("an open create that comes back restricted warns", async () => {
   cloud.createNetwork = "restricted";
   assert.match((await ds9.create({ where: "cloud", name: "ds9-a" })).warnings[0]!, /default policy isn't Open/);

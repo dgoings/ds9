@@ -1,7 +1,7 @@
 import { Box, WORKDIR } from "./box.ts";
 import { Ds9Error } from "./errors.ts";
 import { generateName, validateName } from "./names.ts";
-import { hostName, LAPTOP, normalizeHost, parseDuration } from "./units.ts";
+import { allowHost, hostName, LAPTOP, parseDuration } from "./units.ts";
 import { newlyBlocked } from "./netlog.ts";
 import type { Backend, BoxInfo, CreateSpec, ExecOptions, ExecResult, Network, NetworkEntry, Project, Where } from "./types.ts";
 
@@ -97,7 +97,7 @@ export function makeDs9(deps: Deps): Ds9 {
     let projectDir: string | undefined;
     if (options.upload !== undefined && deps.project !== undefined) ({ dir: projectDir, project } = await deps.project(options.upload));
     const network: Network = options.network ?? project?.network ?? "open";
-    const allow = [...new Set([...(project?.allow ?? []), ...(options.allow ?? [])].map(normalizeHost))];
+    const allow = [...new Set([...(project?.allow ?? []), ...(options.allow ?? [])].map(allowHost))];
     const kits = [
       ...(project?.kits ?? []).map(entry =>
         entry.startsWith("./") && deps.kitPath !== undefined && projectDir !== undefined ? deps.kitPath(projectDir, entry) : entry),

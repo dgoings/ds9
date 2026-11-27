@@ -1,6 +1,6 @@
 import { backUp } from "./backup.ts";
 import { Ds9Error } from "./errors.ts";
-import { hostName, LAPTOP, normalizeHost, parseDuration } from "./units.ts";
+import { allowHost, hostName, LAPTOP, parseDuration } from "./units.ts";
 import type { Backend, BoxInfo, ExecOptions, ExecResult, NetworkEntry } from "./types.ts";
 
 export const WORKDIR = "/home/agent/workspace";
@@ -35,7 +35,7 @@ export class Box {
     blocked: async (): Promise<NetworkEntry[]> => (await this.backend.networkLog(this.info.name)).blocked,
     allow: async (hosts: string[], opts?: { restart?: boolean }): Promise<void> => {
       const { name, where, network } = this.info;
-      const wanted = hosts.map(normalizeHost);
+      const wanted = hosts.map(allowHost);
       if (where === "local" && network === "open") {
         const laptop = wanted.find(h => LAPTOP.has(hostName(h)));
         if (laptop !== undefined) {
