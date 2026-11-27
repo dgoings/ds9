@@ -1,3 +1,4 @@
+import { backUp } from "./backup.ts";
 import { Ds9Error } from "./errors.ts";
 import { parseDuration } from "./units.ts";
 import type { Backend, BoxInfo, ExecOptions, ExecResult, NetworkEntry } from "./types.ts";
@@ -56,9 +57,10 @@ export class Box {
 
   renew(ttl: string): Promise<void> { return this.backend.renew(this.info.name, parseDuration(ttl)); }
 
-  // Task 10 adds the backup before the removal.
-  async remove(_opts: { force?: boolean } = {}): Promise<RemoveReport> {
+  // Unsaved Git work is pushed first, and a failed backup removes nothing. `force` skips the backup.
+  async remove(opts: { force?: boolean } = {}): Promise<RemoveReport> {
+    const saved = opts.force === true ? { backedUp: [], skipped: [] } : await backUp(this);
     await this.backend.remove(this.info.name);
-    return { name: this.info.name, removed: true, backedUp: [], skipped: [] };
+    return { name: this.info.name, removed: true, ...saved };
   }
 }
