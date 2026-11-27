@@ -58,6 +58,10 @@ test("allowing every host is refused", async () => {
   }
   assert.equal(local.calls.some(c => c[0] === "allow"), false);
 });
+test("allowing no hosts does nothing", async () => {
+  await box.network.allow([]);
+  assert.equal(local.calls.some(c => c[0] === "allow"), false);
+});
 test("restart is passed through", async () => {
   await box.network.allow(["x.io"], { restart: true });
   assert.deepEqual(local.calls.find(c => c[0] === "allow")![3], { restart: true });

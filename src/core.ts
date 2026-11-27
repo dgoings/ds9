@@ -86,6 +86,7 @@ export function makeDs9(deps: Deps): Ds9 {
     if (options.repo !== undefined && options.upload !== undefined) {
       throw new Ds9Error("create", "give either a repo to clone or a folder to upload, not both");
     }
+    if (options.ref !== undefined && options.repo === undefined) throw new Ds9Error("create", "--ref needs --repo");
     if (options.repo !== undefined && !REPO.test(options.repo)) {
       throw new Ds9Error("create", `"${options.repo}" is not a repo: use owner/name`);
     }

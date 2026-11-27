@@ -124,6 +124,10 @@ test("networkLog reads reached and blocked", async () => {
   setup([[["sbx", "policy", "log"], { stdout: fixture("sbx-policy-log.json") }]]);
   assert.deepEqual(await backend.networkLog("ds9-a"), { reached: [{ host: "api.anthropic.com:443", count: 4 }, { host: "example.com:443", count: 1 }], blocked: [{ host: "example.org:443", count: 2, reason: "No matching allow rule (default deny)" }] });
 });
+test("allow with no hosts runs nothing", async () => {
+  await backend.allow("ds9-a", []);
+  assert.deepEqual(fake.calls, []);
+});
 test("allow, stop, remove and renew", async () => {
   await backend.allow("ds9-a", ["pypi.org:443", "x.io:443"]); await backend.stop("ds9-a"); await backend.remove("ds9-a");
   assert.deepEqual(argvs(fake), ["sbx policy allow network --sandbox ds9-a pypi.org:443,x.io:443", "sbx stop ds9-a", "sbx rm --force ds9-a"]);

@@ -145,6 +145,7 @@ export class CloudBackend implements Backend {
   }
 
   async allow(name: string, hosts: string[], opts: { restart?: boolean } = {}): Promise<void> {
+    if (hosts.length === 0) return;
     const s = await this.find("allow", name);
     // Restart, when asked for, is the route taken even where sbx is there: the person chose it.
     const viaSbx = this.cliAllow !== undefined && opts.restart !== true;

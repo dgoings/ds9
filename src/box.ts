@@ -35,6 +35,7 @@ export class Box {
     blocked: async (): Promise<NetworkEntry[]> => (await this.backend.networkLog(this.info.name)).blocked,
     allow: async (hosts: string[], opts?: { restart?: boolean }): Promise<void> => {
       const { name, where, network } = this.info;
+      if (hosts.length === 0) return;
       const wanted = hosts.map(allowHost);
       if (where === "local" && network === "open") {
         const laptop = wanted.find(h => LAPTOP.has(hostName(h)));

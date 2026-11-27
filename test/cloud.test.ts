@@ -136,6 +136,11 @@ test("restart takes the restart route even when the sbx route is there", async (
     ["setPolicyHosts", "pol_1", ["example.com:443", "pypi.org:443"]], ["stop", "sandboxes/ds9-a"], ["start", "sandboxes/ds9-a"],
   ]);
 });
+test("allow with no hosts calls neither sbx nor the API", async () => {
+  const seen: unknown[] = []; const b = new CloudBackend(api, { cliAllow: async (n, h) => { seen.push([n, h]); } });
+  await b.allow("ds9-a", []); await backend.allow("ds9-a", [], { restart: true });
+  assert.deepEqual(seen, []); assert.deepEqual(api.calls, []);
+});
 test("allow on a sandbox with no policy of its own says why", async () => { api.policy = undefined; await assert.rejects(backend.allow("ds9-a", ["x.io:443"], { restart: true }), /no rules of its own/); });
 
 test("launchOptions sends no storage block without secrets, because the cloud refuses an empty list", () => {

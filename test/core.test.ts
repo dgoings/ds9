@@ -95,6 +95,10 @@ test("repo and upload together are refused; so is a malformed repo", async () =>
   await assert.rejects(ds9.create({ where: "local", repo: "a/b", upload: "." }), (e: Ds9Error) => e.step === "create");
   await assert.rejects(ds9.create({ where: "local", repo: "not a repo" }), (e: Ds9Error) => e.step === "create");
 });
+test("a ref without a repo is refused before anything is created", async () => {
+  await assert.rejects(ds9.create({ where: "local", name: "ds9-a", ref: "main" }), (e: Ds9Error) => e.step === "create" && e.message === "--ref needs --repo");
+  assert.equal(local.calls.some(c => c[0] === "create"), false);
+});
 test("a side that isn't set up says how to set it up", async () => {
   await assert.rejects(makeDs9({ local }).create({ where: "cloud" }), /cloud isn't set up/); await assert.rejects(makeDs9({ cloud }).create({ where: "local" }), /no local backend/);
 });

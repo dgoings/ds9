@@ -137,6 +137,7 @@ export class SbxBackend implements Backend {
   }
 
   async allow(name: string, hosts: string[], _opts?: { restart?: boolean }): Promise<void> {
+    if (hosts.length === 0) return;
     await check(this.runner, "allow", ["sbx", "policy", "allow", "network", "--sandbox", name, hosts.join(",")]);
   }
 }
