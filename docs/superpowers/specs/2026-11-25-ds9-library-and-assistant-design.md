@@ -167,6 +167,12 @@ were run on `sbx` 0.54.1 and `@docker/sandboxes` 0.53.0.
   `127.0.0.1`. A deny rule for `localhost,host.docker.internal` stops
   that and leaves the internet open. Other machines on the home network
   are reachable too; a deny rule for those is not tested.
+- **Tested: a deny beats an allow in the same sandbox** (checks of
+  2026-11-27). With `localhost` denied, allowing `localhost:<port>`
+  changes nothing, so an open sandbox can't be given one laptop port
+  back. A restricted sandbox that allows `localhost:<port>` reaches
+  that one port on the laptop and no other. `sbx` refuses a pattern
+  that would mean "every host except `localhost`".
 - **Tested: `sbx`'s allow replaces the rules of a sandbox the API
   made** (follow-up checks). After `sbx --cloud policy allow` on such a
   sandbox, the hosts it was created with stopped working, the Claude
@@ -200,12 +206,18 @@ were run on `sbx` 0.54.1 and `@docker/sandboxes` 0.53.0.
   Docker's proxy adds it outside. That second way isn't one Docker
   documents for this token, and it leans on a refresh token that can't
   work. A plain token secret and a custom header secret both fail.
+  Dylan chose the environment route only (2026-11-27).
 - **Tested: in a local sandbox, `sbx`'s own stored Claude sign-in
   wins** (S5). While `sbx` has one, its proxy puts it on every request
   to Anthropic, whatever the sandbox sent, so a token passed by DS9 has
   no effect. On 2026-11-26 the stored sign-in on Dylan's laptop had
   expired and could not be renewed, so Claude could not run in a local
   sandbox at all.
+- **Tested: with no stored sign-in, the token works in a local
+  sandbox** (checks of 2026-11-27). Dylan had the stored sign-in removed
+  (`sbx secret rm anthropic`). A new sandbox then gets
+  `SBX_CRED_ANTHROPIC_MODE=none`, and the `setup-token` token in the
+  one process's environment works: first reply in about a second.
 - **Tested: the CLI's default model depends on how the token arrives,**
   and `claude -p` waits three seconds for stdin (S2).
 - **The Agent SDK runs that same CLI as a child process.** Its docs say
@@ -219,8 +231,10 @@ were run on `sbx` 0.54.1 and `@docker/sandboxes` 0.53.0.
 - **A session resumes by ID** (`--resume <id>`), from a transcript file
   under `~/.claude/projects/`. Resuming on another machine is
   undocumented. Tested: a session started in a cloud sandbox resumed
-  there after a move to the laptop and back, twice (S5). Resuming on the
-  laptop is not yet tested, because of the sign-in above.
+  there after a move to the laptop and back, twice (S5). Tested on
+  2026-11-27: a session started in a local sandbox resumed in the cloud
+  after a move, and again on the laptop after the move back, on the
+  same token.
 
 ## Approaches
 
@@ -382,18 +396,20 @@ and it doesn't travel in a move. Two ways in:
   value)` is a thin wrapper over both, so a caller can put one there
   once. A sandbox that will clone a private repo or be backed up before
   removal needs `github` attached.
-- **Claude, in a local sandbox:** the Claude sign-in `sbx` stores, as
-  today. A token passed to `box.agent` can't replace it, because `sbx`'s
-  proxy puts the stored one on every request. DS9 checks at start that
-  the stored sign-in works and says how to renew it if not. How DS9
-  should use the `setup-token` token locally is open: see "Changes
-  after the spikes".
-- **Claude, in a cloud sandbox:** `ds9.secrets.setClaude(token)` stores
-  the `setup-token` token once as a Docker secret of the OAuth kind,
-  and a sandbox created with `secrets: ["claude"]` never holds it. If
-  creating that secret or the agent's first reply fails, `box.agent`
-  falls back to a token passed in, which it gives to that one process's
-  environment and never writes to a file.
+- **Claude, on both sides:** the `setup-token` token, passed to
+  `box.agent`. DS9 gives it to that one process's environment as
+  `CLAUDE_CODE_OAUTH_TOKEN` and never writes it to a file. Dylan chose
+  this route only (2026-11-27): it is the documented one, and one token
+  serves the laptop and the cloud. DS9 stores no Claude secret with
+  Docker, and there is no `ds9.secrets.setClaude`.
+- **What that costs:** the agent's own process holds the token, so an
+  agent that is tricked can read it and, on an open network, send it
+  out. That is one reason webhook threads and sensitive threads start
+  restricted.
+- **On the laptop `sbx` must have no stored Claude sign-in,** because
+  its proxy would put that one on every request instead. Before the
+  first local agent run DS9 checks `sbx secret ls`, and if a sign-in is
+  there it stops and says to run `sbx secret rm anthropic`.
 
 ### Network
 
@@ -407,15 +423,23 @@ What an open network does not limit: an agent in an open sandbox can
 send out anything it can read there. That is the code, and any token
 its own process holds. So the other half of this default is that tokens
 are injected outside the sandbox wherever the service allows it (see
-"Credentials").
+"Credentials"). The Claude token is the exception: Dylan chose the
+environment for it.
 
 Open means the internet, not the laptop. With every host allowed, a
 sandbox on the laptop could reach services listening on the laptop's
 own `127.0.0.1` (tested), such as a database or a dev server. DS9
 closes that with a deny rule. Other machines on the home network stay
-reachable from an open sandbox on the laptop; whether to close that
-too is a question for Dylan. Open is also TCP only: `sbx` refuses
-direct UDP whatever the rules say.
+reachable from an open sandbox on the laptop: Dylan chose to leave
+that open (2026-11-27). Open is also TCP only: `sbx` refuses direct UDP
+whatever the rules say.
+
+A sandbox that needs one service on the laptop, such as a database, is
+made restricted, with `localhost:<port>` in its allow list. It then
+reaches that port on the laptop and no other (tested). An open sandbox
+can't have this, because its deny rule beats any allow. So DS9 refuses
+a `localhost` or `host.docker.internal` host on an open laptop sandbox
+and says to make the sandbox restricted.
 
 **Open.** `network: "open"`, the default. On the laptop DS9 adds two
 rules to the new sandbox: one allows every host (`**`), with the same
@@ -576,8 +600,10 @@ that nothing can reach still ends.
 
 A sandbox the API made can move to the laptop only if it is arm64, which
 is why `ds9/cloud` asks for that by default. It arrives as a `shell`
-sandbox. Whether Claude then runs in it on the laptop is not tested:
-the laptop's Claude sign-in was broken on the day (S5).
+sandbox. Whether Claude then runs in that one on the laptop is not
+tested. For a sandbox the laptop made, the round trip is tested
+(2026-11-27): a Claude session started on the laptop resumed in the
+cloud and again back on the laptop.
 
 ### Optional layers
 
@@ -695,11 +721,10 @@ unsandboxed thread can't move to the cloud.
 4. When the thread ends, the control layer removes the sandbox, or stops
    it if the task says to keep it.
 
-The Claude token never reaches the sandbox's disk. It is a Docker stored
-secret of the OAuth kind, attached at create, so the sandbox doesn't
-hold it at all (S2). If that route stops working, the token goes through
-the code exchange into the runner's memory instead, and DS9 reports
-that it fell back.
+The Claude token never reaches the sandbox's disk. It goes through the
+code exchange into the runner's memory, and the runner gives it to the
+agent process's environment. Dylan chose this route only (2026-11-27);
+the stored-secret route of S2 is not used.
 
 A local sandboxed thread starts the same way, except the desktop app
 creates the sandbox through DS9's local backend. Because both kinds run
@@ -1017,26 +1042,23 @@ default, and `network: "restricted"` is the choice a project makes.
 | An open sandbox reaches everything. | On the laptop it reaches every internet host over TCP, and DS9 denies the laptop's own `localhost`. | Follow-up checks: an open sandbox reached a service on the laptop's loopback. |
 | Hosts added while running are kept in `~/.ds9/allowed-hosts` in the sandbox. | DS9 reads a sandbox's rules from outside it, and keeps no list inside. | Review: a program in the sandbox could write the file and widen its own rules. |
 | `sbx` allows a host on any cloud sandbox. | For one the API made, DS9 sends the existing hosts with the new one. | Follow-up checks: `sbx`'s allow replaced the create-time rules, the Claude hosts included. |
-| `box.agent` takes an optional Claude token, local or cloud. | In the cloud the token is a stored secret of the OAuth kind, with the environment as the fallback. On the laptop `sbx`'s stored sign-in is used and a token can't replace it. | S2, S5. |
+| `box.agent` takes an optional Claude token, local or cloud. | It takes the token on both sides and gives it to the one process's environment. No Claude secret is stored, and `sbx` must have no stored Claude sign-in. | S2, S5, and Dylan's answers of 2026-11-27. |
+| A host is allowed on any sandbox. | A `localhost` host is allowed only on a restricted laptop sandbox. | Checks of 2026-11-27: a deny beats an allow. |
 | A cloud sandbox's size and name are the caller's only choices. | `ds9/cloud` also asks for arm64 by default. | S7: an x86_64 sandbox can never move to this laptop. |
 
-**Open, for Dylan:**
+**Answered by Dylan on 2026-11-27:**
 
-1. **Claude in a local sandbox.** `sbx`'s stored Claude sign-in on the
-   laptop has expired and can't be renewed, so no local sandbox can run
-   Claude today, and the laptop half of S5 is untested. Either he signs
-   `sbx` in to Claude again, or the stored sign-in is removed and I test
-   whether the `setup-token` token then works locally. The second would
-   give one token for both sides and no sign-in that expires.
-2. **The OAuth-kind secret for the Claude token** (S2) keeps the token
-   out of the sandbox, and matters more now that the network is open.
-   It is undocumented. I made it the default with a fallback; he may
-   prefer the documented route only.
-3. **Webhook threads and sensitive connections.** These start
-   restricted until he says otherwise. A thread started by a webhook
-   reads outside content, and a thread on a sensitive connection reads
-   private data; on an open network either could send it out.
-4. **The home network.** An open sandbox on the laptop can reach other
-   machines on the network the laptop is on. DS9 could deny the private
-   address ranges as it denies `localhost`. That is not tested, and it
-   would also block a sandbox from reaching a server he runs at home.
+1. **Claude in a local sandbox.** He had `sbx`'s expired Claude sign-in
+   removed. The `setup-token` token then works locally, and the laptop
+   half of S5 passed. One token serves both sides.
+2. **Where the Claude token lives.** In the agent process's environment
+   only. The undocumented OAuth-kind secret is not used.
+3. **Webhook threads and sensitive connections** start restricted, as
+   written.
+4. **The home network** stays reachable from an open sandbox on the
+   laptop. The laptop's own services stay closed. One laptop port can
+   be opened for a restricted sandbox.
+
+**Still open:** whether Claude runs on the laptop in a sandbox the API
+made, which arrives as a `shell` sandbox. The next plan's first task
+checks it.

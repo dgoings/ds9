@@ -1170,7 +1170,8 @@ tailnet kit signed in to the tailnet.
   passes the token" for the local backend. It needs Dylan: either he
   signs `sbx` in to Claude again, or the stored sign-in is removed so
   the token route can be tested locally. Until one of those, the local
-  half of S5 is open.
+  half of S5 is open. Closed on 2026-11-27: see "Checks after Dylan's
+  answers".
 
 ## Network rules on a running sandbox (2026-11-26)
 
@@ -1341,7 +1342,8 @@ These checks settle them. `sbx` 0.54.1, SDK 0.53.0, arm64.
   `localhost,host.docker.internal`. Open means every host on the
   internet over TCP. It does not mean the laptop's own services. This
   replaces "`kit-open` becomes the open-network kit". Other machines on
-  the home network stay reachable, and that is a question for Dylan.
+  the home network stay reachable. Dylan chose to leave that open
+  (2026-11-27).
 - **"Open" is TCP.** `sbx` does not let a sandbox send UDP directly.
 - **Before DS9 allows a host with `sbx` on a cloud sandbox, it reads
   the sandbox's rules through the API and sends them along.** If the
@@ -1357,3 +1359,82 @@ These checks settle them. `sbx` 0.54.1, SDK 0.53.0, arm64.
   write to it, so DS9 can't treat it as rules. Before a move DS9 reads
   the rules from outside the sandbox (`sbx policy ls` on the laptop,
   `networkPolicies.get()` in the cloud) and applies those afterwards.
+
+## Checks after Dylan's answers (2026-11-27)
+
+Dylan answered the eight items on the review page. Two answers needed a
+check on the laptop: "remove `sbx`'s Claude sign-in and test the
+token", and his question whether one port on the laptop can be opened
+to a sandbox while the rest stays closed.
+
+### Method
+
+A local sandbox `ds9-s9` from the bare `claude` agent, 2 CPUs and 4 GB,
+made and removed several times. Two test listeners on the laptop's
+`127.0.0.1`, ports 18801 and 18802. `spikes/ts/s9-followup.sh` for the
+create and open steps, `spikes/ts/s4-s5-roundtrip.sh` with
+`NAME=ds9-s9` for the session, pack, move and unpack steps, and plain
+`sbx policy` commands for the rules. `sbx` 0.54.1.
+
+### Results
+
+**One laptop port.**
+
+| Sandbox | Rules added | Port 18801 | Port 18802 |
+|---|---|---|---|
+| Open | allow `**` | 200 | 200 |
+| Open | then deny `localhost,host.docker.internal` | 403 | 403 |
+| Open | then allow `localhost:18801,host.docker.internal:18801` | 403 | 403 |
+| Restricted | none | 403 | not asked |
+| Restricted | allow `localhost:18801` | 200 | 403 |
+
+- A deny beats an allow in the same sandbox, whichever is narrower.
+  `sbx policy allow network --help` says the same.
+- `sbx` refuses the patterns `**.*`, `*.*` and `**.**`, so there is no
+  rule that means "every host except `localhost`".
+- The request named `host.docker.internal` and the rule named
+  `localhost`. The log shows the request as `localhost:<port>`.
+- The restricted sandbox still could not reach `example.org`.
+
+**Claude on the token in a local sandbox.**
+
+- `sbx secret rm anthropic -f` removed the stored sign-in. `sbx secret
+  ls` then lists only `github`.
+- A new sandbox has `SBX_CRED_ANTHROPIC_MODE=none`.
+- `claude -p` with the token in `CLAUDE_CODE_OAUTH_TOKEN`, passed with
+  `sbx exec -e`, answered `ok` in 1.1 s.
+
+**The laptop half of S5.**
+
+| Step | Result |
+|---|---|
+| Start a session on the laptop ("remember the word heliotrope") | `ok`; the transcript has 29 lines |
+| Pack, `sbx move --to cloud` | 40 s |
+| Resume in the cloud with `--resume <id>` | "Heliotrope." |
+| Pack, remove the stopped laptop copy, `sbx move --to local` | 38 s |
+| Resume on the laptop | "Heliotrope."; the transcript has 43 lines; `aarch64` |
+
+The transcript was already at its path on each side before the unpack
+ran, as in S5.
+
+### Not tested
+
+- Claude on the laptop in a sandbox the API made, which arrives as a
+  `shell` sandbox.
+- A session with tool calls, or one that was mid-reply when the move
+  began.
+- A deny rule for the home network's address ranges. Dylan chose to
+  leave the home network open, so DS9 does not need one.
+
+### Decision
+
+- **The Claude token goes in the agent process's environment on both
+  sides.** Dylan chose that route only. DS9 stores no Claude secret
+  with Docker.
+- **`sbx` must have no stored Claude sign-in on the laptop.** DS9
+  checks before the first local agent run and says how to remove one.
+- **A sandbox that needs a service on the laptop is restricted, with
+  `localhost:<port>` in its allow list.** DS9 refuses a `localhost`
+  host on an open laptop sandbox, because the deny rule would silently
+  win.
+- **S5 is closed for sandboxes the laptop made.**
