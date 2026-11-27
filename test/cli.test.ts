@@ -10,6 +10,7 @@ import type { Box } from "../src/box.ts";
 import type { CreateOptions, Ds9, RunOptions, RunOutcome } from "../src/core.ts";
 import type { BoxInfo, ExecOptions, ExecResult, NetworkEntry, Where } from "../src/types.ts";
 import { FakeRunner } from "./fakes.ts";
+import { USAGE } from "../src/cli/output.ts";
 
 class FakeDs9 {
   created: CreateOptions[] = [];
@@ -264,6 +265,33 @@ for (const bad of [[], ["frobnicate"], ["exec"], ["exec", "ds9-a"], ["run", "--n
     assert.equal(t.out, "");
     assert.deepEqual([t.ds9.created, t.ds9.ran, t.ds9.got, t.ds9.allowed], [[], [], [], []]);
   });
+for (const [bad, why] of [
+  [["frobnicate", "--json"], /unknown command "frobnicate"/],
+  [["create", "--nope", "--json"], /--nope/],
+  [["create", "--cpus", "x", "--json"], /--cpus takes a number/],
+  [["exec", "ds9-a", "--json", "--cwd", "--", "ls"], /--cwd/],
+  [["net", "allow", "ds9-a", "--json"], /give a sandbox name and at least one host/],
+  [["--json"], /^give a command$/],
+] as [string[], RegExp][])
+  test(`usage error with --json: ds9 ${bad.join(" ")}`, async () => {
+    assert.equal(await main(bad, t), 2);
+    assert.match(t.err, /Usage: ds9/);
+    assert.equal(t.out.split("\n").length, 2);
+    const line = JSON.parse(t.out);
+    assert.deepEqual(Object.keys(line.error), ["step", "message", "leftBehind"]);
+    assert.deepEqual([line.ok, line.error.step, line.error.leftBehind], [false, "usage", []]);
+    assert.match(line.error.message, why);
+    assert.deepEqual([t.ds9.created, t.ds9.ran, t.ds9.got, t.ds9.execed, t.ds9.allowed], [[], [], [], [], []]);
+  });
+test("a --json after -- is the command's, not ours", async () => {
+  assert.equal(await main(["frobnicate", "--", "--json"], t), 2);
+  assert.equal(t.out, "");
+});
+test("ds9 alone and ds9 --json print the usage without naming a bad command", async () => {
+  await main([], t);
+  await main(["--json"], t);
+  assert.equal(t.err, USAGE + USAGE);
+});
 test("credentials come from the environment first, then the keychain, then nothing", async () => {
   const none = new FakeRunner();
   assert.deepEqual(await dockerCredentials({ DS9_DOCKER_USERNAME: "u", DS9_DOCKER_TOKEN: "t" }, none.run), { username: "u", token: "t" });

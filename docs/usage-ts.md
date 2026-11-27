@@ -84,7 +84,10 @@ Docker account as the token.
 ## Commands
 
 Every command takes `--json`, which prints exactly one line of JSON on stdout.
-Warnings go to stderr. There is no progress output: `ds9 run` and `ds9 exec`
+That holds for a failure too: `{"ok":false,"error":{...}}` with the step and
+the message. A usage error (an unknown command, a bad or missing flag value)
+exits 2 with the usage on stderr, and with `--json` also prints that line,
+with step `usage`. Warnings go to stderr. There is no progress output: `ds9 run` and `ds9 exec`
 print nothing until the command ends. `--cloud` picks the cloud for commands
 that name an existing sandbox; without it DS9 looks on the laptop first, then
 in the cloud. `create` and `run` are on the laptop unless you give `--cloud`.

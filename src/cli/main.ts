@@ -14,17 +14,21 @@ export interface Io {
 }
 
 export async function main(argv: string[], io: Io): Promise<number> {
-  const usage = (why?: string): number => {
-    io.stderr((why === undefined ? "" : `ds9: ${why}\n`) + USAGE);
-    return 2;
-  };
   // Everything after the first `--` is the command to run, untouched.
   const split = argv.indexOf("--");
   const flags = split === -1 ? argv : argv.slice(0, split);
   const rest = split === -1 ? undefined : argv.slice(split + 1);
+  // Read from the raw arguments, since the parse may be what failed.
+  const wantsJson = flags.includes("--json");
+  const usage = (why?: string): number => {
+    io.stderr((why === undefined ? "" : `ds9: ${why}\n`) + USAGE);
+    if (wantsJson) io.stdout(errorJson(new Ds9Error("usage", why ?? "give a command")));
+    return 2;
+  };
   const name = flags[0];
-  const command = name === undefined ? undefined : Object.hasOwn(commands, name) ? commands[name] : undefined;
-  if (name === undefined || command === undefined) return usage(name === undefined ? undefined : `unknown command "${name}"`);
+  if (name === undefined || flags.every(f => f === "--json")) return usage();
+  const command = Object.hasOwn(commands, name) ? commands[name] : undefined;
+  if (command === undefined) return usage(`unknown command "${name}"`);
 
   let values: Values = {};
   try {
