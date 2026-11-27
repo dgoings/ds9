@@ -146,14 +146,16 @@ export class CloudBackend implements Backend {
 
   async allow(name: string, hosts: string[], opts: { restart?: boolean } = {}): Promise<void> {
     const s = await this.find("allow", name);
+    // Restart, when asked for, is the route taken even where sbx is there: the person chose it.
+    const viaSbx = this.cliAllow !== undefined && opts.restart !== true;
     let inForce: string[] | undefined;
     try { inForce = await this.api.allowed(s.id); } catch (e) {
-      if (this.cliAllow !== undefined || opts.restart === true) {
+      if (viaSbx || opts.restart === true) {
         throw new Ds9Error("allow", `can't read ${name}'s network rules (${message(e)}), so nothing was changed`, { cause: e });
       }
     }
 
-    if (this.cliAllow !== undefined) {
+    if (viaSbx) {
       // sbx's allow replaces the rules an API-made sandbox was created with, so the old hosts go along.
       // When the API says they can't be read, sbx already owns the rules and adds to them.
       const send = inForce === undefined ? [...new Set(hosts)] : [...new Set([...inForce, ...hosts])];

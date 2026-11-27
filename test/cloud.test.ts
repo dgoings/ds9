@@ -126,6 +126,16 @@ test("allow without the hook needs restart, then edits the policy and restarts",
   assert.deepEqual(api.calls.slice(-3).map(c => c[0]), ["setPolicyHosts", "stop", "start"]);
   assert.deepEqual(api.calls.at(-3)!.slice(1), ["pol_1", ["example.com:443", "pypi.org:443"]]);
 });
+test("restart takes the restart route even when the sbx route is there", async () => {
+  const seen: unknown[] = []; const b = new CloudBackend(api, { cliAllow: async (n, h) => { seen.push([n, h]); } });
+  api.policy = { policyId: "pol_1", hosts: ["example.com:443"] };
+  await b.allow("ds9-a", ["pypi.org:443"], { restart: true });
+  assert.deepEqual(seen, []);
+  assert.deepEqual(api.calls.filter(c => c[0] !== "list"), [
+    ["allowed", "sandboxes/ds9-a"], ["sandboxPolicy", "sandboxes/ds9-a"],
+    ["setPolicyHosts", "pol_1", ["example.com:443", "pypi.org:443"]], ["stop", "sandboxes/ds9-a"], ["start", "sandboxes/ds9-a"],
+  ]);
+});
 test("allow on a sandbox with no policy of its own says why", async () => { api.policy = undefined; await assert.rejects(backend.allow("ds9-a", ["x.io:443"], { restart: true }), /no rules of its own/); });
 
 test("launchOptions sends no storage block without secrets, because the cloud refuses an empty list", () => {
