@@ -33,10 +33,14 @@ export function sdkApi(docker: { username: string; token: string }): CloudApi {
         labels: input.labels,
         ...(input.allowNetworks === undefined ? {} : { network: { policies: [{ mode: "denyAll" as const, allowNetworks: input.allowNetworks }] } }),
       };
-      let sandbox: Sandbox;
-      if (input.kit !== undefined) sandbox = await client.kits.launchAndWait(input.kit, opts);
-      else sandbox = await (await client.create({ ...opts, ...(input.image === undefined ? { imageRef: input.imageRef } : { image: input.image }) })).waitUntilRunning();
+      const sandbox = input.kit !== undefined
+        ? await client.kits.launch(input.kit, opts)
+        : await client.create({ ...opts, ...(input.image === undefined ? { imageRef: input.imageRef } : { image: input.image }) });
       return summary(sandbox);
+    },
+
+    async waitRunning(id: string): Promise<CloudSandbox> {
+      return summary(await (await handle(id)).waitUntilRunning());
     },
 
     async list(): Promise<CloudSandbox[]> {

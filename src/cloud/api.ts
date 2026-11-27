@@ -6,7 +6,8 @@ export interface CloudCreate {
   timeoutMs: number; onTimeout: "stop" | "delete"; arch: "arm64" | "amd64"; secretIds: string[]; allowNetworks?: string[]; labels: Record<string, string>;
 }
 export interface CloudApi {
-  create(input: CloudCreate): Promise<CloudSandbox>; // resolves when the sandbox is running
+  create(input: CloudCreate): Promise<CloudSandbox>; // resolves when the sandbox exists, not when it runs
+  waitRunning(id: string): Promise<CloudSandbox>; // resolves when the sandbox is running, rejects if it fails to start
   list(): Promise<CloudSandbox[]>;
   run(id: string, argv: string[], opts: { cwd?: string; env?: Record<string, string>; timeoutMs?: number }): Promise<ExecResult>; // truncated when the API cut the output
   allowed(id: string): Promise<string[]>; // the hosts in force now. Throws once sbx has changed this sandbox's rules.

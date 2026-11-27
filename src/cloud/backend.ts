@@ -46,8 +46,16 @@ export class CloudBackend implements Backend {
     else input.imageRef = spec.base;
     if (spec.network === "restricted") input.allowNetworks = spec.allow;
 
-    const made = await call("create", `creating ${spec.name}`, () => this.api.create(input));
-    const box: BoxInfo = { name: spec.name, where: "cloud", id: made.id, status: "running" };
+    const created = await call("create", `creating ${spec.name}`, () => this.api.create(input));
+    let made: CloudSandbox;
+    try {
+      made = await this.api.waitRunning(created.id);
+    } catch (e) {
+      let leftBehind: string[] | undefined;
+      try { await this.api.remove(created.id); } catch { leftBehind = [`cloud sandbox ${spec.name}`]; }
+      throw new Ds9Error("create", `${spec.name} was created but didn't start: ${message(e)}`, { ...(leftBehind === undefined ? {} : { leftBehind }), cause: e });
+    }
+    const box: BoxInfo = { name: spec.name, where: "cloud", id: made.id, status: status(made.status) };
     if (made.createdAt !== undefined) box.createdAt = made.createdAt;
     if (made.expiresAt !== undefined) box.expiresAt = made.expiresAt;
     if (spec.network === "restricted") box.network = "restricted";

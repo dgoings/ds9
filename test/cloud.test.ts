@@ -53,6 +53,15 @@ test("an API failure in create is a Ds9Error with step create", async () => {
   api.fail.create = new Error("NOT_ENTITLED");
   await assert.rejects(backend.create(spec({})), (e: Ds9Error) => e instanceof Ds9Error && e.step === "create" && /NOT_ENTITLED/.test(e.message));
 });
+test("a sandbox that doesn't start is removed", async () => {
+  api.sandboxes = []; api.fail.waitRunning = new Error("FAILED");
+  await assert.rejects(backend.create(spec({})), (e: Ds9Error) => e.step === "create" && /was created but didn't start: FAILED/.test(e.message) && e.leftBehind.length === 0);
+  assert.deepEqual(api.sandboxes, []);
+});
+test("a sandbox that doesn't start and can't be removed is named", async () => {
+  api.sandboxes = []; api.fail.waitRunning = new Error("FAILED"); api.fail.remove = new Error("503");
+  await assert.rejects(backend.create(spec({})), (e: Ds9Error) => e.step === "create" && /didn't start: FAILED/.test(e.message) && e.leftBehind.length === 1 && e.leftBehind[0] === "cloud sandbox ds9-a");
+});
 test("an open create that comes back deny-all is reported as restricted", async () => {
   api.defaultMode = "denyAll"; assert.equal((await backend.create(spec({ name: "ds9-b" }))).network, "restricted");
 });
