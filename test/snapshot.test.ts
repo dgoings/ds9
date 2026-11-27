@@ -1,0 +1,77 @@
+import { test, beforeEach, afterEach } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { snapshot } from "../src/snapshot.ts";
+import { Ds9Error } from "../src/errors.ts";
+
+let dir: string;
+beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "ds9-snapshot-")); });
+afterEach(() => { rmSync(dir, { recursive: true, force: true }); });
+
+const names = (bytes: Uint8Array): string[] =>
+  execFileSync("tar", ["-tzf", "-"], { input: bytes }).toString("utf8").split("\n").filter(n => n !== "");
+// The machine's own Git settings (a global excludes file, commit signing, hooks) stay out of the test.
+const git = (...args: string[]): void => {
+  execFileSync("git", ["-C", dir, "-c", "user.name=ds9", "-c", "user.email=ds9@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", ...args], { stdio: "pipe" });
+};
+const write = (name: string, text = name): void => writeFileSync(join(dir, name), text);
+
+test("takes tracked and untracked files, not ignored ones", async () => {                    // Review Focus 4
+  git("init", "-q");
+  write("a.txt"); write("e.txt"); write(".gitignore", "*.log\n");
+  git("add", "a.txt", "e.txt");
+  git("commit", "-q", "-m", "Add files");
+  write("b.txt"); write("c d.txt"); write("ignored.log");
+  unlinkSync(join(dir, "e.txt"));
+  assert.deepEqual(names(await snapshot(dir)).sort(), [".gitignore", "a.txt", "b.txt", "c d.txt"]);
+});
+// Git lists a submodule, or another repo inside the checkout, as one folder. tar would take everything in it.
+test("a repo inside the checkout keeps its ignored files to itself", async () => {
+  git("init", "-q");
+  for (const [repo, tracked] of [["untracked", false], ["linked", true]] as const) {
+    git("init", "-q", repo);
+    write(`${repo}/.gitignore`, "*.env\n"); write(`${repo}/n.txt`); write(`${repo}/secret.env`);
+    if (!tracked) continue;   // "linked" is committed and added, as a submodule is
+    git("-C", repo, "add", ".");
+    git("-C", repo, "commit", "-q", "-m", "Add files");
+    git("add", repo);
+  }
+  assert.deepEqual(names(await snapshot(dir)).sort(), ["linked/.gitignore", "linked/n.txt", "untracked/.gitignore", "untracked/n.txt"]);
+});
+test("a submodule that isn't checked out adds nothing", async () => {
+  git("init", "-q");
+  write("a.txt");
+  git("update-index", "--add", "--cacheinfo", `160000,${"1".repeat(40)},sm`);
+  mkdirSync(join(dir, "sm"));
+  assert.deepEqual(names(await snapshot(dir)), ["a.txt"]);
+});
+test("a tracked file that is now a folder is listed file by file", async () => {
+  git("init", "-q");
+  write("x"); write(".gitignore", "*.env\n");
+  git("add", "."); git("commit", "-q", "-m", "Add files");
+  unlinkSync(join(dir, "x")); mkdirSync(join(dir, "x")); write("x/y.txt"); write("x/secret.env");
+  assert.deepEqual(names(await snapshot(dir)).sort(), [".gitignore", "x/y.txt"]);
+});
+test("a file in a merge conflict is taken once, and a link to nowhere is taken as a link", async () => {
+  git("init", "-q");
+  write("f", "base"); git("add", "f"); git("commit", "-q", "-m", "Add f");
+  git("checkout", "-q", "-b", "other"); write("f", "theirs"); git("commit", "-q", "-a", "-m", "Change f");
+  git("checkout", "-q", "-"); write("f", "ours"); git("commit", "-q", "-a", "-m", "Change f too");
+  assert.throws(() => git("merge", "other"));
+  symlinkSync("/no/such/file", join(dir, "link"));
+  assert.deepEqual(names(await snapshot(dir)).sort(), ["f", "link"]);
+});
+test("a folder that isn't a Git checkout is taken whole", async () => {
+  write("x.txt"); mkdirSync(join(dir, "sub")); write("sub/y.txt");
+  assert.deepEqual(names(await snapshot(dir)).filter(n => !n.endsWith("/")).sort(), ["sub/y.txt", "x.txt"]);
+});
+test("an empty Git checkout gives an empty archive, not an error", async () => {
+  git("init", "-q");
+  assert.deepEqual(names(await snapshot(dir)), []);
+});
+test("a folder that doesn't exist is a Ds9Error", async () => {
+  await assert.rejects(snapshot("/no/such/folder"), (e: Ds9Error) => e instanceof Ds9Error && e.step === "upload");
+});

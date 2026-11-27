@@ -1,0 +1,68 @@
+import { spawn } from "node:child_process";
+import { lstat, readdir } from "node:fs/promises";
+import { join } from "node:path";
+import { Ds9Error } from "./errors.ts";
+import { spawnRunner, type Runner } from "./proc.ts";
+
+export const MAX_UPLOAD_BYTES = 200 * 1024 * 1024;
+
+const lsFiles = (dir: string, runner: Runner) =>
+  runner(["git", "-C", dir, "ls-files", "-z", "--cached", "--others", "--exclude-standard"]);
+
+// The files and links behind Git's listing of `dir`. Git names a submodule, or another repo inside the checkout,
+// as one folder, and tar would take all of it, ignored files and .git too. So Git lists each such folder itself.
+async function listedFiles(dir: string, listing: string, runner: Runner): Promise<string[]> {
+  const files = new Set<string>();
+  for (const name of new Set(listing.split("\0"))) {
+    if (name === "" || name === "./") continue; // "./" is how a submodule that isn't checked out lists itself
+    const found = await lstat(join(dir, name)).catch(() => undefined);
+    if (found === undefined) continue;
+    if (!found.isDirectory()) { files.add(name); continue; }
+    const inner = await lsFiles(join(dir, name), runner);
+    if (inner.code !== 0) throw new Ds9Error("upload", `git can't list ${join(dir, name)}: ${inner.stderr.trim()}`);
+    for (const file of await listedFiles(join(dir, name), inner.stdout, runner)) files.add(join(name, file));
+  }
+  return [...files];
+}
+
+async function filesToTake(dir: string, runner: Runner): Promise<string[]> {
+  const r = await lsFiles(dir, runner);
+  if (r.code === 0) return listedFiles(dir, r.stdout, runner);
+  // Not a Git checkout: take everything (tar goes down into the folders).
+  try { return await readdir(dir); } catch (cause) {
+    throw new Ds9Error("upload", `can't read ${dir}: ${(cause as Error).message}`, { cause });
+  }
+}
+
+// tar's output is binary, so it can't go through the string Runner.
+function pack(dir: string, files: string[]): Promise<Uint8Array> {
+  const argv = ["tar", "-czf", "-", "-C", dir, "--null", "-T", "-"];
+  const failed = (why: string, cause?: unknown) => new Ds9Error("upload", why, { command: argv.join(" "), cause });
+  return new Promise((resolve, reject) => {
+    // COPYFILE_DISABLE stops macOS tar adding "._" files.
+    const child = spawn(argv[0]!, argv.slice(1), { env: { ...process.env, COPYFILE_DISABLE: "1" }, stdio: ["pipe", "pipe", "pipe"] });
+    const out: Buffer[] = [];
+    const err: Buffer[] = [];
+    let size = 0;
+    child.stdout.on("data", (d: Buffer) => {
+      size += d.length;
+      if (size <= MAX_UPLOAD_BYTES) { out.push(d); return; }
+      child.kill("SIGKILL");
+      reject(failed(`${dir} is more than ${MAX_UPLOAD_BYTES / 1024 / 1024} MB compressed, which is too large to upload`));
+    });
+    child.stderr.on("data", (d: Buffer) => err.push(d));
+    child.stdin.on("error", () => {}); // tar may exit before reading the whole list
+    child.on("error", e => reject(failed(`could not start tar: ${e.message}`, e)));
+    child.on("close", code => {
+      if (code === 0) resolve(new Uint8Array(Buffer.concat(out)));
+      else reject(failed(`tar could not pack ${dir}: ${Buffer.concat(err).toString("utf8").trim().slice(-2000)}`));
+    });
+    child.stdin.end(files.map(name => `${name}\0`).join(""));
+  });
+}
+
+// A gzipped tar of the folder: the files Git tracks plus untracked files that aren't ignored, and only those that exist.
+// A folder that isn't a Git checkout is taken whole. Larger than MAX_UPLOAD_BYTES throws.
+export async function snapshot(dir: string, runner: Runner = spawnRunner): Promise<Uint8Array> {
+  return pack(dir, await filesToTake(dir, runner));
+}

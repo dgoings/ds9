@@ -5,7 +5,8 @@ import { sdkApi } from "./cloud/sdk.ts";
 import { SbxBackend } from "./local/sbx.ts";
 import { check, spawnRunner, type Runner } from "./proc.ts";
 import { readProject, saveAllow } from "./project.ts";
-import { join } from "node:path";
+import { snapshot } from "./snapshot.ts";
+import { resolve } from "node:path";
 
 export interface Ds9Options { docker?: { username: string; token: string }; runner?: Runner; cloudApi?: CloudApi }
 
@@ -23,6 +24,7 @@ export function createDs9(options: Ds9Options = {}): Ds9 {
     }),
     project: readProject,
     saveAllow,
-    kitPath: (dir, entry) => join(dir, entry),
+    kitPath: (dir, entry) => resolve(dir, entry),
+    snapshot: dir => snapshot(dir, runner),
   });
 }

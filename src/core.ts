@@ -2,7 +2,7 @@ import { Box, WORKDIR } from "./box.ts";
 import { Ds9Error } from "./errors.ts";
 import { generateName, validateName } from "./names.ts";
 import { hostName, normalizeHost, parseDuration } from "./units.ts";
-import type { Backend, BoxInfo, CreateSpec, Network, Project, Where } from "./types.ts";
+import type { Backend, BoxInfo, CreateSpec, ExecOptions, ExecResult, Network, Project, Where } from "./types.ts";
 
 export { WORKDIR };
 
@@ -35,6 +35,33 @@ const LAPTOP = new Set(["localhost", "host.docker.internal"]);
 const reason = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 const byName = (a: BoxInfo, b: BoxInfo): number => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
 const other = (where: Where): Where => (where === "local" ? "cloud" : "local");
+const UPLOAD = "/tmp/ds9-upload.tgz";
+const CLONE_TIMEOUT_MS = 10 * 60_000;
+
+// One step in a sandbox that was just made. If it throws or exits non-zero, the sandbox goes with it.
+async function setUp(
+  backend: Backend, name: string, step: string, command: string, action: () => Promise<ExecResult | void>,
+  explain: (why: string) => string = why => why,
+): Promise<void> {
+  let failure: string;
+  let cause: unknown;
+  try {
+    const r = await action();
+    if (r === undefined || r.exitCode === 0) return;
+    failure = r.stderr.trim() || r.stdout.trim() || `exit ${r.exitCode}`;
+  } catch (e) { failure = reason(e); cause = e; }
+  let leftBehind: string[] = [];
+  try { await backend.remove(name); } catch { leftBehind = [name]; }
+  throw new Ds9Error(step, explain(failure), { command, leftBehind, cause });
+}
+
+// A clone's project file comes from inside the sandbox, so nothing in it is applied: it only says whether to warn.
+async function asksForMore(backend: Backend, name: string): Promise<boolean> {
+  try {
+    const file = JSON.parse(new TextDecoder().decode(await backend.readFile(name, `${WORKDIR}/.ds9/sandbox.json`)));
+    return (Array.isArray(file.kits) && file.kits.length > 0) || file.network === "restricted";
+  } catch { return false; } // no file, or not one that asks for anything
+}
 
 export function makeDs9(deps: Deps): Ds9 {
   const side = (where: Where, step: string): Backend => {
@@ -55,6 +82,9 @@ export function makeDs9(deps: Deps): Ds9 {
     }
     if (options.repo !== undefined && !REPO.test(options.repo)) {
       throw new Ds9Error("create", `"${options.repo}" is not a repo: use owner/name`);
+    }
+    if (options.upload !== undefined && deps.snapshot === undefined) {
+      throw new Ds9Error("upload", "this entry can't read a local folder");
     }
 
     let project: Project | undefined;
@@ -99,6 +129,15 @@ export function makeDs9(deps: Deps): Ds9 {
       options.repo !== undefined ? options.repo.split("/")[1]! : options.upload !== undefined ? (options.upload.split("/").filter(p => p !== "" && p !== "." && p !== "..").at(-1) ?? "box") : "box",
       taken);
 
+    // Packed before the sandbox exists, so a folder that can't be packed, or is too large, costs nothing.
+    let archive: Uint8Array | undefined;
+    if (options.upload !== undefined) {
+      try { archive = await deps.snapshot!(options.upload); } catch (e) {
+        if (e instanceof Ds9Error && e.step === "upload") throw e;
+        throw new Ds9Error("upload", reason(e), { cause: e });
+      }
+    }
+
     const local = where === "local";
     const spec: CreateSpec = {
       name, base: options.base ?? "claude", kits,
@@ -111,17 +150,22 @@ export function makeDs9(deps: Deps): Ds9 {
       warnings.push(`asked for an open network, but the Docker account's default policy isn't Open, so ${name} is restricted`);
     }
 
-    let failure: string | undefined;
-    try {
-      const r = await backend.exec(name, ["mkdir", "-p", WORKDIR], undefined);
-      if (r.exitCode !== 0) failure = (r.stderr.trim() || r.stdout.trim() || `exit ${r.exitCode}`);
-    } catch (e) { failure = reason(e); }
-    if (failure !== undefined) {
-      let leftBehind: string[] = [];
-      try { await backend.remove(name); } catch { leftBehind = [name]; }
-      throw new Ds9Error("create", `could not make ${WORKDIR} in ${name}: ${failure}`, { leftBehind });
+    const exec = (step: string, argv: string[], opts?: ExecOptions, explain?: (why: string) => string) =>
+      setUp(backend, name, step, argv.join(" "), () => backend.exec(name, argv, opts), explain);
+    await exec("create", ["mkdir", "-p", WORKDIR], undefined, why => `could not make ${WORKDIR} in ${name}: ${why}`);
+    if (options.repo !== undefined) {
+      const inWorkdir = { cwd: WORKDIR, timeoutMs: CLONE_TIMEOUT_MS };
+      await exec("clone", ["git", "clone", `https://github.com/${options.repo}.git`, "."], inWorkdir);
+      if (options.ref !== undefined) await exec("clone", ["git", "checkout", options.ref], inWorkdir);
+      if (await asksForMore(backend, name)) {
+        warnings.push("this repo's .ds9/sandbox.json asks for kits or a restricted network. A clone doesn't apply them yet: pass --kit, --restricted and --allow yourself.");
+      }
     }
-    // Task 6 clones the repo or uploads the folder here.
+    if (archive !== undefined) {
+      await setUp(backend, name, "upload", `writeFile ${UPLOAD}`, () => backend.writeFile(name, UPLOAD, archive));
+      await exec("upload", ["tar", "-xzf", UPLOAD, "-C", WORKDIR]);
+      await exec("upload", ["rm", "-f", UPLOAD]);
+    }
     return box(info, warnings);
   }
 
