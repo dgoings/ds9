@@ -1673,8 +1673,25 @@ Its `effectiveFeatures.timeouts` is `{"autoResume": true, "expiresAt":
   Both are accepted with 60 minutes, and a sandbox asked for with
   `"keep"` reads back as `onTimeout: "restart"`. `sbx`'s help says
   restart "keeps it running by stopping and immediately starting it"
-  and needs a limit of at least an hour. What they do at the limit is
-  in the last part of this section.
+  and needs a limit of at least an hour.
+- **At the limit, a `keep` or `restart` sandbox is not stopped, and its
+  limit moves 24 hours ahead.** Two sandboxes, one asked for with each
+  word, both with a 60 minute limit ending near 21:58 UTC. Looked at 3
+  minutes and 10 minutes after the limit (`s10-step3.mjs c8-look`):
+  - Both were `running`.
+  - `expiresAt` had moved to the same time on the next day, 24 hours
+    after the first limit. `initialTimeout` still read `3600s` and
+    `onTimeout` read `restart`.
+  - The boot id was the one recorded at the start, and `uptime` showed
+    one unbroken hour and 8 minutes. So nothing was stopped and started
+    at the limit, whatever `sbx`'s help says.
+- **Not shown: a process alive across the limit.** The test run was a
+  20 minute `sleep`, which had ended by itself before the limit. With
+  no restart of the machine, a process would have had nothing to end
+  it. Whether the sandbox is kept past the second limit, a day later,
+  was not tested.
+- Both sandboxes were removed after the second look. A sandbox made
+  this way does not end by itself, so something has to remove it.
 
 ### Decisions for the plan
 
@@ -1687,4 +1704,4 @@ Its `effectiveFeatures.timeouts` is `{"autoResume": true, "expiresAt":
 | C5 | All four yes. | Steps 4 to 7 of Task 1 are done: an open cloud sandbox asks for `**` by rule. |
 | C6 | An open sandbox arrives restricted to its kits' hosts, on both sides. `'**'` is accepted in the cloud. The far side must have no sandbox of that name. The listings and template rows are above. | Task 5 parses `{"rules": [...]}` on the laptop and `{mode, allow_networks, deny_networks}` in the cloud. Task 5's cloud `restore` sends `**` for an open sandbox. Task 7 uses the statuses (`stopped` local source at once; `stopping` for about 45 seconds for an `sbx`-made cloud source; an API-made cloud source left `running`), an arrival that may be `stopped`, and the two removal commands. A restricted sandbox arriving open was not seen; the check for it stays. |
 | C7 | Works. | Nothing more: Task 7 adds no warning for a `shell` arrival. |
-| C8 | Counted from now, never shorter, at most 86400 seconds, and not past 24 hours from the create. The refusal's words are in `decoded.raw.message`. | Tasks 3 and 8 renew as written, and only when the limit is sooner than what they want. `sdkApi.renew`'s error carries the server's message. `keep` and `restart` are recorded and used by no task. |
+| C8 | Counted from now, never shorter, at most 86400 seconds, and not past 24 hours from the create. The refusal's words are in `decoded.raw.message`. | Tasks 3 and 8 renew as written, and only when the limit is sooner than what they want. `sdkApi.renew`'s error carries the server's message. `keep` and `restart` are recorded and used by no task: at the limit they keep the sandbox running and move the limit a day ahead, which may be the way to a run that outlives 24 hours with the laptop off. That is a question for Dylan, not part of this plan. |
