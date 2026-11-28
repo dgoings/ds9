@@ -56,6 +56,9 @@ What waits for the next plan, and what to know until then:
   See "Runs".
 - **The tailnet layer is for a sandbox made on the laptop.** A cloud create
   can't take its kit yet. Make the sandbox on the laptop and move it.
+- **No command starts a long process.** `ds9 agent` starts an agent run.
+  A long process, such as a server for `ds9 serve`, is a library call for now:
+  `box.start`.
 - **A cloud run stops at the cloud's 24-hour ceiling.** See "The time limit of
   a cloud run".
 
@@ -517,9 +520,12 @@ earlier moves of this sandbox left on that side.
 and warns: `removed an older copy of ds9-demo in the cloud, left by an
 earlier move`.
 
+A sandbox that is already on the `--to` side is not found, since `ds9 move`
+looks on the other side: `ds9 move ds9-demo --to cloud` for a cloud sandbox
+fails with `no local sandbox named ds9-demo`.
+
 **Refused before anything changes:**
 
-- the sandbox is already on that side;
 - the cloud isn't set up (`the cloud isn't set up, and a move needs the
   Docker token`);
 - the far side can't be listed;
@@ -598,7 +604,8 @@ warning: the cloud isn't set up, so cloud sandboxes and templates were not swept
 ```
 
 `[dry run] ` marks a dry run, and ` FAILED: <why>` a failed action. With
-nothing to do it prints `nothing to sweep`. With `--json`:
+no actions and no warnings it prints `nothing to sweep`; with no actions and
+a warning it prints only the warning. With `--json`:
 
 ```json
 {"actions":[{"kind":"stop","name":"ds9-demo-k3x9q","where":"local","reason":"idle 5h (limit 4h)","done":true}],"warnings":[]}
@@ -677,8 +684,8 @@ https://ds9-web.tail1234.ts.net
 
 With `--json`: `{"name":"ds9-web","port":3000,"url":"https://ds9-web.tail1234.ts.net"}`.
 The port is a whole number from 1 to 65535; anything else is a usage error.
-Something in the sandbox has to listen on that port: start it as a run
-(`box.start` in the library, see "Runs"). `serve` saves the port in
+Something in the sandbox has to listen on that port. There is no command
+that starts a long process yet: `box.start` in the library does (see "Runs"). `serve` saves the port in
 `/home/agent/.ds9/tailnet-serve`, so a move serves it again. A move logs the
 arrival in again, because the login does not travel; a failure there is a
 warning, since the move worked.
@@ -758,13 +765,15 @@ pass stdin to a command. A command given input in a cloud sandbox (the
 tailnet login after a move is one) runs as `sbx --cloud exec -i` on the
 laptop. A client made with `createCloud` alone refuses it:
 `passing input to a cloud sandbox needs sbx`. A run's own stdin is closed.
+The live suite checked this path: `sbx --cloud exec -i` passes stdin, and a
+cloud run's record is written as a file.
 
 ### The time limit of a cloud run
 
 A cloud sandbox stops at its time limit, and every run in it stops too. Two
 things renew it:
 
-- **Each run's start.** Before an agent run starts in a cloud sandbox, DS9
+- **Each agent run's start.** Before an agent run starts in a cloud sandbox, DS9
   makes sure the limit is at least `--ttl` away, `8h` unless given. When it is
   sooner, DS9 renews it; a renewal is counted from now. A renewal the cloud
   refuses doesn't stop the run. It is a warning:
@@ -774,9 +783,14 @@ things renew it:
   the job does this every hour, so a sandbox gets two tries before its limit.
   The job needs the laptop awake: with the laptop closed, nothing renews it.
 
+A long process (`box.start`) renews nothing.
+
 **The 24-hour ceiling.** The cloud gives a sandbox at most 24 hours from
-when it was made, and refuses a renewal past that. At the ceiling the
-sandbox is stopped, not removed, and the run reads `lost`. To go on:
+when it was made, and refuses a renewal past that. At the ceiling, as at any limit, a sandbox
+made with the default `--on-timeout stop` is stopped, not removed, and the run
+reads `lost`. `ds9 move` always moves with `stop`. A sandbox made with
+`ds9 create --cloud --on-timeout delete` is removed at its limit, and then
+there is nothing to resume. For a stopped one, to go on:
 
 ```fish
 ds9 start ds9-cloud --cloud
@@ -925,7 +939,8 @@ for (const r of report.interrupted) {
 ```
 
 `box.move({ to, ttl })` resolves with the arrival and the report that
-`ds9 move --json` prints. `ttl` is for a move to the cloud only.
+`ds9 move --json` prints. `ttl` is for a move to the cloud only. A box already
+on the `to` side is refused: `ds9-demo is already in the cloud`.
 
 ### The sweep
 
