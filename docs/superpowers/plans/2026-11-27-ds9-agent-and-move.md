@@ -991,3 +991,352 @@ Each test follows the file's rules: a sandbox named by `liveName()`, removed in 
 - [ ] **Step 4: Run the closing-the-laptop check by hand, once.** Start a cloud agent run with `--detach` on a task that takes about three minutes, sleep the laptop for five, wake it, and run `ds9 agent attach`. Expected: the result and the session id. Write the outcome in `docs/spikes.md`. If Dylan has to do the sleeping, say so and leave this step for him.
 - [ ] **Step 5: Write the docs.** `docs/usage-ts.md`: sections for `ds9 agent` (the token, the three ways the model is chosen, detach, status, attach, what `lost` means, and the time limit of a cloud run: what renews it, the 24-hour ceiling, and how to resume after it), `ds9 move` (what travels, what stops, how to resume), `ds9 sweep` and the job (what it stops and removes, the names it leaves to the Python sweep, the log), `ds9 create --tailnet` and `ds9 serve` (the keychain items, the policy the tailnet needs, that it is local-create only for now), and the library calls for each. `README.md`: the command list. `docs/spikes.md`: what the live suite measured that was not known. The spec's "Changes from the build": one row for each thing this plan did that the spec's text does not say (the run record as files, `lost`, the sweep's rules and its renewals, the renewal at the start of a cloud run, layers, the stop-on-open rule of a move). This plan: "Changes made while building", listing every difference between the plan and the code.
 - [ ] **Step 6: Commit.** `git add test/live/live.test.ts docs/usage-ts.md README.md docs/spikes.md docs/superpowers/specs/2026-11-25-ds9-library-and-assistant-design.md docs/superpowers/plans/2026-11-27-ds9-agent-and-move.md && git commit -m "Add the live checks for agent, move, sweep and tailnet, and document them"`
+
+## Changes made while building
+
+Every place the code differs from the text above, by task. Each entry says
+what the plan said, what was built, why, and what it costs if the call is
+wrong. Items marked "for Dylan" are calls he has not yet seen.
+
+### Across tasks
+
+- **The fake's failure switch.** The plan left it to the implementer. Built:
+  `FakeBackend` has a `fail` map from a method name to an `Error`, which
+  Task 7's tests use as `cloud.fail.restore`. Cost if wrong: one test helper.
+
+### Task 1
+
+- **C1 failed, so `SbxBackend.spawn` is the fallback.** The plan: an
+  `sbx exec` that backgrounds the command with `nohup` inside the sandbox.
+  Built: `sbx exec [-w cwd] [-e KEY]... <name> -- <argv>` started as a
+  detached process on the laptop (`spawnDetached` in `src/proc.ts`). It
+  resolves once the child has started and rejects when it can't start. Why:
+  a laptop sandbox stops about 30 seconds after its last `sbx exec` ends, and
+  the process inside dies with it. Cost: a laptop run ends when that laptop
+  process is killed or the laptop sleeps. `docs/usage-ts.md` says so.
+- **The "Start it first" refusal is for cloud sandboxes only.** The plan:
+  `box.start`, `process`, `processes`, `agent` and `agentRun` refuse any
+  sandbox that is not running, with `ds9 start <name>`. Built: only a cloud
+  one, and the command in the message has `--cloud`. Why: a stopped laptop
+  sandbox is its idle state, and `sbx exec` starts it, as `ds9 exec` already
+  does. Cost: reading a run's status starts a stopped laptop sandbox, which
+  stops again by itself 30 seconds later.
+- **`sdkApi.renew` carries the server's words.** The plan said nothing. Built:
+  the error holds `error.decoded.raw.message`. Why: the SDK's own message is
+  only `failedPrecondition`. Cost: none.
+- **C8's `keep` and `restart` were measured with a 60 minute limit,** not 2
+  minutes. Why: the cloud refuses those words under its minimum. Cost: none;
+  no task uses them. For Dylan: at the limit they kept the sandbox running
+  and moved the limit a day ahead, which may be the way to a run that
+  outlives 24 hours with the laptop off.
+
+### Task 2
+
+- **A failed start does not read `running` forever.** The plan's STATE
+  printed `starting` whenever there was no `pid`. Built: STATE prints `lost`
+  when there is no `pid` and `boot` is there and differs from the machine's.
+  `startProc` removes the run folder when the spawn rejects or the start
+  wait gives up, and names in `leftBehind` what it couldn't remove. Why: the
+  spec wants a run that is gone to read `lost`, and `wait` to end. Cost: one
+  script line.
+- **The runner writes `pid` through a rename.** The plan wrote it in place.
+  Built: `pid.tmp`, then `mv`, as for `exit`. Why: STATE could read an empty
+  `pid`. Cost: none.
+- **`meta.json` is written as a file, not through stdin** (found in Task 11).
+  The plan: PREPARE makes the folder and `cat > meta.json` from stdin. Built:
+  PREPARE only makes the folder, and the record goes through a new
+  `Target.write`, which `Box` wires to the backend's `writeFile`. Why: the
+  cloud's exec takes no stdin, so every cloud run's record was empty; the
+  fakes hid it. Cost: none seen; `writeFile` is measured on both sides.
+- **The start wait is an internal option,** `startWaitMs` (10,000 unless
+  given). It counts tries, not elapsed time (see "Left for later").
+- `sdkApi.spawn` has no unit test. The SDK call was measured live in C2,
+  and the live suite's cloud process test covers it.
+
+### Task 3
+
+- `src/agent.ts` also exports `checkAgent`, which `Box.agent` runs before it
+  looks at the sandbox, and `src/cloud/sdk.ts` has `serverMessage`.
+- The refusal of a `ttl` on a laptop sandbox reads `a local sandbox has no
+  time limit: --ttl is for a cloud sandbox`; the plan had only the first half.
+
+### Task 4
+
+- **Start warnings are in the JSON while following.** The plan's JSON for a
+  followed run had no `warnings`. Built: `warnings` when there are any, as
+  for `--detach`. Why: review found a refused renewal vanished under
+  `--json`. Cost: none.
+- `agent attach` lists only the hosts refused since the attach began.
+- `agent status` in text shows no error for a failed or lost run; only
+  `--json` has it.
+- `--` after `agent` is a usage error. So is a flag given with an empty value
+  (seen in the code: `--model is empty: give it a value or leave it out`).
+- `Io.runner` also reads the Docker credentials, not only the Claude token.
+- With `--json`, Ctrl-C while following prints the error object with step
+  `interrupted`.
+
+### Task 5
+
+- A cloud `restore` of a restricted sandbox with no hosts makes no call at
+  all, not even the read of the hosts in force.
+- `createDs9`'s `cliRules` rejects with step `rules` when `sbx` fails.
+- `parseCloudRules` is exported from `src/local/sbx.ts`. `SbxBackend` has a
+  private `openUp` that `create` and `restore` share.
+- C6 found the cloud takes `**`, so the warning for an open sandbox left
+  restricted was not built.
+
+### Task 6
+
+- **The unpack does not remove the archive.** The plan's unpack script ended
+  with the Python's `rm -f <CARRY>`. Built: `settle` removes the archive only
+  when no transcript is missing. Why: the plan's own rule keeps the archive
+  while anything is missing, and Task 7's warning points at it. Cost: an
+  archive left in a sandbox after an unpack that still misses a transcript,
+  which is the intent.
+- **The carry scripts take the home folder as `"$1"`.** The functions pass
+  `/home/agent`. Why: so tests can run them against a temp folder. Cost:
+  none at run time.
+- An unpack that exits non-zero throws `Ds9Error("carry", "could not unpack
+  the Claude folders in <name>: ...")` with the archive in `leftBehind`.
+
+### Task 7
+
+- **A ttl on a move to the laptop is refused** before anything changes
+  (`--ttl is for a move to the cloud`; a usage error in the CLI). A ttl that
+  is not a duration is refused there too. Why: the plan says ttl is only for
+  a move to the cloud. Cost: a harmless flag is refused.
+- **Step 5 only records the runs.** Nothing signals them; `sbx move` stops
+  the sandbox. Cost: none seen.
+- **Step 17 was not built.** C7 passed.
+- **A restricted arrival whose network the listing can't tell.** The plan:
+  fail when the listing reads `open`. Built: when the source was restricted
+  and the listing reads `open`, stop and fail; when it reads nothing, ask
+  `there.rules(name)`: open is the same failure, restricted goes on, and
+  unreadable rules are a failure after the move, "checking its network",
+  with both copies kept. Why: the cloud API can't read the mode once `sbx`
+  has changed the rules, so requiring `restricted` would fail every
+  restricted move to the cloud that has hosts. Cost: a move fails after the
+  fact, both copies kept, when the far side's rules can't be read.
+- **Step 9 says when it removes an older copy.** The plan removed a stopped
+  far-side copy silently. Built: the same removal, with no backup, and the
+  warning `removed an older copy of <name> <in the cloud|on the laptop>,
+  left by an earlier move`. Why: the spec's move step 3 asks for the
+  removal, and the loss should be seen. Cost: work done in a stale copy
+  after a failed earlier move is deleted by the next move. For Dylan: the
+  other way is to refuse and have him run `ds9 rm`.
+- Removing a cloud source that is still `stopping` relies on `sdkApi.remove`
+  retrying for up to 90 seconds (measured: about 45). Not proven live until
+  the live suite's move test runs.
+- Measured while building: `sbx template ls --json` on the laptop is a
+  top-level list, `created_at` is an ISO string, and it holds rows that are
+  not `moved-` templates (`sandbox-templates`, `sandbox-kit-assembled`,
+  `sbx-kit-src`).
+
+### Task 8
+
+- **A move source is removed only when the running copy is an hour old.**
+  The plan: a stopped copy whose name runs on the other side, stopped an
+  hour, is removed with `force`. Built: the same, and the running copy must
+  itself be at least an hour old by `createdAt` (an unknown age keeps the
+  source); just before the removal the sweeper checks again that the other
+  copy is running. Why: a move still going has a young arrival, and the
+  forced removal stays because the work is in the arrival (the home folder,
+  the carry archive and the pushed branch travel). Cost: after a move that
+  failed in steps 11 to 14, the sweep removes the source an hour later, and
+  what only it held (its network rules, anything `sbx move` failed to copy)
+  is lost. For Dylan.
+- **The activity read has a 60 second limit.** The plan gave none.
+- **No Docker credentials means a laptop-only sweep.** Under launchd a locked
+  keychain reads as no credentials, so the job sweeps the laptop only, with
+  the warning. Local removals still back up first; a stopped laptop move
+  source older than 72 hours would be removed, with a backup. For Dylan.
+- `activity` takes only `exec` and `runs` (`Pick<Target, "exec" | "runs">`).
+- The sweeper tells "not set up" from the listing's fixed message
+  `isn't set up`.
+- A real run takes the lock before it lists anything.
+- A name running on both sides gets no action, and its runs are not read.
+
+### Task 9
+
+- `Command.plan` may return `{ standalone }`, which `main` runs before any
+  `Ds9` is built, so `sweep install` and `uninstall` read no Docker
+  credentials.
+- `Io` gained optional `home`, `uid`, `program` and `platform`.
+- An unset `PATH` fails the install: `PATH is not set, so the job could not
+  find sbx or node`.
+- **The log does not follow `DS9_HOME`** (found while writing the docs). The
+  global constraints say `DS9_HOME` replaces `~/.ds9`. Built: the lock is
+  under `DS9_HOME`, but the plist's log is always
+  `<home folder>/.ds9/log/sweep-ts.log`, as this task's own text says. Cost:
+  with `DS9_HOME` set, the log is not beside the lock.
+
+### Task 10
+
+- **The kit's `displayName` is `DS9 tailnet`,** not `DS9 tailnet (no T3)`.
+  Why: the task's own test forbids `t3` anywhere in `tailnet.yaml`. Cost: a
+  label.
+- **Every Tailscale request has a 30 second limit.** The plan gave none; the
+  Python had 30 seconds.
+- **The literal secret and token are redacted before the key pattern,** and
+  that branch is tested.
+- `Runner` lives in `src/proc.ts`; `src/tailnet/credentials.ts` imports it as
+  a type.
+- `tailscaleCredentials` can give `undefined`; the layer turns that into the
+  `no Tailscale OAuth client` error.
+
+### Task 11
+
+- **Input to a cloud exec goes through `sbx`.** The plan said nothing, and
+  `CloudBackend.exec` dropped `input` without a word, so a tailnet sandbox
+  moved to the cloud would have freed its node, made a key and failed the
+  login. Built: a constructor option `cliExec`, which `createDs9` wires to
+  `sbx --cloud exec -i [-w cwd] <name> -- <argv>`; without it
+  `Ds9Error("exec", "passing input to a cloud sandbox needs sbx")`. Input with
+  `env` is refused, so no secret reaches a command line. Cost: with the laptop
+  off nothing can pass stdin to a cloud sandbox; stdin through the SDK
+  (`processes.start` and a connection) is later work. For Dylan.
+- **A side that is not set up holds no twin.** The plan: a missing or
+  unlistable other side counts as a twin on removal. Built: a side that is
+  not set up counts as no twin; one that is set up and can't be listed still
+  counts as one. Why: otherwise no laptop with no cloud would ever free a
+  tailnet node. Cost: with the Docker credentials missing and a cloud copy
+  alive, removing the laptop copy frees the node the cloud copy uses.
+- A failing `created` step fails the create with the layer's name as the
+  step.
+- Another layer's `removed` that throws becomes a warning.
+- Each `tailscale status` poll has a 15 second limit.
+- `ds9 rm` prints the report's warnings.
+- `--tailnet` is on `create` only, not `run`.
+
+### Task 12
+
+- `agent --detach --json` prints no session id: the skill reads it from
+  `agent status`. `move --json` has no resume lines: the skill builds them
+  from `interrupted[].sessionId`.
+- The skill adds `--secret github` to a cloud create, as `docs/usage-ts.md`
+  says.
+- The skill says more than the plan asked, from its review: an `--upload`
+  sandbox has no `.git`, so `rm` refuses it and `--force` needs Dylan's yes;
+  a stored `sbx` sign-in means stop and tell Dylan, never run `sbx`; a lost
+  run with no session id is started again in the same sandbox; when `gh`
+  can't open a pull request, give the branch; a cloud create's limit is 8
+  hours, and the sandbox is then stopped, not removed.
+- `gh` signed in inside a sandbox is not measured; the skill's recipe holds
+  either way.
+
+### Task 13
+
+- The live tests are 19 in all. The cloud renewal test runs the sweep in the
+  test's own process, with `LIMITS.renewUnderHours` set to 3 for it. The
+  laptop agent test skips itself when the run is refused for a stored `sbx`
+  sign-in.
+- `docs/usage-ts.md` also had lines that the new commands made untrue (what
+  DS9 writes on the laptop, what works, the Python `rm` and sweep, the number
+  of live tests). They were changed with the new sections.
+
+### Left for later
+
+The smaller findings of each review, kept as they are.
+
+Task 2:
+- The start wait counts 51 tries, not 10 seconds of elapsed time (`startProc`).
+- A laptop start that fails after the detached `sbx exec` launches says only
+  "the process did not start".
+- The default working folder is defined twice (`DEFAULT_CWD` in `runs.ts`,
+  `WORKDIR` in `box.ts`).
+- `output()` can report `end: true` while more data waits (`wc` runs before
+  `tail`).
+- `follow` checks its abort signal only at the top of its loop.
+- `listProcs` sorts by id, which has one-second resolution.
+- No test pins `cwd: "/"` on the record execs; the failed-spawn test's error
+  holds no secret to begin with.
+- A start wait that times out while the runner is only slow removes the
+  folder under a runner that may still begin.
+- The `leftBehind` path of a failed run-folder removal has no test.
+
+Task 3:
+- An empty `effort` or `resume` is passed on as `--resume ""` by the library
+  (`agentArgv`, `checkAgent`). The CLI refuses an empty flag.
+- An `expiresAt` that does not parse means no renewal and no warning
+  (`Box.agent`).
+- Through the real `CloudBackend` the renewal warning reads
+  "...: renewing <name> failed: <server words>." (wordy; possibly "..").
+- `test/agent.test.ts` waits 1.1 seconds so two run ids sort; "newest" is
+  ambiguous within one second.
+- `status()` reads the whole stdout of a long run that exited with no result.
+
+Task 4:
+- A second Ctrl-C during `ds9 agent` prints "A sandbox may be left behind:
+  run ds9 ls", which is false for `agent` (`interruptHandler`).
+- `claudeToken` swallows a keychain failure (a timeout, `security` that
+  won't start) and reports "no Claude token"; `dockerCredentials` does not
+  catch one.
+- If the "before" read of the network log fails and the "after" read
+  works, every host refused in the past is reported as new.
+
+Task 5:
+- `SbxBackend.rules`: valid JSON whose `rules` is not a list throws a bare
+  `TypeError`, not `Ds9Error("rules")`.
+- No test for a cloud `restore` where `api.allowed` is `undefined`.
+- `test/local.test.ts` checks the argvs only after the third setup; non-null
+  assertions on `cliRules` and `cliAllow` in `src/cloud/backend.ts`.
+
+Task 6:
+- An unpack exec that throws (a timeout) in `settle` is not wrapped in
+  `Ds9Error("carry")` with the archive in `leftBehind`; only a non-zero exit
+  is.
+- The archive removal in `settle` ignores its exit code; `transcripts`
+  ignores a failed exec (it reads as all missing, the safe direction); the
+  `chmod 0` test means nothing when run as root.
+
+Task 7:
+- A stopped laptop source with a stopped cloud copy can't be moved: the
+  backup's start refuses ("was moved to the cloud. Start that one"). It fails
+  safe, and the advice points at the cloud copy.
+- Step 16 (templates) runs even when step 15 (removing the source) failed,
+  and the template may back the source that is still there.
+- A `transcripts` or `pack` failure stops the move without the "nothing was
+  moved" wording.
+- One failed listing inside the step 11 poll ends the move at once instead of
+  polling on (safe: both copies kept).
+- Step 4 refuses only a far-side copy that is `running`; one that reads
+  `other` (starting) reaches step 9 and is removed.
+
+Task 8:
+- The lock can be deleted by a reader that sees it before its holder wrote
+  its process number.
+- A stopped cloud sandbox's clock is `createdAt`, so one started again and
+  stopped recently is removed 72 hours after it was made (with the backup).
+- A name stopped on both sides, or with one copy `stopping` or `other`, gets
+  no action and no warning.
+- Each action lists both sides again (one cloud listing per action).
+
+Task 9:
+- A `bootout` that fails during install throws with no `leftBehind`, though
+  the new plist is already written.
+- A failed write or rename leaves the `.tmp` plist; the dry-run text lists
+  the `bootout` line whether or not the job is loaded; uninstall's
+  `Job.plist` is `""`.
+
+Task 10:
+- A device with no string hostname is skipped rather than matched by its name
+  (`TailscaleApi.nodes`).
+- A stale `tailscale serve` comment in
+  `kits/ts/tailnet/scripts/ds9-tailscale-login`.
+
+Task 11:
+- The sweep discards `box.remove()`'s report, so a swept sandbox's
+  "tailnet node was not removed" warning is never seen.
+- `createDs9`'s wiring of the mover's `after` to the layers' `moved` has no
+  test.
+- A layer name given twice adds its kit twice and runs `created` twice.
+
+Task 12:
+- The skill's name rule leaves out "a letter or digit right after `ds9-`, no
+  `-` at the end", and a chosen name ending in `-` and four letters or digits
+  matches the Python sweep's shape, so the `ds9t` sweep skips it.
+
+To check live (the live suite does): a cloud `box.start` writes `meta.json`
+into the run folder, whose mode is 0700, as the user the API's file write
+runs as; `sbx --cloud exec -i` passes stdin; a cloud source still `stopping`
+is removed within the retry window.
