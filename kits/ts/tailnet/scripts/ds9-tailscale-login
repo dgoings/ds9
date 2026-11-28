@@ -1,0 +1,28 @@
+#!/bin/sh
+# Logs this sandbox into the tailnet with an auth key read from stdin, so
+# the key never lands in argv, the environment, or the kit:
+#
+#   op read op://…/tailscale-authkey | sbx exec -i <name> ds9-tailscale-login [hostname]
+#
+# Use a pre-approved, tagged auth key. Re-running is harmless.
+set -eu
+
+hostname="${1:-$(hostname)}"
+
+umask 077
+keyfile="$(mktemp)"
+trap 'rm -f "$keyfile"' EXIT
+cat >"$keyfile"
+if [ ! -s "$keyfile" ]; then
+  echo "usage: <authkey> | ds9-tailscale-login [hostname]" >&2
+  exit 2
+fi
+
+# --operator lets the agent user run `tailscale serve` without sudo.
+sudo tailscale up \
+  --auth-key="file:$keyfile" \
+  --hostname="$hostname" \
+  --operator=agent \
+  --accept-dns=false
+
+tailscale status --self --peers=false

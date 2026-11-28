@@ -25,7 +25,7 @@ test("nothing reachable from the cloud entry or the core touches the filesystem 
       if (!spec.startsWith(".")) continue;
       const target = resolve(dirname(file), spec);
       const rel = target.slice(root.length);
-      if (rel.startsWith("src/local/") || rel.startsWith("src/cli/") || BANNED_FILES.has(basename(target))) { problems.push(`${file} imports ${spec}`); continue; }
+      if (rel.startsWith("src/local/") || rel.startsWith("src/cli/") || rel.startsWith("src/tailnet/") || BANNED_FILES.has(basename(target))) { problems.push(`${file} imports ${spec}`); continue; }
       queue.push(target);
     }
   }
