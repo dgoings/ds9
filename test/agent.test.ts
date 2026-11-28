@@ -1,7 +1,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { readFile, unlink } from "node:fs/promises";
+import { readFile, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { agentArgv, getAgent, startAgent, type AgentRun } from "../src/agent.ts";
@@ -24,6 +24,7 @@ function hostTarget(sub = "runs"): Target {
     name: "host", runs: join(root, sub),
     exec: (argv, opts) => spawnRunner(argv, opts?.input === undefined ? {} : { input: opts.input }).then(r => ({ exitCode: r.code, stdout: r.stdout, stderr: r.stderr })),
     spawn: (argv, opts) => spawnDetached(argv, opts?.env === undefined ? undefined : { env: opts.env }),
+    write: (path, data) => writeFile(path, data),
   };
 }
 // A `claude` on the temp PATH. `body` is the shell script after the first line.

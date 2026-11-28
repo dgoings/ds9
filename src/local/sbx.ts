@@ -1,5 +1,5 @@
 import { Ds9Error } from "../errors.ts";
-import { check, spawnDetached, type Detacher, type Runner } from "../proc.ts";
+import { check, spawnDetached, type Detacher, type RunResult, type Runner } from "../proc.ts";
 import { mergeEntries } from "../netlog.ts";
 import type { Backend, BoxInfo, CreateSpec, ExecOptions, ExecResult, Network, NetworkLog, Rules, SpawnOptions } from "../types.ts";
 
@@ -24,6 +24,21 @@ export function parseCloudRules(stdout: string): Rules {
 }
 
 const status = (s: string): BoxInfo["status"] => (s === "running" || s === "stopped" || s === "stopping" ? s : "other");
+
+// What an `sbx exec` (local, or `sbx --cloud exec`) gave, as an ExecResult.
+export function execResult(r: RunResult, name: string, argv: string[], timeoutMs: number | undefined, command = `sbx exec ${name} -- ${argv[0]}`): ExecResult {
+  // 124 is a timeout only when DS9 set one and the runner marked it; otherwise it is the command's own exit code.
+  if (r.code === 124 && timeoutMs !== undefined && r.stderr.endsWith(`timed out after ${timeoutMs / 1000}s`)) {
+    throw new Ds9Error("exec", `the command timed out after ${timeoutMs / 1000}s in ${name}`, { command });
+  }
+  // 125 may be sbx's or the command's: DS9 can't tell, so it is an error that keeps the tail of both outputs.
+  if (r.code === 125) {
+    const tail = (text: string): string => text.trim().slice(-2000);
+    const output = [r.stderr.trim() === "" ? "" : tail(r.stderr), r.stdout.trim() === "" ? "" : `stdout: ${tail(r.stdout)}`].filter(s => s !== "").join("\n");
+    throw new Ds9Error("exec", `sbx could not run the command in ${name}: ${output || "exit 125"}`, { command });
+  }
+  return { exitCode: r.code, stdout: r.stdout, stderr: r.stderr };
+}
 
 export class SbxBackend implements Backend {
   readonly where = "local" as const;
@@ -105,18 +120,7 @@ export class SbxBackend implements Backend {
       ...(opts.timeoutMs === undefined ? {} : { timeoutMs: opts.timeoutMs }),
       ...(opts.input === undefined ? {} : { input: opts.input }),
     });
-    const command = `sbx exec ${name} -- ${argv[0]}`;
-    // 124 is a timeout only when DS9 set one and the runner marked it; otherwise it is the command's own exit code.
-    if (r.code === 124 && opts.timeoutMs !== undefined && r.stderr.endsWith(`timed out after ${opts.timeoutMs / 1000}s`)) {
-      throw new Ds9Error("exec", `the command timed out after ${opts.timeoutMs / 1000}s in ${name}`, { command });
-    }
-    // 125 may be sbx's or the command's: DS9 can't tell, so it is an error that keeps the tail of both outputs.
-    if (r.code === 125) {
-      const tail = (text: string): string => text.trim().slice(-2000);
-      const output = [r.stderr.trim() === "" ? "" : tail(r.stderr), r.stdout.trim() === "" ? "" : `stdout: ${tail(r.stdout)}`].filter(s => s !== "").join("\n");
-      throw new Ds9Error("exec", `sbx could not run the command in ${name}: ${output || "exit 125"}`, { command });
-    }
-    return { exitCode: r.code, stdout: r.stdout, stderr: r.stderr };
+    return execResult(r, name, argv, opts.timeoutMs);
   }
 
   // A local sandbox stops about 30 seconds after its last `sbx exec` ends, so the exec that runs the command

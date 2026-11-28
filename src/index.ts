@@ -4,7 +4,7 @@ import type { CloudApi } from "./cloud/api.ts";
 import { sdkApi } from "./cloud/sdk.ts";
 import type { Box } from "./box.ts";
 import { makeMover } from "./local/move.ts";
-import { SbxBackend, parseCloudRules } from "./local/sbx.ts";
+import { SbxBackend, execResult, parseCloudRules } from "./local/sbx.ts";
 import { check, spawnRunner, type Runner } from "./proc.ts";
 import { findProject, saveAllow } from "./project.ts";
 import { snapshot } from "./snapshot.ts";
@@ -59,6 +59,12 @@ export function createDs9(options: Ds9Options = {}): Ds9 {
     cliRules: async name => {
       const r = await check(runner, "rules", ["sbx", "--cloud", "policy", "ls", name, "--format", "json"]);
       return parseCloudRules(r.stdout);
+    },
+    // The API's run takes no stdin, so an exec with input goes through sbx.
+    cliExec: async (name, argv, opts) => {
+      const r = await runner(["sbx", "--cloud", "exec", "-i", ...(opts.cwd === undefined ? [] : ["-w", opts.cwd]), name, "--", ...argv],
+        { input: opts.input, ...(opts.timeoutMs === undefined ? {} : { timeoutMs: opts.timeoutMs }) });
+      return execResult(r, name, argv, opts.timeoutMs, `sbx --cloud exec ${name} -- ${argv[0]}`);
     },
   });
   const layers: Record<string, Layer> = options.tailnet === undefined ? {} : { tailnet: tailnetLayer({ api: tailnetApi(options.tailnet), kit: TAILNET_KIT }) };

@@ -85,7 +85,8 @@ test("remove tells each layer, with twin true when the name is still on the othe
   const noCloud = makeDs9({ local, layers: layers() });
   local.boxes = [info("ds9-a", "local")];
   await (await noCloud.get("ds9-a", "local")).remove({ force: true });
-  assert.deepEqual(heard, ["removed ds9-a true", "plain removed ds9-a true"]);
+  // No other side set up: nothing can be there.
+  assert.deepEqual(heard, ["removed ds9-a false", "plain removed ds9-a false"]);
 });
 
 test("a layer's warnings on removal are in the report, and the field is left out when there are none", async () => {

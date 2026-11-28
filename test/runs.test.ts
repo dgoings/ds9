@@ -18,6 +18,7 @@ function hostTarget(): Target {
     name: "host", runs: join(root, "runs"),
     exec: (argv, opts) => spawnRunner(argv, opts?.input === undefined ? {} : { input: opts.input }).then(r => ({ exitCode: r.code, stdout: r.stdout, stderr: r.stderr })),
     spawn: (argv, opts) => spawnDetached(argv, opts?.env === undefined ? undefined : { env: opts.env }),
+    write: (path, data) => writeFile(path, data),
   };
 }
 const text = (p: { data: Uint8Array }): string => new TextDecoder().decode(p.data);
@@ -126,4 +127,20 @@ test("activity says whether a run is running and when one last changed", async (
   await activity({ runs: own.runs, exec: async (_argv, opts) => { seen.push(opts?.timeoutMs); return { exitCode: 0, stdout: "no\n", stderr: "" }; } });
   assert.deepEqual(seen, [60_000]);
   await assert.rejects(activity({ runs: own.runs, exec: async () => ({ exitCode: 1, stdout: "", stderr: "no sh" }) }), (e: Ds9Error) => e.step === "activity");
+});
+
+test("a run's record is written as a file, never through stdin", async () => {
+  const inputs: unknown[] = [];
+  const base = hostTarget();
+  const own: Target = { ...base, runs: join(root, "runs-record"), exec: (argv, opts) => { inputs.push(opts?.input); return base.exec(argv, opts); } };
+  const p = await startProc(own, ["true"], { label: "rec" });
+  started.push(p);
+  assert.deepEqual(inputs.filter(i => i !== undefined), []);
+  assert.deepEqual(JSON.parse(await readFile(join(own.runs, p.id, "meta.json"), "utf8")), p.info);
+});
+test("a record that can't be written removes the run folder and fails the start", async () => {
+  const own: Target = { ...hostTarget(), runs: join(root, "runs-nowrite"), write: async () => { throw new Error("disk full"); } };
+  await assert.rejects(startProc(own, ["true"]), (e: Ds9Error) =>
+    e.step === "start" && e.message === "could not write the run's record in host: disk full" && e.leftBehind.length === 0);
+  assert.deepEqual(readdirSync(own.runs), []);
 });

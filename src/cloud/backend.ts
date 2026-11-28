@@ -13,6 +13,9 @@ async function call<T>(step: string, what: string, fn: () => Promise<T>): Promis
   }
 }
 
+// An exec with stdin, through sbx: the API's run takes none.
+export type CliExec = (name: string, argv: string[], opts: { cwd?: string; timeoutMs?: number; input: string | Uint8Array }) => Promise<ExecResult>;
+
 export class CloudBackend implements Backend {
   readonly where = "cloud" as const;
   private api: CloudApi;
@@ -20,10 +23,13 @@ export class CloudBackend implements Backend {
 
   private cliRules: ((name: string) => Promise<Rules | undefined>) | undefined;
 
-  constructor(api: CloudApi, opts: { cliAllow?: (name: string, hosts: string[]) => Promise<void>; cliRules?: (name: string) => Promise<Rules | undefined> } = {}) {
+  private cliExec: CliExec | undefined;
+
+  constructor(api: CloudApi, opts: { cliAllow?: (name: string, hosts: string[]) => Promise<void>; cliRules?: (name: string) => Promise<Rules | undefined>; cliExec?: CliExec } = {}) {
     this.api = api;
     this.cliAllow = opts.cliAllow;
     this.cliRules = opts.cliRules;
+    this.cliExec = opts.cliExec;
   }
 
   async create(spec: CreateSpec): Promise<BoxInfo> {
@@ -100,7 +106,18 @@ export class CloudBackend implements Backend {
     return hits[0]!;
   }
 
+  // Input is never dropped: without sbx it is refused. It never travels with env, so no value can reach an argv.
   async exec(name: string, argv: string[], opts: ExecOptions = {}): Promise<ExecResult> {
+    if (opts.input !== undefined) {
+      const cliExec = this.cliExec;
+      if (cliExec === undefined) throw new Ds9Error("exec", "passing input to a cloud sandbox needs sbx");
+      if (opts.env !== undefined) throw new Ds9Error("exec", "a cloud exec can't take both input and env");
+      await this.find("exec", name);
+      const piped: { cwd?: string; timeoutMs?: number; input: string | Uint8Array } = { input: opts.input };
+      if (opts.cwd !== undefined) piped.cwd = opts.cwd;
+      if (opts.timeoutMs !== undefined) piped.timeoutMs = opts.timeoutMs;
+      return call("exec", `running ${argv[0] ?? "the command"} in ${name}`, () => cliExec(name, argv, piped));
+    }
     const s = await this.find("exec", name);
     const run: { cwd?: string; env?: Record<string, string>; timeoutMs?: number } = {};
     if (opts.cwd !== undefined) run.cwd = opts.cwd;

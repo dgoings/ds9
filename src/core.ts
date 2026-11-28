@@ -136,10 +136,10 @@ export function makeDs9(deps: Deps): Ds9 {
   }
   const layers = deps.layers ?? {};
   if (Object.keys(layers).length > 0) {
-    // An other side that can't be listed, or isn't set up, may still hold the name.
+    // An other side that can't be listed may still hold the name. One that isn't set up holds nothing.
     tools.removed = async info => {
       const there = other(info.where) === "local" ? deps.local : deps.cloud;
-      let twin = true;
+      let twin = false;
       if (there !== undefined) {
         try { twin = (await there.list()).some(b => b.name === info.name); } catch { twin = true; }
       }

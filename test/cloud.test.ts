@@ -4,7 +4,8 @@ import { CloudBackend } from "../src/cloud/backend.ts";
 import type { CloudCreate, CloudSandbox } from "../src/cloud/api.ts";
 import { Ds9Error } from "../src/errors.ts";
 import type { CreateSpec } from "../src/types.ts";
-import { FakeCloudApi } from "./fakes.ts";
+import { FakeCloudApi, FakeRunner } from "./fakes.ts";
+import { createDs9 } from "../src/index.ts";
 import { effectiveMode, isoTime, launchOptions, serverMessage } from "../src/cloud/sdk.ts";
 
 const spec = (over: Partial<CreateSpec>): CreateSpec => ({
@@ -212,4 +213,34 @@ test("cloud restore with nothing to send makes no call", async () => {
 });
 test("cloud restore without sbx is refused", async () => {
   await assert.rejects(backend.restore("ds9-a", { open: false, hosts: ["a.io:443"] }), (e: Ds9Error) => e.step === "restore" && /needs sbx/.test(e.message));
+});
+
+test("input goes to sbx through cliExec, with the name, argv, cwd, timeout and input, and not to the API", async () => {
+  const seen: unknown[] = [];
+  const b = new CloudBackend(api, { cliExec: async (n, argv, o) => { seen.push([n, argv, o]); return { exitCode: 0, stdout: "ok", stderr: "" }; } });
+  assert.deepEqual(await b.exec("ds9-a", ["cat"], { cwd: "/", timeoutMs: 5000, input: "key" }), { exitCode: 0, stdout: "ok", stderr: "" });
+  assert.deepEqual(seen, [["ds9-a", ["cat"], { cwd: "/", timeoutMs: 5000, input: "key" }]]);
+  assert.equal(api.calls.some(c => c[0] === "run"), false);
+});
+test("input without cliExec, or with env, is refused and nothing is run", async () => {
+  await assert.rejects(backend.exec("ds9-a", ["cat"], { input: "key" }), (e: Ds9Error) => e.step === "exec" && e.message === "passing input to a cloud sandbox needs sbx");
+  const b = new CloudBackend(api, { cliExec: async () => { throw new Error("not to be called"); } });
+  await assert.rejects(b.exec("ds9-a", ["cat"], { input: "key", env: { A: "b" } }), (e: Ds9Error) => e.step === "exec" && e.message === "a cloud exec can't take both input and env");
+  assert.equal(api.calls.some(c => c[0] === "run"), false);
+});
+test("an exec without input still goes to the API", async () => {
+  const b = new CloudBackend(api, { cliExec: async () => { throw new Error("not to be called"); } });
+  await b.exec("ds9-a", ["ls"], { cwd: "/w" });
+  assert.deepEqual(api.calls.find(c => c[0] === "run"), ["run", "sandboxes/ds9-a", ["ls"], { cwd: "/w" }]);
+});
+test("createDs9 wires cliExec to sbx --cloud exec -i, with the input on stdin", async () => {
+  const fake = new FakeRunner([[["sbx", "--cloud", "exec"], { code: 3, stdout: "o", stderr: "e" }]]);
+  const box = await createDs9({ runner: fake.run, cloudApi: api }).get("ds9-a", "cloud");
+  assert.deepEqual(await box.exec(["ds9-tailscale-login", "ds9-a"], { cwd: "/", input: "tskey-auth-test", timeoutMs: 120_000 }), { exitCode: 3, stdout: "o", stderr: "e" });
+  assert.deepEqual(fake.calls[0], { argv: ["sbx", "--cloud", "exec", "-i", "-w", "/", "ds9-a", "--", "ds9-tailscale-login", "ds9-a"], opts: { input: "tskey-auth-test", timeoutMs: 120_000 } });
+  assert.equal(fake.calls[0]!.argv.join(" ").includes("tskey-"), false);
+  const late = new FakeRunner([[["sbx", "--cloud", "exec"], { code: 124, stdout: "", stderr: "timed out after 2s" }]]);
+  const slow = await createDs9({ runner: late.run, cloudApi: api }).get("ds9-a", "cloud");
+  await assert.rejects(slow.exec(["cat"], { input: "x", timeoutMs: 2000 }), (e: Ds9Error) => e.step === "exec" && /timed out after 2s in ds9-a/.test(e.message));
+  assert.equal(api.calls.some(c => c[0] === "run"), false);
 });

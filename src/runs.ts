@@ -15,10 +15,11 @@ export interface Target {
   name: string; runs: string;
   exec(argv: string[], opts?: ExecOptions): Promise<ExecResult>;
   spawn(argv: string[], opts?: SpawnOptions): Promise<void>;
+  write(path: string, data: Uint8Array): Promise<void>;
 }
 
 // "$1" is the run folder. They are fixed strings: every value reaches them as a positional argument.
-const PREPARE = 'umask 077; mkdir -p "$1" && cat > "$1/meta.json"';
+const PREPARE = 'umask 077; mkdir -p "$1"';
 const RUNNER = 'd="$1"; shift; cat /proc/sys/kernel/random/boot_id > "$d/boot" 2>/dev/null; "$@" > "$d/stdout" 2> "$d/stderr" < /dev/null & echo $! > "$d/pid.tmp"; mv "$d/pid.tmp" "$d/pid"; wait $!; echo $? > "$d/exit.tmp"; mv "$d/exit.tmp" "$d/exit"';
 const STATE = 'd="$1"; if [ ! -d "$d" ]; then echo none; elif [ -f "$d/exit" ]; then echo "exited $(cat "$d/exit")"; elif [ ! -f "$d/pid" ]; then if [ -f "$d/boot" ] && [ "$(cat "$d/boot")" != "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)" ]; then echo lost; else echo starting; fi; elif [ "$(cat "$d/boot" 2>/dev/null)" = "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)" ] && kill -0 "$(cat "$d/pid")" 2>/dev/null; then echo running; else echo lost; fi';
 const PAGE = 'f="$1/$2"; [ -f "$f" ] || { echo 0; exit 0; }; wc -c < "$f"; tail -c "+$3" "$f" | head -c "$4" | base64';
@@ -141,7 +142,7 @@ export async function startProc(target: Target, argv: string[], opts: StartOptio
     argv, cwd: opts.cwd ?? DEFAULT_CWD, startedAt: new Date().toISOString(),
   };
   const dir = `${target.runs}/${id}`;
-  const made = await target.exec(["sh", "-c", PREPARE, "ds9-run", dir], { cwd: "/", input: JSON.stringify(info) });
+  const made = await target.exec(["sh", "-c", PREPARE, "ds9-run", dir], { cwd: "/" });
   if (made.exitCode !== 0) throw new Ds9Error("start", `could not make the run folder in ${target.name}: ${(made.stderr || made.stdout).trim().slice(-500)}`);
   const giveUp = async (err: Ds9Error): Promise<never> => {
     let left: string[] = [];
@@ -152,6 +153,10 @@ export async function startProc(target: Target, argv: string[], opts: StartOptio
     if (left.length === 0) throw err;
     throw new Ds9Error(err.step, err.message, { ...(err.command === undefined ? {} : { command: err.command }), leftBehind: left, cause: err });
   };
+  // Written as a file, not through stdin: a cloud exec can't take stdin.
+  try { await target.write(`${dir}/meta.json`, new TextEncoder().encode(JSON.stringify(info))); } catch (e) {
+    return giveUp(new Ds9Error("start", `could not write the run's record in ${target.name}: ${e instanceof Error ? e.message : String(e)}`, { cause: e }));
+  }
   try {
     await target.spawn(["sh", "-c", RUNNER, "ds9-run", dir, ...argv], { cwd: info.cwd, ...(opts.env === undefined ? {} : { env: opts.env }) });
   } catch (e) {

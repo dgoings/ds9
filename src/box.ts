@@ -57,6 +57,7 @@ export class Box {
       name, runs: RUNS,
       exec: (argv, opts) => this.backend.exec(name, argv, opts),
       spawn: (argv, opts) => this.backend.spawn(name, argv, opts),
+      write: (path, data) => this.backend.writeFile(name, path, data),
     };
   }
 
