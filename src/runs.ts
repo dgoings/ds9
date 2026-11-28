@@ -179,7 +179,7 @@ export async function getProc(target: Target, id: string): Promise<Proc> {
 
 // Is any run running, and when did a run's files last change? Only a way to run a command is needed.
 export async function activity(target: Pick<Target, "exec" | "runs">): Promise<{ running: boolean; last?: string }> {
-  const r = await target.exec(["sh", "-c", ACTIVITY, "ds9-run", target.runs, STATE], { cwd: "/" });
+  const r = await target.exec(["sh", "-c", ACTIVITY, "ds9-run", target.runs, STATE], { cwd: "/", timeoutMs: ACTIVITY_LIMIT_MS });
   if (r.exitCode !== 0) throw new Ds9Error("activity", `could not read the runs: ${(r.stderr || r.stdout).trim().slice(-500)}`);
   const [answer, seconds] = r.stdout.split("\n");
   if (answer !== "yes" && answer !== "no") throw new Ds9Error("activity", `could not read the runs: unexpected "${r.stdout.trim().slice(0, 100)}"`);
