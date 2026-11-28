@@ -6,12 +6,18 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { dockerCredentials } from "../../src/cli/credentials.ts";
-import { createDs9, type CreateOptions, type Ds9 } from "../../src/index.ts";
+import { claudeToken, dockerCredentials } from "../../src/cli/credentials.ts";
+import { createDs9, Ds9Error, type AgentOptions, type AgentRun, type BoxInfo, type CreateOptions, type Ds9, type MoveReport, type Proc, type SweepResult, type Where } from "../../src/index.ts";
 import { createCloud } from "../../src/cloud/index.ts";
-import { spawnRunner } from "../../src/proc.ts";
+import { LIMITS, makeSweeper } from "../../src/local/sweep.ts";
+import { movedTemplates, removeTemplate, sandboxOf, type Template } from "../../src/local/templates.ts";
+import { spawnRunner, type Runner } from "../../src/proc.ts";
+import { RUNS } from "../../src/runs.ts";
+import { TailscaleApi } from "../../src/tailnet/api.ts";
+import { tailscaleCredentials } from "../../src/tailnet/credentials.ts";
 import type { Box } from "../../src/box.ts";
 
 const live = process.env.DS9_LIVE === "1";
@@ -20,13 +26,45 @@ const ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
 const liveName = (): string => "ds9-live-" + Array.from({ length: 4 }, () => ALPHABET[Math.floor(Math.random() * ALPHABET.length)]).join("");
 const sh = promisify(execFile);
 
-// The same lookup the CLI makes: the two environment variables, then the keychain items.
+// The same lookups the CLI makes: the environment variables, then the keychain items. None of them is ever printed.
 const credentials = live ? await dockerCredentials(process.env, spawnRunner) : undefined;
+const token = live ? await claudeToken(process.env, spawnRunner) : undefined;
+const tailnet = live ? await tailscaleCredentials(process.env, spawnRunner) : undefined;
 const NO_CREDENTIALS = "no Docker credentials: set DS9_DOCKER_USERNAME and DS9_DOCKER_TOKEN, or the ds9-docker-username and ds9-docker-pat keychain items";
-const cloudTest = (name: string, run: () => Promise<void>, timeout = 15 * MINUTE) =>
-  test(name, { skip: !live ? "set DS9_LIVE=1" : credentials === undefined ? NO_CREDENTIALS : false, timeout }, run);
-const localTest = (name: string, run: () => Promise<void>, timeout = 15 * MINUTE) =>
-  test(name, { skip: live ? false : "set DS9_LIVE=1", timeout }, run);
+const NO_TOKEN = "no Claude token: set CLAUDE_CODE_OAUTH_TOKEN, or the ds9-claude-token keychain item";
+const NO_TAILNET = "no Tailscale OAuth client: set DS9_TAILSCALE_OAUTH_ID and DS9_TAILSCALE_OAUTH_SECRET, or the ds9-tailscale-oauth-id and ds9-tailscale-oauth-secret keychain items";
+const NO_LAPTOP_TAILSCALE = "Tailscale is not running on the laptop: `tailscale status --json` does not say Running";
+
+// Is the laptop on a tailnet? Its output is only read, never printed.
+async function laptopOnTailnet(): Promise<boolean> {
+  try {
+    const r = await spawnRunner(["tailscale", "status", "--json"], { timeoutMs: 15_000 });
+    return r.code === 0 && (JSON.parse(r.stdout) as { BackendState?: unknown }).BackendState === "Running";
+  } catch { return false; }
+}
+const laptopTailscale = live ? await laptopOnTailnet() : false;
+
+// Thrown to skip the test that meets it, with the reason.
+class Skip extends Error {}
+
+interface Needs { cloud?: true; claude?: true; tailnet?: true }
+function skipReason(needs: Needs): string | false {
+  if (!live) return "set DS9_LIVE=1";
+  if (needs.cloud === true && credentials === undefined) return NO_CREDENTIALS;
+  if (needs.claude === true && token === undefined) return NO_TOKEN;
+  if (needs.tailnet === true && tailnet === undefined) return NO_TAILNET;
+  if (needs.tailnet === true && !laptopTailscale) return NO_LAPTOP_TAILSCALE;
+  return false;
+}
+const liveTest = (name: string, needs: Needs, run: (t: TestContext) => Promise<void>, timeout = 15 * MINUTE) =>
+  test(name, { skip: skipReason(needs), timeout }, async t => {
+    try { await run(t); } catch (e) {
+      if (!(e instanceof Skip)) throw e;
+      t.skip(e.message);
+    }
+  });
+const cloudTest = (name: string, run: (t: TestContext) => Promise<void>, timeout = 15 * MINUTE) => liveTest(name, { cloud: true }, run, timeout);
+const localTest = (name: string, run: (t: TestContext) => Promise<void>, timeout = 15 * MINUTE) => liveTest(name, {}, run, timeout);
 
 const full = (): Ds9 => createDs9(credentials === undefined ? {} : { docker: credentials });
 const cloudOnly = (): Ds9 => createCloud({ docker: credentials! });
@@ -72,6 +110,177 @@ async function helloFolder(): Promise<string> {
 async function hasGitEmail(box: Box): Promise<void> {
   const email = (await out(box, ["git", "config", "--global", "user.email"])).trim();
   assert.notEqual(email, "", "the new sandbox has no Git user.email");
+}
+
+const sleep = (ms: number): Promise<void> => new Promise(r => setTimeout(r, ms));
+const other = (where: Where): Where => (where === "local" ? "cloud" : "local");
+const MODEL = "claude-haiku-5-5";
+const SIGN_IN = "sbx has a stored Claude sign-in";
+const ROOT = fileURLToPath(new URL("../..", import.meta.url));
+const DS9T = join(ROOT, "bin", "ds9t");
+
+interface CliOptions { token?: boolean; env?: Record<string, string | undefined>; timeoutMs?: number }
+// bin/ds9t with --json, as a child process: the one line of JSON it prints. A failure fails the test with its step and message,
+// and a stored sbx sign-in skips it. The Claude token reaches the child only in its environment.
+async function ds9t<T = Record<string, unknown>>(args: string[], opts: CliOptions = {}): Promise<T> {
+  const env: Record<string, string | undefined> = { ...(opts.env ?? process.env) };
+  if (opts.token === true) env.CLAUDE_CODE_OAUTH_TOKEN = token!;
+  const what = `ds9 ${args.slice(0, 2).join(" ")}`;
+  const { stdout, stderr } = await new Promise<{ stdout: string; stderr: string }>(done => {
+    execFile(DS9T, [...args, "--json"], { cwd: ROOT, env, timeout: opts.timeoutMs ?? 10 * MINUTE, maxBuffer: 64 * 1024 * 1024 },
+      (_e, out, err) => done({ stdout: String(out), stderr: String(err) }));
+  });
+  const lines = stdout.split("\n").filter(l => l.trim() !== "");
+  assert.equal(lines.length, 1, `${what} printed ${lines.length} lines of JSON, not one. Its stderr ends: ${stderr.trim().slice(-500)}`);
+  let parsed: unknown;
+  try { parsed = JSON.parse(lines[0]!); } catch { assert.fail(`${what} printed a line that is not JSON. Its stderr ends: ${stderr.trim().slice(-500)}`); }
+  const failed = parsed as { ok?: unknown; error?: { step?: unknown; message?: unknown } };
+  if (failed.ok === false) {
+    const message = String(failed.error?.message ?? "");
+    if (message.startsWith(SIGN_IN)) throw new Skip(message);
+    assert.fail(`${what} failed at step ${String(failed.error?.step)}: ${message}`);
+  }
+  return parsed as T;
+}
+
+// What `ds9 agent --json` prints for a run it followed, and what `agent status --json` prints.
+interface AgentJson { run: string; state: string; sessionId?: string; result?: string; isError?: boolean; error?: string; model?: string }
+const ended = (a: AgentJson, what: string): void => {
+  assert.equal(a.state, "exited", `${what}: the run is ${a.state}`);
+  assert.equal(a.isError, false, `${what}: ${a.error ?? a.result ?? "no result"}`);
+  assert.equal(typeof a.sessionId, "string", `${what}: no session id`);
+};
+
+// An agent run through the library. A stored sbx sign-in skips the test.
+async function agent(box: Box, o: Omit<AgentOptions, "token">): Promise<AgentRun> {
+  try { return await box.agent({ ...o, token: token! }); } catch (e) {
+    if (e instanceof Ds9Error && e.message.startsWith(SIGN_IN)) throw new Skip(e.message);
+    throw e;
+  }
+}
+
+// The rows of `ds9 ls --json` with this name, on either side, and the listing's warnings.
+async function rowsNamed(name: string): Promise<{ rows: BoxInfo[]; warnings: string[] }> {
+  const { boxes, warnings } = await ds9t<{ boxes: BoxInfo[]; warnings: string[] }>(["ls"]);
+  return { rows: boxes.filter(b => b.name === name), warnings };
+}
+
+// Waits until the name is listed once, on the side given. After a move the source can read "stopping" for about 45 seconds.
+async function settleOn(name: string, where: Where, limitMs = 3 * MINUTE): Promise<BoxInfo> {
+  let rows: BoxInfo[] = [];
+  for (const until = Date.now() + limitMs; ;) {
+    rows = (await rowsNamed(name)).rows;
+    if (rows.length === 1 && rows[0]!.where === where) return rows[0]!;
+    if (Date.now() >= until) break;
+    await sleep(10_000);
+  }
+  assert.fail(`after ${limitMs / 1000}s ${name} is listed as [${rows.map(r => `${r.where} ${r.status}`).join(", ")}], not once ${where === "cloud" ? "in the cloud" : "on the laptop"}`);
+}
+
+// Removes every sandbox of this name, on either side, through the CLI, so a layer's removal runs too. A side that has none is
+// not asked. It tries for about two minutes, since a cloud source can read "stopping" after a move.
+async function removeEverywhere(name: string): Promise<void> {
+  for (let attempt = 1; ; attempt++) {
+    let sides: Where[];
+    try {
+      const { rows, warnings } = await rowsNamed(name);
+      sides = warnings.length > 0 ? ["local", "cloud"] : rows.map(r => r.where);
+    } catch { sides = ["local", "cloud"]; }
+    if (sides.length === 0) return;
+    const failures: string[] = [];
+    for (const where of sides) {
+      try { await ds9t(["rm", name, "--force", ...(where === "cloud" ? ["--cloud"] : [])]); } catch (e) {
+        failures.push(`${where}: ${(e as Error).message}`);
+      }
+    }
+    if (failures.length === 0) return;
+    if (attempt >= 6) {
+      if (failures.length > 0) console.error(`could not remove ${name}: ${failures.join("; ")}`);
+      return;
+    }
+    await sleep(20_000);
+  }
+}
+
+// The move templates named for this sandbox, through the code's own listing.
+async function templatesOf(name: string, sides: Where[] = ["local", "cloud"]): Promise<Template[]> {
+  const found: Template[] = [];
+  for (const where of sides) found.push(...(await movedTemplates(spawnRunner, where)).filter(t => sandboxOf(t.name) === name));
+  return found;
+}
+
+// Removes what is left of the sandbox after a move test: every copy, then its move templates. The names of the templates it had
+// to remove are logged, so the controller can see what a move leaves.
+async function cleanUpMove(name: string): Promise<void> {
+  await removeEverywhere(name);
+  let left: Template[] = [];
+  try { left = await templatesOf(name); } catch (e) { console.error(`could not list the templates of ${name}: ${(e as Error).message}`); }
+  for (const t of left) {
+    console.error(`removing move template ${t.where} ${t.name}`);
+    await removeTemplate(spawnRunner, t).catch(e => console.error(`could not remove template ${t.id}: ${(e as Error).message}`));
+  }
+}
+
+// A move through the CLI. Afterwards the side it left has no template of the sandbox.
+async function moveTo(name: string, to: Where): Promise<MoveReport> {
+  const report = await ds9t<MoveReport>(["move", name, "--to", to, ...(to === "cloud" ? ["--ttl", "1h"] : [])], { timeoutMs: 20 * MINUTE });
+  assert.equal(report.from, other(to));
+  assert.equal(report.to, to);
+  assert.deepEqual(await templatesOf(name, [other(to)]), [], `the move left a template of ${name} on the side it left`);
+  return report;
+}
+
+// The output of a run, read in pages of maxBytes.
+async function pages(proc: Proc, maxBytes: number): Promise<string[]> {
+  const found: string[] = [];
+  for (let from = 0; ;) {
+    const page = await proc.output({ from, maxBytes });
+    if (page.data.length > 0) found.push(new TextDecoder().decode(page.data));
+    from = page.next;
+    if (page.end || page.data.length === 0) return found;
+  }
+}
+
+// A process started from one client, found and followed from another, and a second one stopped with a signal.
+async function longProcess(first: Box, again: () => Promise<Box>): Promise<void> {
+  const started = await first.start(["sh", "-c", "echo a; sleep 20; echo b"]);
+  // The run's record is a file in the sandbox, and it is not empty.
+  const record = JSON.parse(await out(first, ["cat", `${RUNS}/${started.id}/meta.json`])) as { id?: unknown };
+  assert.equal(record.id, started.id, "the run's record doesn't name the run");
+
+  const box = await again();
+  const proc = await box.process(started.id);
+  assert.deepEqual(proc.info, started.info);
+  let early: string[] = [];
+  for (let i = 0; i < 30 && early.length === 0; i++) {
+    early = await pages(proc, 2);
+    if (early.length === 0) await sleep(500);
+  }
+  assert.deepEqual(early, ["a\n"], "the first line didn't come while the run was going");
+  assert.deepEqual(await proc.state(), { state: "running" });
+  assert.deepEqual(await proc.wait({ timeoutMs: 2 * MINUTE }), { state: "exited", exitCode: 0 });
+  assert.deepEqual(await pages(proc, 2), ["a\n", "b\n"]);
+
+  const long = await box.start(["sleep", "300"]);
+  await long.signal("TERM");
+  assert.deepEqual(await long.wait({ timeoutMs: MINUTE }), { state: "exited", exitCode: 143 });
+}
+
+// Milliseconds from now to the cloud sandbox's time limit, as `ds9 ls --json` shows it.
+async function timeLeft(name: string): Promise<number> {
+  const row = (await rowsNamed(name)).rows.find(b => b.where === "cloud");
+  assert.ok(row !== undefined && row.expiresAt !== undefined, `${name} is not listed in the cloud with an expiresAt`);
+  return Date.parse(row.expiresAt) - Date.now();
+}
+
+// A sweep that sees only this sandbox and no templates, so a live sweep can't touch anything else.
+function sweepOnly(name: string, home: string): () => Promise<SweepResult> {
+  const ds9 = full();
+  const only: Ds9 = { ...ds9, list: async o => { const r = await ds9.list(o); return { ...r, boxes: r.boxes.filter(b => b.name === name) }; } };
+  const noTemplates: Runner = async argv => (argv.includes("template") && argv.includes("ls")
+    ? { code: 0, stdout: "[]", stderr: "" }
+    : { code: 1, stdout: "", stderr: `the live sweep runs only template ls, not ${argv.slice(0, 3).join(" ")}` });
+  return makeSweeper({ ds9: only, runner: noTemplates, home });
 }
 
 localTest("local: create open, run, reach any host, remove", async () => {
@@ -222,3 +431,211 @@ cloudTest("cloud: run uploads a folder, and a restricted clone works", async () 
     assert.match(listing, /README/, "the checkout has no README");
   });
 });
+
+localTest("local: a long process is found from a second client, paged, waited for and signalled", async () => {
+  await withBox(full(), { where: "local" }, box => longProcess(box, () => full().get(box.info.name, "local")));
+}, 5 * MINUTE);
+
+cloudTest("cloud: a long process is found from a second client, paged, waited for and signalled", async () => {
+  const name = liveName();
+  // The first client makes the sandbox and starts the run, and is used for nothing after.
+  const box = await cloudOnly().create({ where: "cloud", ttl: "1h", name });
+  try {
+    await longProcess(box, () => cloudOnly().get(name, "cloud"));
+  } finally {
+    await box.remove({ force: true }).catch(e => console.error(`could not remove ${name}: ${(e as Error).message}`));
+  }
+}, 10 * MINUTE);
+
+liveTest("local: an agent run, and a second one that resumes its session", { claude: true }, async () => {
+  await withBox(full(), { where: "local" }, async box => {
+    const first = await (await agent(box, { prompt: "Reply with the word pong.", model: MODEL })).wait({ timeoutMs: 5 * MINUTE });
+    ended(first, "the first run");
+    assert.match(first.result ?? "", /pong/i);
+    const second = await (await agent(box, { prompt: "What did you reply?", resume: first.sessionId!, model: MODEL })).wait({ timeoutMs: 5 * MINUTE });
+    ended(second, "the resumed run");
+    assert.equal(second.sessionId, first.sessionId, "the resumed run has another session");
+    assert.match(second.result ?? "", /pong/i, "the resumed run doesn't know what it replied");
+  });
+}, 12 * MINUTE);
+
+liveTest("cloud: an agent run started detached is picked up by a new process", { cloud: true, claude: true }, async () => {
+  await withBox(full(), { where: "cloud", ttl: "1h" }, async box => {
+    const name = box.info.name;
+    // sbx --cloud exec -i passes stdin.
+    assert.equal((await box.exec(["cat"], { input: "from stdin\n" })).stdout, "from stdin\n", "stdin didn't reach the cloud sandbox");
+
+    const started = await ds9t<{ run: string; box: string; where: string }>(
+      ["agent", name, "Reply with the word pong.", "--cloud", "--detach", "--model", MODEL], { token: true });
+    assert.equal(started.box, name);
+    assert.equal(started.where, "cloud");
+    assert.match(started.run, /^[a-z0-9-]+$/);
+    const attached = await ds9t<AgentJson>(["agent", "attach", name, started.run, "--cloud"], { timeoutMs: 6 * MINUTE });
+    assert.equal(attached.run, started.run);
+    ended(attached, "the attached run");
+    assert.match(attached.result ?? "", /pong/i);
+  });
+}, 12 * MINUTE);
+
+liveTest("move: there and back with a session, open on both sides", { cloud: true, claude: true }, async () => {
+  const name = liveName();
+  const WORD = "heliotrope";
+  try {
+    await ds9t(["create", "--name", name]);
+    const told = await ds9t<AgentJson>(["agent", name, `Remember the word ${WORD}. Reply with ok.`, "--model", MODEL], { token: true, timeoutMs: 6 * MINUTE });
+    ended(told, "the run told the word");
+    const session = told.sessionId!;
+
+    await moveTo(name, "cloud");
+    assert.equal((await settleOn(name, "cloud")).network, "open", "ds9 ls doesn't show the sandbox open in the cloud");
+    const there = await ds9t<AgentJson>(["agent", name, "What was the word?", "--cloud", "--resume", session, "--model", MODEL], { token: true, timeoutMs: 6 * MINUTE });
+    ended(there, "the run resumed in the cloud");
+    assert.equal(there.sessionId, session, "the run resumed in the cloud has another session");
+    assert.match(there.result ?? "", new RegExp(WORD, "i"), "the session didn't keep the word in the cloud");
+
+    await moveTo(name, "local");
+    assert.equal((await settleOn(name, "local")).network, "open", "ds9 ls doesn't show the sandbox open on the laptop");
+    const back = await ds9t<AgentJson>(["agent", name, "What was the word?", "--resume", session, "--model", MODEL], { token: true, timeoutMs: 6 * MINUTE });
+    ended(back, "the run resumed on the laptop");
+    assert.equal(back.sessionId, session, "the run resumed on the laptop has another session");
+    assert.match(back.result ?? "", new RegExp(WORD, "i"), "the session didn't keep the word on the laptop");
+  } finally {
+    await cleanUpMove(name);
+  }
+  assert.deepEqual(await templatesOf(name), [], `a move template of ${name} is left`);
+}, 30 * MINUTE);
+
+liveTest("move: a restricted sandbox stays restricted there and back", { cloud: true }, async () => {
+  const name = liveName();
+  try {
+    await ds9t(["create", "--name", name, "--restricted", "--allow", "example.com"]);
+    const local = await full().get(name, "local");
+    assert.equal(await status(local, "https://example.com"), "200");
+    assert.equal(await status(local, "https://example.org"), "403");
+
+    await moveTo(name, "cloud");
+    await settleOn(name, "cloud");
+    const there = await full().get(name, "cloud");
+    assert.equal(await status(there, "https://example.com"), "200", "example.com in the cloud");
+    assert.match(await status(there, "https://example.org"), /^(000|403)$/, "example.org should be refused in the cloud");
+
+    await moveTo(name, "local");
+    assert.equal((await settleOn(name, "local")).network, "restricted", "ds9 ls doesn't show the sandbox restricted on the laptop");
+    const back = await full().get(name, "local");
+    assert.equal(await status(back, "https://example.com"), "200", "example.com back on the laptop");
+    assert.equal(await status(back, "https://example.org"), "403", "example.org should be refused back on the laptop");
+  } finally {
+    await cleanUpMove(name);
+  }
+  assert.deepEqual(await templatesOf(name), [], `a move template of ${name} is left`);
+}, 25 * MINUTE);
+
+cloudTest("move: a run going across a move reads lost, and the report lists it", async () => {
+  const ds9 = full();
+  const name = liveName();
+  try {
+    const box = await ds9.create({ where: "local", name });
+    const run = await box.start(["sleep", "300"]);
+    assert.deepEqual(await run.state(), { state: "running" });
+    const { box: arrived, report } = await box.move({ to: "cloud", ttl: "1h" });
+    assert.equal(arrived.info.where, "cloud");
+    assert.deepEqual(report.interrupted, [{ run: run.id, kind: "process" }]);
+    assert.deepEqual(await (await arrived.process(run.id)).state(), { state: "lost" });
+    assert.deepEqual(await (await full().get(name, "cloud")).process(run.id).then(p => p.state()), { state: "lost" });
+    await settleOn(name, "cloud");
+  } finally {
+    await cleanUpMove(name);
+  }
+  assert.deepEqual(await templatesOf(name), [], `a move template of ${name} is left`);
+}, 15 * MINUTE);
+
+localTest("sweep: a dry run leaves a running sandbox alone", async () => {
+  await withBox(full(), { where: "local" }, async box => {
+    const name = box.info.name;
+    // A run keeps the sandbox running while the sweep reads.
+    await box.start(["sleep", "120"]);
+    const row = (await rowsNamed(name)).rows.find(b => b.where === "local");
+    assert.equal(row?.status, "running", `${name} is not running`);
+    const plan = await ds9t<SweepResult>(["sweep", "--dry-run"]);
+    const named = plan.actions.filter(a => a.name === name || sandboxOf(a.name) === name);
+    assert.deepEqual(named, [], "the dry run has an action for the live sandbox");
+  });
+}, 5 * MINUTE);
+
+liveTest("cloud: an agent run renews its sandbox, and a sweep renews it while the run goes", { cloud: true, claude: true }, async () => {
+  const name = liveName();
+  const home = await mkdtemp(join(tmpdir(), "ds9-live-sweep-"));
+  const renewUnder = LIMITS.renewUnderHours;
+  try {
+    await ds9t(["create", "--cloud", "--name", name, "--ttl", "30m"]);
+    const made = await timeLeft(name);
+    assert.ok(made > 20 * MINUTE && made <= 31 * MINUTE, `the new sandbox's time limit is ${Math.round(made / MINUTE)}m away, not about 30m`);
+
+    // The run sleeps, so it is still going when the sweep reads its runs.
+    const started = await ds9t<{ run: string }>(
+      ["agent", name, "Run the shell command `sleep 90`, then reply with the word done.", "--cloud", "--detach", "--ttl", "2h", "--model", MODEL], { token: true });
+    const renewed = await timeLeft(name);
+    assert.ok(renewed > 110 * MINUTE && renewed <= 121 * MINUTE, `after the run started the time limit is ${Math.round(renewed / MINUTE)}m away, not about 2h`);
+    const going = await ds9t<AgentJson>(["agent", "status", name, started.run, "--cloud"]);
+    assert.equal(going.state, "running", "the run ended before the sweep");
+
+    LIMITS.renewUnderHours = 3;
+    const swept = await sweepOnly(name, home)();
+    assert.deepEqual(swept.actions.map(a => ({ kind: a.kind, name: a.name, where: a.where, done: a.done })),
+      [{ kind: "renew", name, where: "cloud", done: true }], `the sweep did not renew ${name}: ${JSON.stringify(swept)}`);
+    const after = await timeLeft(name);
+    assert.ok(after > (LIMITS.renewToHours * 60 - 10) * MINUTE, `after the sweep the time limit is ${Math.round(after / MINUTE)}m away, not about ${LIMITS.renewToHours}h`);
+  } finally {
+    LIMITS.renewUnderHours = renewUnder;
+    await removeEverywhere(name);
+    await rm(home, { recursive: true, force: true });
+  }
+}, 15 * MINUTE);
+
+liveTest("cloud: an agent run with no model names the one it ran on", { cloud: true, claude: true }, async () => {
+  await withBox(full(), { where: "cloud", ttl: "1h" }, async box => {
+    const name = box.info.name;
+    const env: Record<string, string | undefined> = { ...process.env };
+    delete env.DS9_AGENT_MODEL;
+    const done = await ds9t<AgentJson>(["agent", name, "Reply with the word pong.", "--cloud"], { token: true, env, timeoutMs: 6 * MINUTE });
+    ended(done, "the run with no model");
+    assert.ok((done.result ?? "") !== "", "the run gave no result");
+    const s = await ds9t<AgentJson>(["agent", "status", name, done.run, "--cloud"]);
+    assert.ok(typeof s.model === "string" && s.model !== "", "status --json names no model");
+  });
+}, 10 * MINUTE);
+
+liveTest("tailnet: a sandbox on the tailnet serves a port to the laptop, and leaves no node", { tailnet: true }, async () => {
+  const name = liveName();
+  const api = new TailscaleApi(async () => tailnet!);
+  let removed = false;
+  try {
+    await ds9t(["create", "--name", name, "--tailnet"], { timeoutMs: 10 * MINUTE });
+    const box = await full().get(name, "local");
+    const state = JSON.parse(await out(box, ["tailscale", "status", "--json"])) as { BackendState?: unknown };
+    assert.equal(state.BackendState, "Running");
+    assert.equal((await api.nodes(name)).length, 1, `${name} is not one node on the tailnet`);
+
+    await box.start(["python3", "-m", "http.server", "3000"]);
+    const served = await ds9t<{ name: string; port: number; url: string }>(["serve", name, "3000"]);
+    assert.equal(served.port, 3000);
+    let code = 0;
+    for (const until = Date.now() + 90_000; code !== 200 && Date.now() < until;) {
+      try {
+        const res = await fetch(served.url, { signal: AbortSignal.timeout(15_000) });
+        code = res.status;
+        await res.body?.cancel();
+      } catch { code = 0; }
+      if (code !== 200) await sleep(3_000);
+    }
+    assert.equal(code, 200, `${served.url} did not answer 200 from the laptop within 90 seconds`);
+
+    const report = await ds9t<{ removed: boolean; warnings?: string[] }>(["rm", name, "--force"]);
+    removed = true;
+    assert.equal(report.removed, true);
+    assert.deepEqual(report.warnings ?? [], [], "ds9 rm warned");
+    assert.deepEqual(await api.nodes(name), [], `the tailnet still has a node for ${name}`);
+  } finally {
+    if (!removed) await removeEverywhere(name);
+  }
+}, 15 * MINUTE);
