@@ -12,7 +12,7 @@ import { promisify } from "node:util";
 import { claudeToken, dockerCredentials } from "../../src/cli/credentials.ts";
 import { createDs9, Ds9Error, type AgentOptions, type AgentRun, type BoxInfo, type CreateOptions, type Ds9, type MoveReport, type Proc, type SweepResult, type Where } from "../../src/index.ts";
 import { createCloud } from "../../src/cloud/index.ts";
-import { LIMITS, makeSweeper } from "../../src/local/sweep.ts";
+import { LIMITS, makeSweeper, PYTHON_WORKER } from "../../src/local/sweep.ts";
 import { movedTemplates, removeTemplate, sandboxOf, type Template } from "../../src/local/templates.ts";
 import { spawnRunner, type Runner } from "../../src/proc.ts";
 import { RUNS } from "../../src/runs.ts";
@@ -24,6 +24,9 @@ const live = process.env.DS9_LIVE === "1";
 const MINUTE = 60_000;
 const ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
 const liveName = (): string => "ds9-live-" + Array.from({ length: 4 }, () => ALPHABET[Math.floor(Math.random() * ALPHABET.length)]).join("");
+// A name the sweep looks at: five characters after ds9-live-, so it does not look like a Python worker's name (the sweep leaves those alone).
+const sweptName = (): string => "ds9-live-" + Array.from({ length: 5 }, () => ALPHABET[Math.floor(Math.random() * ALPHABET.length)]).join("");
+assert.equal(PYTHON_WORKER.test(sweptName()), false, "sweptName makes a name the sweep skips");
 const sh = promisify(execFile);
 
 // The same lookups the CLI makes: the environment variables, then the keychain items. None of them is ever printed.
@@ -70,8 +73,7 @@ const full = (): Ds9 => createDs9(credentials === undefined ? {} : { docker: cre
 const cloudOnly = (): Ds9 => createCloud({ docker: credentials! });
 
 // Make a sandbox named ds9-live-xxxx, hand it to the test, and remove it afterwards, whatever happened.
-async function withBox(ds9: Ds9, options: CreateOptions, body: (box: Box) => Promise<void>): Promise<void> {
-  const name = liveName();
+async function withBox(ds9: Ds9, options: CreateOptions, body: (box: Box) => Promise<void>, name: string = liveName()): Promise<void> {
   let made: Box | undefined;
   try {
     made = await ds9.create({ ...options, name });
@@ -559,11 +561,11 @@ localTest("sweep: a dry run leaves a running sandbox alone", async () => {
     const plan = await ds9t<SweepResult>(["sweep", "--dry-run"]);
     const named = plan.actions.filter(a => a.name === name || sandboxOf(a.name) === name);
     assert.deepEqual(named, [], "the dry run has an action for the live sandbox");
-  });
+  }, sweptName()); // a name the sweep looks at, or the test proves nothing
 }, 5 * MINUTE);
 
 liveTest("cloud: an agent run renews its sandbox, and a sweep renews it while the run goes", { cloud: true, claude: true }, async () => {
-  const name = liveName();
+  const name = sweptName(); // a name the sweep looks at, or it returns no actions
   const home = await mkdtemp(join(tmpdir(), "ds9-live-sweep-"));
   const renewUnder = LIMITS.renewUnderHours;
   try {
