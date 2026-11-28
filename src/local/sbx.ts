@@ -1,7 +1,7 @@
 import { Ds9Error } from "../errors.ts";
 import { check, spawnDetached, type Detacher, type Runner } from "../proc.ts";
 import { mergeEntries } from "../netlog.ts";
-import type { Backend, BoxInfo, CreateSpec, ExecOptions, ExecResult, Network, NetworkLog, SpawnOptions } from "../types.ts";
+import type { Backend, BoxInfo, CreateSpec, ExecOptions, ExecResult, Network, NetworkLog, Rules, SpawnOptions } from "../types.ts";
 
 const BUILDER = "ds9-builder";
 const MINUTE = 60_000;
@@ -9,6 +9,19 @@ const MINUTE = 60_000;
 interface SbxRow { name: string; id: string; status: string; created_at?: string }
 interface PolicyRule { applies_to?: string; decision?: string; resources?: string[] }
 interface LogRow { host: string; count: number; reason?: string }
+
+const rulesOf = (open: boolean, hosts: Iterable<string>): Rules => ({ open, hosts: [...new Set(hosts)].filter(h => h !== "**").sort() });
+
+// What `sbx --cloud policy ls <box> --format json` prints: {mode, allow_networks, deny_networks}.
+export function parseCloudRules(stdout: string): Rules {
+  let allow: unknown;
+  try { allow = (JSON.parse(stdout) as { allow_networks?: unknown }).allow_networks; } catch (e) {
+    throw new Ds9Error("rules", "the cloud rule listing is not JSON", { cause: e });
+  }
+  if (!Array.isArray(allow)) throw new Ds9Error("rules", "the cloud rule listing has no allow_networks");
+  const hosts = allow.filter((h): h is string => typeof h === "string");
+  return rulesOf(hosts.includes("**"), hosts);
+}
 
 const status = (s: string): BoxInfo["status"] => (s === "running" || s === "stopped" || s === "stopping" ? s : "other");
 
@@ -34,8 +47,7 @@ export class SbxBackend implements Backend {
     await check(this.runner, "create", argv, { env: { BUILDX_BUILDER: BUILDER }, input: "", timeoutMs: 30 * MINUTE });
     try {
       if (spec.network === "open") {
-        await check(this.runner, "network", ["sbx", "policy", "allow", "network", "--sandbox", spec.name, "**"]);
-        await check(this.runner, "network", ["sbx", "policy", "deny", "network", "--sandbox", spec.name, "localhost,host.docker.internal"]);
+        await this.openUp("network", spec.name);
       } else if (spec.allow.length > 0) {
         await check(this.runner, "network", ["sbx", "policy", "allow", "network", "--sandbox", spec.name, spec.allow.join(",")]);
       }
@@ -54,6 +66,11 @@ export class SbxBackend implements Backend {
   private async rows(step: string): Promise<SbxRow[]> {
     const r = await check(this.runner, step, ["sbx", "ls", "--json"]);
     return r.stdout.trim() === "" ? [] : (JSON.parse(r.stdout) as SbxRow[]);
+  }
+
+  private async openUp(step: string, name: string): Promise<void> {
+    await check(this.runner, step, ["sbx", "policy", "allow", "network", "--sandbox", name, "**"]);
+    await check(this.runner, step, ["sbx", "policy", "deny", "network", "--sandbox", name, "localhost,host.docker.internal"]);
   }
 
   async list(): Promise<BoxInfo[]> {
@@ -156,5 +173,21 @@ export class SbxBackend implements Backend {
   async allow(name: string, hosts: string[], _opts?: { restart?: boolean }): Promise<void> {
     if (hosts.length === 0) return;
     await check(this.runner, "allow", ["sbx", "policy", "allow", "network", "--sandbox", name, hosts.join(",")]);
+  }
+
+  async rules(name: string): Promise<Rules> {
+    const r = await check(this.runner, "rules", ["sbx", "policy", "ls", "--format", "json"]);
+    let rows: PolicyRule[];
+    try { rows = (JSON.parse(r.stdout) as { rules?: PolicyRule[] }).rules ?? []; } catch (e) {
+      throw new Ds9Error("rules", `the rule listing for ${name} is not JSON`, { command: "sbx policy ls --format json", cause: e });
+    }
+    const resources = rows.filter(x => x.applies_to === `sandbox:${name}` && x.decision === "allow").flatMap(x => x.resources ?? []);
+    return rulesOf(resources.includes("**"), resources);
+  }
+
+  async restore(name: string, rules: Rules): Promise<void> {
+    if (rules.open) await this.openUp("restore", name);
+    const hosts = rules.hosts.filter(h => h !== "**");
+    if (hosts.length > 0) await check(this.runner, "restore", ["sbx", "policy", "allow", "network", "--sandbox", name, hosts.join(",")]);
   }
 }

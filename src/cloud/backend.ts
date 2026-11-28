@@ -1,6 +1,6 @@
 import { Ds9Error } from "../errors.ts";
 import { mergeEntries } from "../netlog.ts";
-import type { Backend, BoxInfo, CreateSpec, ExecOptions, ExecResult, Network, NetworkLog, SpawnOptions } from "../types.ts";
+import type { Backend, BoxInfo, CreateSpec, ExecOptions, ExecResult, Network, NetworkLog, Rules, SpawnOptions } from "../types.ts";
 import type { CloudApi, CloudCreate, CloudSandbox } from "./api.ts";
 
 const status = (s: string): BoxInfo["status"] => (s === "running" || s === "stopped" || s === "stopping" ? s : "other");
@@ -18,9 +18,12 @@ export class CloudBackend implements Backend {
   private api: CloudApi;
   private cliAllow: ((name: string, hosts: string[]) => Promise<void>) | undefined;
 
-  constructor(api: CloudApi, opts: { cliAllow?: (name: string, hosts: string[]) => Promise<void> } = {}) {
+  private cliRules: ((name: string) => Promise<Rules | undefined>) | undefined;
+
+  constructor(api: CloudApi, opts: { cliAllow?: (name: string, hosts: string[]) => Promise<void>; cliRules?: (name: string) => Promise<Rules | undefined> } = {}) {
     this.api = api;
     this.cliAllow = opts.cliAllow;
+    this.cliRules = opts.cliRules;
   }
 
   async create(spec: CreateSpec): Promise<BoxInfo> {
@@ -185,5 +188,22 @@ export class CloudBackend implements Backend {
     await call("allow", `changing the rules of ${name}`, () => this.api.setPolicyHosts(policy.policyId, [...new Set([...policy.hosts, ...hosts])]));
     await call("allow", `stopping ${name}`, () => this.api.stop(s.id));
     await call("allow", `starting ${name}`, () => this.api.start(s.id));
+  }
+
+  async rules(name: string): Promise<Rules | undefined> {
+    const s = await this.find("rules", name);
+    const hosts = await call("rules", `reading the rules of ${name}`, () => this.api.allowed(s.id));
+    if (hosts === undefined) return this.cliRules === undefined ? undefined : call("rules", `reading the rules of ${name} with sbx`, () => this.cliRules!(name));
+    return { open: hosts.includes("**"), hosts: [...new Set(hosts)].filter(h => h !== "**").sort() };
+  }
+
+  async restore(name: string, rules: Rules): Promise<void> {
+    if (this.cliAllow === undefined) throw new Ds9Error("restore", "putting rules back on a cloud sandbox needs sbx");
+    if (!rules.open && rules.hosts.length === 0) return;
+    const s = await this.find("restore", name);
+    // sbx's allow replaces the rules a sandbox was created with, so the hosts in force go along.
+    const inForce = await call("restore", `reading the rules of ${name}`, () => this.api.allowed(s.id));
+    const send = [...new Set([...(inForce ?? []), ...(rules.open ? ["**"] : []), ...rules.hosts])];
+    await call("restore", `putting rules back on ${name}`, () => this.cliAllow!(name, send));
   }
 }

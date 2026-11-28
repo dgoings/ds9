@@ -2,7 +2,7 @@ import { makeDs9, type Ds9, type GitIdentity } from "./core.ts";
 import { CloudBackend } from "./cloud/backend.ts";
 import type { CloudApi } from "./cloud/api.ts";
 import { sdkApi } from "./cloud/sdk.ts";
-import { SbxBackend } from "./local/sbx.ts";
+import { SbxBackend, parseCloudRules } from "./local/sbx.ts";
 import { check, spawnRunner, type Runner } from "./proc.ts";
 import { findProject, saveAllow } from "./project.ts";
 import { snapshot } from "./snapshot.ts";
@@ -31,6 +31,10 @@ export function createDs9(options: Ds9Options = {}): Ds9 {
       cloud: new CloudBackend(api, {
         cliAllow: async (name, hosts) => {
           await check(runner, "allow", ["sbx", "--cloud", "policy", "allow", "network", "--sandbox", name, hosts.join(",")]);
+        },
+        cliRules: async name => {
+          const r = await check(runner, "rules", ["sbx", "--cloud", "policy", "ls", name, "--format", "json"]);
+          return parseCloudRules(r.stdout);
         },
       }),
     }),

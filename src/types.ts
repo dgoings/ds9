@@ -16,6 +16,7 @@ export interface SpawnOptions { cwd?: string; env?: Record<string, string> }
 export interface ExecResult { exitCode: number; stdout: string; stderr: string; truncated?: true } // truncated: the output was cut at a size limit
 export interface NetworkEntry { host: string; count: number; reason?: string }
 export interface NetworkLog { reached: NetworkEntry[]; blocked: NetworkEntry[] }
+export interface Rules { open: boolean; hosts: string[] } // hosts: every host the sandbox's own rules allow, without "**", sorted, none twice
 export interface Backend {
   readonly where: Where;
   create(spec: CreateSpec): Promise<BoxInfo>;
@@ -30,4 +31,6 @@ export interface Backend {
   remove(name: string): Promise<void>;
   networkLog(name: string): Promise<NetworkLog>;
   allow(name: string, hosts: string[], opts?: { restart?: boolean }): Promise<void>;
+  rules(name: string): Promise<Rules | undefined>; // undefined: this side can't read them now. Any other failure rejects.
+  restore(name: string, rules: Rules): Promise<void>; // makes the rules hold on a sandbox that has just arrived
 }

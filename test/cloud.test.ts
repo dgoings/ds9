@@ -181,3 +181,35 @@ test("serverMessage gives the server's words, else the error's own message", () 
   assert.equal(serverMessage({ message: "failedPrecondition", decoded: { raw: { message: "" } } }), "failedPrecondition");
   assert.equal(serverMessage("text"), "text");
 });
+
+test("cloud rules come from the API, and from sbx when the API can't read them", async () => {
+  api.allowedHosts = ["**", "a.io:443"];
+  assert.deepEqual(await backend.rules("ds9-a"), { open: true, hosts: ["a.io:443"] });
+  api.allowedHosts = ["b.io:443", "a.io:443", "a.io:443"];
+  assert.deepEqual(await backend.rules("ds9-a"), { open: false, hosts: ["a.io:443", "b.io:443"] });
+  api.allowedHosts = undefined;
+  const viaSbx = new CloudBackend(api, { cliRules: async n => ({ open: false, hosts: [n] }) });
+  assert.deepEqual(await viaSbx.rules("ds9-a"), { open: false, hosts: ["ds9-a"] });
+  assert.equal(await backend.rules("ds9-a"), undefined);
+});
+test("cloud rules fail with step rules when the API errors", async () => {
+  api.fail.allowed = new Error("503");
+  await assert.rejects(backend.rules("ds9-a"), (e: Ds9Error) => e.step === "rules");
+});
+test("cloud restore sends the hosts in force with the new ones, once", async () => {
+  const seen: unknown[] = []; const b = new CloudBackend(api, { cliAllow: async (n, h) => { seen.push([n, h]); } });
+  api.allowedHosts = ["k.io:443"];
+  await b.restore("ds9-a", { open: false, hosts: ["a.io:443"] });
+  assert.deepEqual(seen, [["ds9-a", ["k.io:443", "a.io:443"]]]);
+  await b.restore("ds9-a", { open: true, hosts: [] });
+  assert.deepEqual(seen[1], ["ds9-a", ["k.io:443", "**"]]);
+});
+test("cloud restore with nothing to send makes no call", async () => {
+  const seen: unknown[] = []; const b = new CloudBackend(api, { cliAllow: async (n, h) => { seen.push([n, h]); } });
+  api.allowedHosts = ["k.io:443"];
+  await b.restore("ds9-a", { open: false, hosts: [] });
+  assert.deepEqual(seen, []);
+});
+test("cloud restore without sbx is refused", async () => {
+  await assert.rejects(backend.restore("ds9-a", { open: false, hosts: ["a.io:443"] }), (e: Ds9Error) => e.step === "restore" && /needs sbx/.test(e.message));
+});
