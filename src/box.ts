@@ -1,3 +1,4 @@
+import { AgentRun, checkAgent, getAgent, startAgent, type AgentOptions } from "./agent.ts";
 import { backUp } from "./backup.ts";
 import { Ds9Error } from "./errors.ts";
 import { allowHost, hostName, LAPTOP, parseDuration } from "./units.ts";
@@ -6,6 +7,11 @@ import type { Backend, BoxInfo, ExecOptions, ExecResult, NetworkEntry } from "./
 
 export const WORKDIR = "/home/agent/workspace";
 
+// What a Box can ask of the laptop. Each is left out where the entry has no laptop to ask.
+export interface BoxTools { claudeSignIn?: () => Promise<boolean> }
+
+const DEFAULT_TTL = "8h";
+
 export interface RemoveReport { name: string; removed: boolean; backedUp: string[]; skipped: string[] }
 
 export class Box {
@@ -13,12 +19,14 @@ export class Box {
   readonly warnings: string[];
   private backend: Backend;
   private cloud: Backend | undefined;
+  private tools: BoxTools;
 
-  constructor(info: BoxInfo, backend: Backend, cloud: Backend | undefined, warnings: string[] = []) {
+  constructor(info: BoxInfo, backend: Backend, cloud: Backend | undefined, warnings: string[] = [], tools: BoxTools = {}) {
     this.info = info;
     this.backend = backend;
     this.cloud = cloud;
     this.warnings = warnings;
+    this.tools = tools;
   }
 
   exec(argv: string[], opts: ExecOptions = {}): Promise<ExecResult> {
@@ -42,6 +50,33 @@ export class Box {
   async start(argv: string[], opts: StartOptions = {}): Promise<Proc> { return startProc(this.target(), argv, opts); }
   async process(id: string): Promise<Proc> { return getProc(this.target(), id); }
   async processes(): Promise<ProcInfo[]> { return listProcs(this.target()); }
+
+  // A cloud sandbox stops at its time limit and every run in it stops too, so the limit is made at least `ttl`
+  // away first. A refused renewal is a warning on the run: it goes on until the sandbox stops.
+  async agent(o: AgentOptions): Promise<AgentRun> {
+    checkAgent(o);
+    const target = this.target();
+    const { name, where, expiresAt } = this.info;
+    const ttl = o.ttl ?? DEFAULT_TTL;
+    if (where === "local" && o.ttl !== undefined) throw new Ds9Error("agent", "a local sandbox has no time limit: --ttl is for a cloud sandbox");
+    if (where === "local" && this.tools.claudeSignIn !== undefined && await this.tools.claudeSignIn()) {
+      throw new Ds9Error("agent", "sbx has a stored Claude sign-in, and it would be sent in place of your token. Remove it: sbx secret rm anthropic");
+    }
+    const warnings: string[] = [];
+    if (where === "cloud") {
+      const ttlMs = parseDuration(ttl);
+      if (expiresAt === undefined || Date.parse(expiresAt) < Date.now() + ttlMs) {
+        try { await this.backend.renew(name, ttlMs); } catch (e) {
+          warnings.push(`could not make ${name}'s time limit ${ttl}: ${e instanceof Error ? e.message : String(e)}.`
+            + (expiresAt === undefined ? "" : ` The run stops when the sandbox does, at ${expiresAt}`));
+        }
+      }
+    }
+    const run = await startAgent(target, o);
+    run.warnings.push(...warnings);
+    return run;
+  }
+  async agentRun(id?: string): Promise<AgentRun> { return getAgent(this.target(), id); }
 
   readonly files = {
     read: (path: string): Promise<Uint8Array> => this.backend.readFile(this.info.name, path),

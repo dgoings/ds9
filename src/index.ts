@@ -37,6 +37,10 @@ export function createDs9(options: Ds9Options = {}): Ds9 {
     project: findProject,
     saveAllow,
     gitIdentity: () => machineGitIdentity(runner),
+    claudeSignIn: async () => {
+      const r = await runner(["sbx", "secret", "ls", "--service", "anthropic", "-q"]);
+      return r.code === 0 && r.stdout.trim() !== "";
+    },
     kitPath: (dir, entry) => resolve(dir, entry),
     snapshot: dir => snapshot(dir, runner),
   });
@@ -44,6 +48,7 @@ export function createDs9(options: Ds9Options = {}): Ds9 {
 
 export { Ds9Error } from "./errors.ts";
 export type { Ds9, CreateOptions, RunOptions, RunOutcome, GitIdentity } from "./core.ts";
-export type { Box, RemoveReport } from "./box.ts";
+export type { Box, BoxTools, RemoveReport } from "./box.ts";
+export type { AgentRun, AgentOptions, AgentStatus, AgentMessage } from "./agent.ts";
 export type { Proc, ProcState, ProcInfo, OutputPage, Signal, StartOptions } from "./runs.ts";
 export type { BoxInfo, ExecOptions, ExecResult, NetworkEntry, NetworkLog, Network, Where, Project } from "./types.ts";

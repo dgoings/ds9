@@ -190,3 +190,16 @@ test("start on a stopped local sandbox goes ahead", async () => {
   assert.equal(spawned[1], "ds9-a"); assert.deepEqual((spawned[2] as string[]).slice(-3), [`/home/agent/.ds9/runs/${p.id}`, "sleep", "9"]);
   assert.deepEqual(spawned[3], { cwd: "/home/agent/workspace", env: { A: "b" } });
 });
+test("createDs9 asks sbx for a stored Claude sign-in before a local agent run", async () => {
+  const fake = new FakeRunner([[["sbx", "secret", "ls"], { stdout: "anthropic\n" }]]);
+  const box = await createDs9({ runner: fake.run }).create({ where: "local", name: "ds9-a" });
+  await assert.rejects(box.agent({ prompt: "p", token: "tok-secret" }), (e: Ds9Error) => e.step === "agent" && /sbx secret rm anthropic/.test(e.message));
+  assert.deepEqual(fake.calls.filter(c => c.argv[1] === "secret").map(c => c.argv), [["sbx", "secret", "ls", "--service", "anthropic", "-q"]]);
+  assert.equal(JSON.stringify(fake.calls).includes("tok-secret"), false);
+});
+test("a Box gets the sign-in check from Deps", async () => {
+  local.boxes = [info("ds9-a", "local", "running")];
+  const box = await makeDs9({ local, claudeSignIn: async () => true }).get("ds9-a");
+  await assert.rejects(box.agent({ prompt: "p", token: "t" }), /sbx secret rm anthropic/);
+  assert.equal(local.calls.some(c => c[0] === "spawn"), false);
+});

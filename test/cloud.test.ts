@@ -5,7 +5,7 @@ import type { CloudCreate, CloudSandbox } from "../src/cloud/api.ts";
 import { Ds9Error } from "../src/errors.ts";
 import type { CreateSpec } from "../src/types.ts";
 import { FakeCloudApi } from "./fakes.ts";
-import { effectiveMode, isoTime, launchOptions } from "../src/cloud/sdk.ts";
+import { effectiveMode, isoTime, launchOptions, serverMessage } from "../src/cloud/sdk.ts";
 
 const spec = (over: Partial<CreateSpec>): CreateSpec => ({
   name: "ds9-a", base: "claude", kits: [], cpus: 4, memoryGb: 8, ttlMs: 28_800_000, onTimeout: "stop", arch: "arm64",
@@ -172,4 +172,12 @@ test("spawn finds the sandbox by name and starts the process without waiting", a
   await backend.spawn("ds9-a", ["sleep", "9"], { cwd: "/w" });
   assert.deepEqual(api.calls, [["list"], ["spawn", "sandboxes/ds9-a", ["sleep", "9"], { cwd: "/w" }]]);
   api.fail.spawn = new Error("gone"); await assert.rejects(backend.spawn("ds9-a", ["x"]), (e: Ds9Error) => e.step === "start" && /gone/.test(e.message));
+});
+
+test("serverMessage gives the server's words, else the error's own message", () => {
+  const sdk = { message: "failedPrecondition", decoded: { raw: { code: "failedPrecondition", message: "timeout must not exceed 86400 seconds" } } };
+  assert.equal(serverMessage(sdk), "timeout must not exceed 86400 seconds");
+  assert.equal(serverMessage(new Error("plain")), "plain");
+  assert.equal(serverMessage({ message: "failedPrecondition", decoded: { raw: { message: "" } } }), "failedPrecondition");
+  assert.equal(serverMessage("text"), "text");
 });

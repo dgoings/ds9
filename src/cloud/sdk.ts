@@ -12,6 +12,13 @@ const errorText = (e: unknown) => `${(e as { name?: string } | undefined)?.name}
 // A Date from the SDK's Sandbox class becomes ISO text, like the raw rows list() reads.
 export const isoTime = (v: unknown): string => (v instanceof Date ? v.toISOString() : String(v));
 
+// The SDK's error carries the code as its message ("failedPrecondition"); the server's words are in decoded.raw.message.
+export function serverMessage(e: unknown): string {
+  const raw = (e as { decoded?: { raw?: { message?: unknown } } } | null | undefined)?.decoded?.raw?.message;
+  if (typeof raw === "string" && raw !== "") return raw;
+  return e instanceof Error ? e.message : typeof (e as { message?: unknown } | null | undefined)?.message === "string" ? (e as { message: string }).message : String(e);
+}
+
 const errorFull = (e: unknown): string => {
   const x = e as { code?: unknown; name?: unknown; message?: unknown } | undefined;
   return `${x?.code} ${x?.name} ${x?.message}`;
@@ -138,7 +145,9 @@ export function sdkApi(docker: { username: string; token: string }): CloudApi {
     },
 
     async renew(id, timeoutMs) {
-      await (await handle(id)).renewTimeout({ timeoutMs });
+      try { await (await handle(id)).renewTimeout({ timeoutMs }); } catch (e) {
+        throw new Error(serverMessage(e), { cause: e });
+      }
     },
 
     async remove(id) {

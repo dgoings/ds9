@@ -30,6 +30,8 @@ export interface Deps {
   kitPath?: (dir: string, entry: string) => string;
   gitIdentity?: () => Promise<GitIdentity | undefined>;
   saveAllow?: (dir: string, hosts: string[]) => Promise<{ added: string[]; project: Project }>;
+  // True when sbx on this laptop holds a stored Claude sign-in.
+  claudeSignIn?: () => Promise<boolean>;
 }
 export interface Ds9 {
   create(options: CreateOptions): Promise<Box>;
@@ -112,7 +114,8 @@ export function makeDs9(deps: Deps): Ds9 {
     return backend;
   };
   const box = (info: BoxInfo, warnings: string[] = []): Box =>
-    new Box(info, info.where === "local" ? deps.local! : deps.cloud!, deps.cloud, warnings);
+    new Box(info, info.where === "local" ? deps.local! : deps.cloud!, deps.cloud, warnings,
+      deps.claudeSignIn === undefined ? {} : { claudeSignIn: deps.claudeSignIn });
 
   const create = (options: CreateOptions): Promise<Box> => make(options, false);
 
