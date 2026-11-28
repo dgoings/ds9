@@ -141,7 +141,7 @@ test("an open create that comes back restricted warns", async () => {
 });
 test("a local start is refused when the cloud can't be listed", async () => {
   local.boxes = [info("ds9-a", "local", "stopped")]; const box = await ds9.get("ds9-a", "local"); cloud.fail.list = new Error("401");
-  await assert.rejects(box.resume(), /can't list cloud sandboxes \(401\), so ds9 can't tell whether local ds9-a was moved to cloud\. It isn't started/);
+  await assert.rejects(box.resume(), /can't list cloud sandboxes \(401\), so ds9 can't tell whether local ds9-a was moved to cloud\. It isn't started: fix the cloud sign-in and run `ds9 start ds9-a --local` again\./);
   assert.equal(local.calls.some(c => c[0] === "start"), false);
 });
 test("a local start is refused when a cloud sandbox has the name", async () => {

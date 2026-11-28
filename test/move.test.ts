@@ -135,7 +135,7 @@ test("already there, no cloud, an unlistable far side, and a running twin are re
     ["no cloud", () => setUp("local", { cloud: undefined }).move({ to: "cloud" }), "the cloud isn't set up, and a move needs the Docker token"],
     ["unlistable", () => { cloud.fail.list = new Error("401 unauthorized"); return setUp("local").move({ to: "cloud" }); }, "can't list cloud sandboxes (401 unauthorized), so nothing was moved"],
     ["running twin", () => { cloud.boxes = [info("cloud")]; return setUp("local").move({ to: "cloud" }); }, "ds9-a also exists in the cloud and is running. Remove one of them first: ds9 rm ds9-a --cloud"],
-    ["running twin", () => { local.boxes = [info("local")]; return setUp("cloud").move({ to: "local" }); }, "ds9-a also exists on the laptop and is running. Remove one of them first: ds9 rm ds9-a"],
+    ["running twin", () => { local.boxes = [info("local")]; return setUp("cloud").move({ to: "local" }); }, "ds9-a also exists on the laptop and is running. Remove one of them first: ds9 rm ds9-a --local"],
     ["ttl", () => setUp("cloud").move({ to: "local", ttl: "2h" }), "--ttl is for a move to the cloud"],
     ["bad ttl", () => setUp("local").move({ to: "cloud", ttl: "8x" }), `"8x" is not a duration: use forms like 90s, 30m, 2h or 1h30m`],
   ];
@@ -174,7 +174,7 @@ test("rules that can't be read are a warning, and rules that fail to read stop t
   local.ruleSet = undefined;
   const { move } = setUp("local");
   const { report } = await move({ to: "cloud" });
-  assert.deepEqual(report.warnings, ["couldn't read ds9-a's network rules, so they were not put back. Check them: ds9 net ds9-a"]);
+  assert.deepEqual(report.warnings, ["couldn't read ds9-a's network rules, so they were not put back. Check them: ds9 net ds9-a --cloud"]);
   assert.equal(order.includes("cloud.restore"), false);
 
   fresh();
@@ -295,7 +295,7 @@ test("missing transcripts, a source that won't go, and a template that won't go 
   const { report } = await move({ to: "cloud" });
   assert.deepEqual(report.warnings, [
     "2 session transcript(s) did not arrive in ds9-a. The packed copy is at /home/agent/.ds9/carry/claude.tgz in the sandbox.",
-    "couldn't remove ds9-a on the laptop (sbx rm exited 1: busy). Remove it: ds9 rm ds9-a --force",
+    "couldn't remove ds9-a on the laptop (sbx rm exited 1: busy). Remove it: ds9 rm ds9-a --force --local",
     "couldn't remove move template docker.io/library/moved-ds9-a-93e532cc:latest (sbx template rm exited 1: image is in use)",
   ]);
   // Only this sandbox's templates, each tried.

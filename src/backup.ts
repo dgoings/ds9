@@ -36,7 +36,7 @@ export async function backUp(box: Box, why?: { move: Where }): Promise<BackupRep
   } catch (e) {
     const what = e instanceof Ds9Error && e.step === "backup" ? e.message : `could not back up ${name}: ${reason(e)}`;
     const next = why === undefined
-      ? `Nothing was removed. Fix that and retry, or run \`ds9 rm ${name} --force\`, which loses unsaved work.`
+      ? `Nothing was removed. Fix that and retry, or run \`ds9 rm ${name} --force ${box.info.where === "cloud" ? "--cloud" : "--local"}\`, which loses unsaved work.`
       : "Nothing was moved. Fix that and retry.";
     throw new Ds9Error("backup", `${what.replace(/[.\s]+$/, "")}. ${next}`, { ...commandOf(e), cause: e });
   }

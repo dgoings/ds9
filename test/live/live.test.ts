@@ -191,7 +191,7 @@ async function removeEverywhere(name: string): Promise<void> {
     if (sides.length === 0) return;
     const failures: string[] = [];
     for (const where of sides) {
-      try { await ds9t(["rm", name, "--force", ...(where === "cloud" ? ["--cloud"] : [])]); } catch (e) {
+      try { await ds9t(["rm", name, "--force", where === "cloud" ? "--cloud" : "--local"]); } catch (e) {
         failures.push(`${where}: ${(e as Error).message}`);
       }
     }

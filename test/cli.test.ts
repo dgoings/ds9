@@ -11,6 +11,7 @@ import type { Box, MoveOptions, MoveReport, RemoveReport } from "../src/box.ts";
 import type { CreateOptions, Ds9, RunOptions, RunOutcome } from "../src/core.ts";
 import type { BoxInfo, ExecOptions, ExecResult, NetworkEntry, SweepResult, Where } from "../src/types.ts";
 import { makeDs9 } from "../src/core.ts";
+import { makeMover } from "../src/local/move.ts";
 import { FakeBackend, FakeRunner } from "./fakes.ts";
 import { USAGE } from "../src/cli/output.ts";
 
@@ -263,6 +264,61 @@ test("rm passes --force", async () => {
   assert.deepEqual(t.ds9.removed[1], { force: false });
   assert.match(t.out, /Removed ds9-a/);
 });
+test("rm --force --local asks for the laptop copy", async () => {
+  await main(["rm", "ds9-a", "--force", "--local"], t);
+  assert.deepEqual(t.ds9.got[0], ["ds9-a", "local"]);
+  assert.deepEqual(t.ds9.removed[0], { force: true });
+});
+test("--local names the laptop copy in every command that picks a sandbox", async () => {
+  withToken();
+  t.ds9.execResults = [t.ds9.execResult, t.ds9.execResult, { exitCode: 0, stdout: '{"Self":{"DNSName":"ds9-a.t.ts.net."}}', stderr: "" }];
+  const lines = [
+    ["serve", "ds9-a", "3000", "--local"], ["exec", "ds9-a", "--local", "--", "ls"], ["stop", "ds9-a", "--local"], ["start", "ds9-a", "--local"], ["rm", "ds9-a", "--local"],
+    ["net", "ds9-a", "--local"], ["net", "allow", "ds9-a", "x.io", "--local"], ["net", "save", "ds9-a", "--local"],
+    ["agent", "ds9-a", "go", "--local"], ["agent", "status", "ds9-a", "--local"], ["agent", "attach", "ds9-a", "--local"],
+  ];
+  for (const line of lines) assert.equal(await main(line, t), 0, line.join(" "));
+  assert.deepEqual(t.ds9.got, lines.map(() => ["ds9-a", "local"]));
+});
+for (const bad of [
+  ["exec", "ds9-a", "--cloud", "--local", "--", "ls"], ["stop", "ds9-a", "--cloud", "--local"], ["rm", "ds9-a", "--local", "--cloud"],
+  ["net", "allow", "ds9-a", "x.io", "--cloud", "--local"], ["agent", "ds9-a", "go", "--cloud", "--local"], ["serve", "ds9-a", "80", "--cloud", "--local"],
+])
+  test(`usage error: ds9 ${bad.join(" ")}`, async () => {
+    withToken();
+    assert.equal(await main(bad, t), 2);
+    assert.match(t.err, /^ds9: give --cloud or --local, not both\n/);
+    assert.deepEqual(t.ds9.got, []);
+  });
+for (const bad of [["create", "--local"], ["move", "ds9-a", "--to", "cloud", "--local"], ["ls", "--local"], ["sweep", "--local"]])
+  test(`--local is not a flag of ${bad[0]}`, async () => {
+    assert.equal(await main(bad, t), 2);
+    assert.deepEqual([t.ds9.created, t.ds9.got, t.ds9.sweeps], [[], [], []]);
+  });
+// The state the fakes never built: after a move to the cloud whose last step failed, the laptop copy reads stopped, as an idle
+// one does, and the cloud copy runs. The command the move prints removes the laptop copy and leaves the cloud one.
+test("the command a move prints when its source won't go removes the laptop copy, not the cloud one", async () => {
+  const local = new FakeBackend("local");
+  const cloud = new FakeBackend("cloud");
+  local.boxes = [{ name: "ds9-a", where: "local", id: "ds9-a", status: "running", createdAt: "2026-11-28T10:00:00Z" }];
+  const runner = new FakeRunner([[["sbx", "move"], () => {
+    cloud.boxes.push({ name: "ds9-a", where: "cloud", id: "sandboxes/ds9-a", status: "running", createdAt: "2026-11-28T12:00:00Z" });
+    local.boxes[0]!.status = "stopped";
+    return { code: 0 };
+  }]]);
+  local.fail.remove = new Error("busy");
+  const ds9 = makeDs9({ local, cloud, move: makeMover({ runner: runner.run, local, cloud }) });
+  const io = { ...t, ds9 } as unknown as Io;
+  assert.equal(await main(["move", "ds9-a", "--to", "cloud", "--json"], io), 0);
+  const warning = (JSON.parse(t.out) as MoveReport).warnings.find(w => w.includes("Remove it: "))!;
+  const printed = warning.slice(warning.indexOf("Remove it: ") + "Remove it: ".length).split(" ");
+  assert.deepEqual(printed, ["ds9", "rm", "ds9-a", "--force", "--local"]);
+  delete local.fail.remove;
+  t.out = "";
+  assert.equal(await main(printed.slice(1), io), 0);
+  assert.deepEqual(local.boxes, []);
+  assert.deepEqual(cloud.boxes.map(b => [b.name, b.status]), [["ds9-a", "running"]]);
+});
 test("net lists reached and refused hosts", async () => {
   t.ds9.reachedAnswer = [{ host: "a.io:443", count: 5 }];
   t.ds9.blockedAnswers = [[{ host: "b.io:443", count: 2 }]];
@@ -369,12 +425,12 @@ test("an interrupted run with --json is one JSON line", async () => {
   assert.deepEqual(JSON.parse(t.out), { ok: false, error: { step: "interrupted", message: "interrupted: ds9-a is still there", leftBehind: ["ds9-a"] } });
   assert.equal(t.err, "");
 });
-test("a sandbox an interrupt left says how to remove it, with --cloud for a cloud one", async () => {
+test("a sandbox an interrupt left says how to remove it, with the flag for its side", async () => {
   t.ds9.fail = new Ds9Error("interrupted", "interrupted: ds9-a is still there", { leftBehind: ["ds9-a"] });
   assert.equal(await main(["run", "--no-upload", "--keep", "--", "true"], t), 130);
   assert.equal(await main(["create", "--cloud"], t), 130);
   assert.equal(t.err,
-    "ds9: interrupted. ds9-a is still there: remove it with ds9 rm ds9-a --force\n" +
+    "ds9: interrupted. ds9-a is still there: remove it with ds9 rm ds9-a --force --local\n" +
     "ds9: interrupted. ds9-a is still there: remove it with ds9 rm ds9-a --force --cloud\n");
 });
 test("an interrupt before anything was made says so", async () => {
@@ -401,7 +457,7 @@ test("an interrupted create through the real library prints the removed line", a
 });
 test("an interrupted create through the real library whose removal fails prints the still-there line", async () => {
   assert.deepEqual(await interruptedCreate(local => { local.fail.remove = new Error("busy"); }),
-    { code: 130, err: "ds9: interrupted. ds9-a is still there: remove it with ds9 rm ds9-a --force\n", removes: 1 });
+    { code: 130, err: "ds9: interrupted. ds9-a is still there: remove it with ds9 rm ds9-a --force --local\n", removes: 1 });
 });
 test("an interrupted create through the real library whose create failed and made nothing says so", async () => {
   assert.deepEqual(await interruptedCreate(() => {}, new Error("sbx create exited 130")),
@@ -536,7 +592,7 @@ test("a run that does not follow warns when the network log can't be read", asyn
 test("--detach returns the run id and reads no messages", async () => {
   withToken();
   assert.equal(await main(["agent", "ds9-a", "go", "--detach"], t), 0);
-  assert.equal(t.out, "Started r1 in ds9-a. Follow it: ds9 agent attach ds9-a r1\n");
+  assert.equal(t.out, "Started r1 in ds9-a. Follow it: ds9 agent attach ds9-a r1 --local\n");
   assert.deepEqual(t.ds9.fakeRun.signals, []);
   await main(["agent", "ds9-a", "go", "--detach", "--cloud"], t);
   assert.ok(t.out.endsWith("Started r1 in ds9-a. Follow it: ds9 agent attach ds9-a r1 --cloud\n"));
@@ -578,7 +634,7 @@ test("an interrupt while following detaches and leaves the run", async () => {
   await new Promise(r => setImmediate(r));
   controller.abort();
   assert.equal(await done, 130);
-  assert.equal(t.err, "ds9: detached. r1 is still running in ds9-a: ds9 agent attach ds9-a r1\n");
+  assert.equal(t.err, "ds9: detached. r1 is still running in ds9-a: ds9 agent attach ds9-a r1 --local\n");
   assert.equal(t.ds9.fakeRun.signals[0], controller.signal);
 });
 test("an interrupt of a cloud run says --cloud", async () => {
@@ -631,11 +687,11 @@ test("move finds the sandbox on the other side from --to and prints how to resum
   assert.equal(t.err, 'ds9: stopped agent run r1. Resume it: ds9 agent ds9-a --cloud --resume s-1 "<what to do next>"\nds9: warning: w\n');
   assert.deepEqual(t.ds9.moves, [{ to: "cloud" }]);
 });
-test("move to the laptop passes no --cloud, and a run without a session says it was stopped", async () => {
+test("move to the laptop says --local, and a run without a session says it was stopped", async () => {
   t.ds9.moved = { name: "ds9-a", from: "cloud", to: "local", backedUp: [], skipped: ["/home/agent/workspace"], interrupted: [{ run: "p1", kind: "process" }, { run: "r2", kind: "agent", sessionId: "s-2" }, { run: "r3", kind: "agent" }], warnings: [] };
   assert.equal(await main(["move", "ds9-a", "--to", "local"], t), 0); assert.deepEqual(t.ds9.got[0], ["ds9-a", "cloud"]);
   assert.equal(t.out, "Moved ds9-a to the laptop.\n");
-  assert.equal(t.err, 'ds9: stopped run p1\nds9: stopped agent run r2. Resume it: ds9 agent ds9-a --resume s-2 "<what to do next>"\nds9: stopped run r3\n');
+  assert.equal(t.err, 'ds9: stopped run p1\nds9: stopped agent run r2. Resume it: ds9 agent ds9-a --local --resume s-2 "<what to do next>"\nds9: stopped run r3\n');
 });
 test("move --ttl is passed on, and --json prints the report", async () => {
   t.ds9.moved = { name: "ds9-a", from: "local", to: "cloud", backedUp: [], skipped: [], interrupted: [{ run: "r1", kind: "agent", sessionId: "s-1" }], warnings: ["w"] };
@@ -789,5 +845,5 @@ test("rm prints the layers' warnings, and --json keeps them in the report", asyn
 });
 test("the usage names create --tailnet and serve", () => {
   assert.match(USAGE, /\[--tailnet\]/);
-  assert.match(USAGE, /\n {2}ds9 serve <box> <port> \[--cloud\]\n/);
+  assert.match(USAGE, /\n {2}ds9 serve <box> <port> \[--cloud\|--local\]\n/);
 });

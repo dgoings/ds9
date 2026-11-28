@@ -122,7 +122,7 @@ export class Box {
     if (this.info.where === "local" && this.cloud !== undefined) {
       let twins: BoxInfo[];
       try { twins = await this.cloud.list(); } catch (e) {
-        throw new Ds9Error("start", `can't list cloud sandboxes (${(e as Error).message}), so ds9 can't tell whether local ${name} was moved to cloud. It isn't started: fix the cloud sign-in and run \`ds9 start ${name}\` again.`, { cause: e });
+        throw new Ds9Error("start", `can't list cloud sandboxes (${(e as Error).message}), so ds9 can't tell whether local ${name} was moved to cloud. It isn't started: fix the cloud sign-in and run \`ds9 start ${name} --local\` again.`, { cause: e });
       }
       if (twins.some(b => b.name === name)) {
         throw new Ds9Error("start", `${name} was moved to the cloud. Start that one: ds9 start ${name} --cloud`);

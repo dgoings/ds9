@@ -23,7 +23,7 @@ const FIND_FOR_MS = 120_000;
 const reason = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 const trim = (text: string): string => text.replace(/[.\s]+$/, "");
 const at = (w: Where): string => (w === "cloud" ? "in the cloud" : "on the laptop");
-const cloudFlag = (w: Where): string => (w === "cloud" ? " --cloud" : "");
+const flag = (w: Where): string => (w === "cloud" ? "--cloud" : "--local");
 
 // The runs that are running now, with the session of each agent run.
 async function running(box: Box): Promise<MoveReport["interrupted"]> {
@@ -69,7 +69,7 @@ export function makeMover(deps: {
     }
     // 4. A sandbox of that name runs there.
     if (twin?.status === "running") {
-      throw new Ds9Error("move", `${name} also exists ${at(to)} and is running. Remove one of them first: ds9 rm ${name}${cloudFlag(to)}`);
+      throw new Ds9Error("move", `${name} also exists ${at(to)} and is running. Remove one of them first: ds9 rm ${name} ${flag(to)}`);
     }
 
     // 5. Runs. They are only noted: the move is what stops them.
@@ -88,7 +88,7 @@ export function makeMover(deps: {
     try { rules = await here.rules(name); } catch (e) {
       throw new Ds9Error("move", `couldn't read ${name}'s network rules (${reason(e)}), so nothing was moved`, { cause: e });
     }
-    if (rules === undefined) warnings.push(`couldn't read ${name}'s network rules, so they were not put back. Check them: ds9 net ${name}`);
+    if (rules === undefined) warnings.push(`couldn't read ${name}'s network rules, so they were not put back. Check them: ds9 net ${name} ${flag(to)}`);
 
     // 8. Sessions.
     const before = await parts.transcripts(box);
@@ -189,7 +189,7 @@ export function makeMover(deps: {
 
     // 15. Remove the source. The arrival is good, so a failure is a warning.
     try { await here.remove(name); } catch (e) {
-      warnings.push(`couldn't remove ${name} ${at(from)} (${trim(reason(e))}). Remove it: ds9 rm ${name} --force${cloudFlag(from)}`);
+      warnings.push(`couldn't remove ${name} ${at(from)} (${trim(reason(e))}). Remove it: ds9 rm ${name} --force ${flag(from)}`);
     }
 
     // 16. Templates of this sandbox on the side it left. The one the move just made backs the arrival, and stays.
