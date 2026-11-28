@@ -1,7 +1,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { readFile, unlink, writeFile } from "node:fs/promises";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getProc, listProcs, newRunId, startProc, type Proc, type Target } from "../src/runs.ts";
@@ -92,3 +92,22 @@ test("getProc finds a run by id, refuses an id that is not one, and listProcs is
   assert.deepEqual(ids, [...ids].sort());
 });
 test("newRunId sorts by time", () => { assert.equal(newRunId(new Date("2026-11-27T15:30:00Z"), () => "ab12"), "20261127t153000z-ab12"); });
+
+test("a start whose spawn fails leaves no run behind", async () => {
+  const own: Target = { ...hostTarget(), runs: join(root, "runs-fail"), spawn: async () => { throw new Ds9Error("start", "no way"); } };
+  await assert.rejects(startProc(own, ["true"]), (e: Ds9Error) => e.step === "start" && e.leftBehind.length === 0);
+  assert.deepEqual(readdirSync(own.runs), []); assert.deepEqual(await listProcs(own), []);
+});
+test("a start that never begins is given up on and leaves no run behind", async () => {
+  const own: Target = { ...hostTarget(), runs: join(root, "runs-idle"), spawn: async () => {} };
+  await assert.rejects(startProc(own, ["true"], { startWaitMs: 300 }), (e: Ds9Error) =>
+    e.step === "start" && e.message === "the process did not start in host" && e.leftBehind.length === 0);
+  assert.deepEqual(readdirSync(own.runs), []);
+});
+test("a run that never got its pid reads as lost after a restart", async () => {
+  const dir = `${t.runs}/20260101t000000z-hand`; mkdirSync(t.runs, { recursive: true }); await mkdir(dir, { recursive: true });
+  await writeFile(`${dir}/meta.json`, JSON.stringify({ id: "20260101t000000z-hand", kind: "process", argv: ["x"], cwd: "/", startedAt: "2026-01-01T00:00:00.000Z" }));
+  await writeFile(`${dir}/boot`, "another-boot\n");
+  const p = await getProc(t, "20260101t000000z-hand");
+  assert.deepEqual(await p.state(), { state: "lost" }); assert.deepEqual(await p.wait({ pollMs: 20 }), { state: "lost" });
+});

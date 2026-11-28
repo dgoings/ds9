@@ -19,10 +19,11 @@ export interface Target {
 
 // "$1" is the run folder. They are fixed strings: every value reaches them as a positional argument.
 const PREPARE = 'umask 077; mkdir -p "$1" && cat > "$1/meta.json"';
-const RUNNER = 'd="$1"; shift; cat /proc/sys/kernel/random/boot_id > "$d/boot" 2>/dev/null; "$@" > "$d/stdout" 2> "$d/stderr" < /dev/null & echo $! > "$d/pid"; wait $!; echo $? > "$d/exit.tmp"; mv "$d/exit.tmp" "$d/exit"';
-const STATE = 'd="$1"; if [ ! -d "$d" ]; then echo none; elif [ -f "$d/exit" ]; then echo "exited $(cat "$d/exit")"; elif [ ! -f "$d/pid" ]; then echo starting; elif [ "$(cat "$d/boot" 2>/dev/null)" = "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)" ] && kill -0 "$(cat "$d/pid")" 2>/dev/null; then echo running; else echo lost; fi';
+const RUNNER = 'd="$1"; shift; cat /proc/sys/kernel/random/boot_id > "$d/boot" 2>/dev/null; "$@" > "$d/stdout" 2> "$d/stderr" < /dev/null & echo $! > "$d/pid.tmp"; mv "$d/pid.tmp" "$d/pid"; wait $!; echo $? > "$d/exit.tmp"; mv "$d/exit.tmp" "$d/exit"';
+const STATE = 'd="$1"; if [ ! -d "$d" ]; then echo none; elif [ -f "$d/exit" ]; then echo "exited $(cat "$d/exit")"; elif [ ! -f "$d/pid" ]; then if [ -f "$d/boot" ] && [ "$(cat "$d/boot")" != "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)" ]; then echo lost; else echo starting; fi; elif [ "$(cat "$d/boot" 2>/dev/null)" = "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)" ] && kill -0 "$(cat "$d/pid")" 2>/dev/null; then echo running; else echo lost; fi';
 const PAGE = 'f="$1/$2"; [ -f "$f" ] || { echo 0; exit 0; }; wc -c < "$f"; tail -c "+$3" "$f" | head -c "$4" | base64';
 const SIGNAL = 'kill -"$2" "$(cat "$1/pid")"';
+const REMOVE = 'rm -rf "$1"';
 const LIST = 'for m in "$1"/*/meta.json; do [ -f "$m" ] && { cat "$m"; echo; }; done; true';
 
 const ID = /^[a-z0-9-]{1,64}$/;
@@ -128,7 +129,7 @@ export class Proc {
   }
 }
 
-export async function startProc(target: Target, argv: string[], opts: StartOptions & { kind?: "process" | "agent" } = {}): Promise<Proc> {
+export async function startProc(target: Target, argv: string[], opts: StartOptions & { kind?: "process" | "agent"; startWaitMs?: number } = {}): Promise<Proc> {
   const id = newRunId();
   const info: ProcInfo = {
     id, kind: opts.kind ?? "process",
@@ -138,14 +139,27 @@ export async function startProc(target: Target, argv: string[], opts: StartOptio
   const dir = `${target.runs}/${id}`;
   const made = await target.exec(["sh", "-c", PREPARE, "ds9-run", dir], { cwd: "/", input: JSON.stringify(info) });
   if (made.exitCode !== 0) throw new Ds9Error("start", `could not make the run folder in ${target.name}: ${(made.stderr || made.stdout).trim().slice(-500)}`);
-  await target.spawn(["sh", "-c", RUNNER, "ds9-run", dir, ...argv], { cwd: info.cwd, ...(opts.env === undefined ? {} : { env: opts.env }) });
+  const giveUp = async (err: Ds9Error): Promise<never> => {
+    let left: string[] = [];
+    try {
+      const r = await target.exec(["sh", "-c", REMOVE, "ds9-run", dir], { cwd: "/" });
+      if (r.exitCode !== 0) left = [`run folder ${dir} in ${target.name}`];
+    } catch { left = [`run folder ${dir} in ${target.name}`]; }
+    if (left.length === 0) throw err;
+    throw new Ds9Error(err.step, err.message, { ...(err.command === undefined ? {} : { command: err.command }), leftBehind: left, cause: err });
+  };
+  try {
+    await target.spawn(["sh", "-c", RUNNER, "ds9-run", dir, ...argv], { cwd: info.cwd, ...(opts.env === undefined ? {} : { env: opts.env }) });
+  } catch (e) {
+    return giveUp(e instanceof Ds9Error ? e : new Ds9Error("start", `could not start the process in ${target.name}`, { cause: e }));
+  }
   const proc = new Proc(target, info);
-  for (let waited = 0; waited <= 10_000; waited += 200) {
+  for (let waited = 0; waited <= (opts.startWaitMs ?? 10_000); waited += 200) {
     const s = await rawState(target, id);
     if (s !== "none" && s !== "starting") return proc;
     await sleep(200);
   }
-  throw new Ds9Error("start", `the process did not start in ${target.name}`);
+  return giveUp(new Ds9Error("start", `the process did not start in ${target.name}`));
 }
 
 export async function getProc(target: Target, id: string): Promise<Proc> {
