@@ -13,6 +13,8 @@ export interface Io {
   signal?: AbortSignal;
   // For the keychain; spawnRunner unless given.
   runner?: Runner;
+  // For ds9 sweep install and uninstall; the user's home folder, user id, `bin/ds9t` of this checkout and platform unless given.
+  home?: string; uid?: number; program?: string; platform?: string;
 }
 
 export async function main(argv: string[], io: Io): Promise<number> {
@@ -37,6 +39,8 @@ export async function main(argv: string[], io: Io): Promise<number> {
     const parsed = parseArgs({ args: flags.slice(1), options: command.options, allowPositionals: true, strict: true });
     values = parsed.values as Values;
     const job = command.plan({ positionals: parsed.positionals, values, rest, io });
+    // A command that needs no sandboxes (the sweep job) builds no Ds9 and reads no Docker credentials.
+    if ("standalone" in job) return await job.standalone();
     const ds9 = io.ds9 ?? createDs9(await dockerOptions(io));
     return await job(ds9);
   } catch (e) {

@@ -1,5 +1,7 @@
 import { existsSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { Ds9, CreateOptions, RunOptions } from "../core.ts";
 import type { AgentMessage, AgentOptions, AgentRun } from "../agent.ts";
 import type { Box } from "../box.ts";
@@ -7,10 +9,11 @@ import { Ds9Error } from "../errors.ts";
 import { newlyBlocked } from "../netlog.ts";
 import type { ExecOptions, NetworkEntry, Where } from "../types.ts";
 import { spawnRunner } from "../proc.ts";
+import { installSweep, uninstallSweep } from "../local/launchd.ts";
 import { parseDuration } from "../units.ts";
 import { claudeToken } from "./credentials.ts";
 import type { Io } from "./main.ts";
-import { boxTable, entryList, errorJson, lineBreak, moved, refusedLine, removed, stoppedLine, sweepText, TRUNCATED, warningLine } from "./output.ts";
+import { boxTable, entryList, errorJson, lineBreak, moved, refusedLine, removed, stoppedLine, sweepJobText, sweepText, TRUNCATED, warningLine } from "./output.ts";
 
 export class UsageError extends Error {}
 
@@ -20,7 +23,8 @@ export type Values = Record<string, string | boolean | (string | boolean)[] | un
 export interface Parsed { positionals: string[]; values: Values; rest: string[] | undefined; io: Io }
 // A command is checked first (a UsageError means nothing is called), then run against the library.
 export type Job = (ds9: Ds9) => Promise<number>;
-export interface Command { options: Options; plan: (p: Parsed) => Job }
+export interface Standalone { standalone: () => Promise<number> }
+export interface Command { options: Options; plan: (p: Parsed) => Job | Standalone }
 
 const json = { json: { type: "boolean" } } as const satisfies Options;
 const cloud = { cloud: { type: "boolean" } } as const satisfies Options;
@@ -422,11 +426,31 @@ const move: Command = {
   },
 };
 
+// ds9 sweep install and uninstall: the hourly launchd job. It needs only the runner, the environment and the user.
+async function sweepJob(p: Parsed, verb: "install" | "uninstall", dryRun: boolean): Promise<number> {
+  const { io } = p;
+  if ((io.platform ?? process.platform) !== "darwin") throw new Ds9Error(verb, "the sweep job is a macOS launchd job");
+  const runner = io.runner ?? spawnRunner;
+  const home = io.home ?? homedir();
+  const uid = io.uid ?? process.getuid!();
+  const opts = dryRun ? { dryRun } : {};
+  const job = verb === "install"
+    ? await installSweep({ runner, home, uid, program: io.program ?? fileURLToPath(new URL("../../bin/ds9t", import.meta.url)), env: io.env }, opts)
+    : await uninstallSweep({ runner, home, uid }, opts);
+  out(io, p.values, job, sweepJobText(verb, job, dryRun));
+  return 0;
+}
+
 const sweep: Command = {
   options: { "dry-run": { type: "boolean" }, ...json },
   plan: p => {
-    if (p.positionals.length > 0) throw new UsageError("sweep takes no arguments");
     const dryRun = flag(p.values, "dry-run");
+    const [verb, ...extra] = p.positionals;
+    if (verb === "install" || verb === "uninstall") {
+      if (extra.length > 0) throw new UsageError(`sweep ${verb} takes no arguments`);
+      return { standalone: () => sweepJob(p, verb, dryRun) };
+    }
+    if (p.positionals.length > 0) throw new UsageError("sweep takes no arguments");
     return async ds9 => {
       const result = await ds9.sweep(dryRun ? { dryRun } : {});
       out(p.io, p.values, result, sweepText(result, dryRun));

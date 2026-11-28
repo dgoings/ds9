@@ -1,4 +1,5 @@
 import type { Ds9Error } from "../errors.ts";
+import type { Job } from "../local/launchd.ts";
 import type { MoveReport, RemoveReport } from "../box.ts";
 import type { BoxInfo, NetworkEntry, SweepAction, SweepResult } from "../types.ts";
 
@@ -21,6 +22,8 @@ export const USAGE = `Usage: ds9 <command> [flags]
   ds9 agent attach <box> [run] [--cloud]
   ds9 move <box> --to cloud|local [--ttl 8h]
   ds9 sweep [--dry-run]
+  ds9 sweep install [--dry-run]
+  ds9 sweep uninstall [--dry-run]
 
 Every command takes --json.
 `;
@@ -98,4 +101,12 @@ export function errorJson(e: Ds9Error): string {
   if (e.command !== undefined) error.command = e.command;
   error.leftBehind = e.leftBehind;
   return JSON.stringify({ ok: false, error }) + "\n";
+}
+
+// What `ds9 sweep install` and `uninstall` print. A dry run prints the plist, then each command.
+export function sweepJobText(verb: "install" | "uninstall", job: Job, dryRun: boolean): string {
+  if (dryRun) return job.plist + job.commands.map(c => c.join(" ") + "\n").join("");
+  return verb === "install"
+    ? `Installed and loaded ${job.plistPath}. It runs ds9 sweep every hour. The log is ~/.ds9/log/sweep-ts.log\n`
+    : `Removed ${job.plistPath}\n`;
 }
