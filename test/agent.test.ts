@@ -84,7 +84,7 @@ test("the token is in the process's environment and in no file of the run", asyn
   assert.equal((await readFile(join(t.runs, run.id, "meta.json"), "utf8")).includes("tok-123"), false);
 });
 test("status while it runs has the session id and no result", async () => {
-  fakeClaude(printing([INIT], "sleep 30"));
+  fakeClaude(printing([INIT], "exec sleep 30"));
   const run = await go();
   for (let i = 0; i < 100 && (await run.status()).sessionId === undefined; i++) await new Promise(r => setTimeout(r, 20));
   assert.deepEqual(await run.status(), { run: run.id, state: "running", sessionId: "s-1" });
@@ -108,7 +108,7 @@ test("a line that is not JSON is skipped", async () => {
   assert.deepEqual(types, ["system", "result"]);
 });
 test("a run whose process is gone is an error that says so", async () => {
-  fakeClaude("sleep 60");
+  fakeClaude("exec sleep 60");
   const run = await go(); const dir = join(t.runs, run.id);
   await spawnRunner(["kill", "-KILL", (await readFile(join(dir, "pid"), "utf8")).trim()]);
   await run.proc.wait({ pollMs: 20 }); await unlink(join(dir, "exit")).catch(() => {});
