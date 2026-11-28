@@ -463,6 +463,17 @@ test("--ttl is passed on, and a start warning is printed and is in the JSON", as
   await main(["agent", "ds9-a", "go", "--cloud", "--detach", "--json"], t);
   assert.deepEqual(JSON.parse(t.out.trim().split("\n").at(-1)!), { run: "r1", box: "ds9-a", where: "cloud", warnings: ["w"] });
 });
+test("--json while following carries the start warnings, before the network log warning", async () => {
+  withToken();
+  t.ds9.fakeRun.warnings = ["w"];
+  assert.equal(await main(["agent", "ds9-a", "go", "--json"], t), 0);
+  assert.deepEqual(JSON.parse(t.out), { run: "r1", box: "ds9-a", where: "local", state: "exited", exitCode: 0, sessionId: "s-1", result: "Done.", isError: false, blocked: [], warnings: ["w"] });
+  assert.equal(t.err, "");
+  t.out = "";
+  t.ds9.blockedFails = true;
+  await main(["agent", "ds9-a", "go", "--json"], t);
+  assert.deepEqual(JSON.parse(t.out).warnings, ["w", "couldn't read ds9-a's network log, so the refused hosts may be missing"]);
+});
 test("a start warning is printed before the run is followed", async () => {
   withToken();
   t.ds9.fakeRun.warnings = ["w"];

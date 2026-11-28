@@ -293,7 +293,7 @@ function* blocks(m: AgentMessage): Iterable<{ text: string } | { tool: string }>
   }
 }
 
-// Follows a run to its end: the text on stdout, the tools on stderr, then the session, the refused hosts and the error.
+// Follows a run to its end (its start warnings are already on stderr, or go in the JSON here): the text on stdout, the tools on stderr, then the session, the refused hosts and the error.
 async function follow(p: Parsed, b: Box, run: AgentRun, before: NetworkEntry[], watch: ReturnType<typeof blockedWatcher>): Promise<number> {
   const quiet = flag(p.values, "json");
   const name = b.info.name;
@@ -324,7 +324,7 @@ async function follow(p: Parsed, b: Box, run: AgentRun, before: NetworkEntry[], 
       run: id, box: name, where: b.info.where, state,
       ...(exitCode === undefined ? {} : { exitCode }), ...(sessionId === undefined ? {} : { sessionId }),
       ...(result === undefined ? {} : { result }), isError, ...(error === undefined ? {} : { error }),
-      blocked, ...(warnings.length > 0 ? { warnings } : {}),
+      blocked, ...(run.warnings.length + warnings.length > 0 ? { warnings: [...run.warnings, ...warnings] } : {}),
     }) + "\n");
     return isError ? 1 : 0;
   }
