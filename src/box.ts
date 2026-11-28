@@ -19,11 +19,13 @@ export interface MoveReport {
 export interface BoxTools {
   claudeSignIn?: () => Promise<boolean>;
   move?: (box: Box, opts: MoveOptions) => Promise<{ box: Box; report: MoveReport }>;
+  // Tells the layers a sandbox was removed; their warnings.
+  removed?: (info: BoxInfo) => Promise<string[]>;
 }
 
 const DEFAULT_TTL = "8h";
 
-export interface RemoveReport { name: string; removed: boolean; backedUp: string[]; skipped: string[] }
+export interface RemoveReport { name: string; removed: boolean; backedUp: string[]; skipped: string[]; warnings?: string[] } // warnings: left out when there are none
 
 export class Box {
   readonly info: BoxInfo;
@@ -140,6 +142,7 @@ export class Box {
   async remove(opts: { force?: boolean } = {}): Promise<RemoveReport> {
     const saved = opts.force === true ? { backedUp: [], skipped: [] } : await backUp(this);
     await this.backend.remove(this.info.name);
-    return { name: this.info.name, removed: true, ...saved };
+    const warnings = this.tools.removed === undefined ? [] : await this.tools.removed(this.info);
+    return { name: this.info.name, removed: true, ...saved, ...(warnings.length > 0 ? { warnings } : {}) };
   }
 }

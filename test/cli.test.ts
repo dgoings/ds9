@@ -7,7 +7,7 @@ import { interruptHandler, interruptible, main, type Io } from "../src/cli/main.
 import { claudeToken, dockerCredentials } from "../src/cli/credentials.ts";
 import type { AgentMessage, AgentOptions, AgentStatus } from "../src/agent.ts";
 import { Ds9Error } from "../src/errors.ts";
-import type { Box, MoveOptions, MoveReport } from "../src/box.ts";
+import type { Box, MoveOptions, MoveReport, RemoveReport } from "../src/box.ts";
 import type { CreateOptions, Ds9, RunOptions, RunOutcome } from "../src/core.ts";
 import type { BoxInfo, ExecOptions, ExecResult, NetworkEntry, SweepResult, Where } from "../src/types.ts";
 import { makeDs9 } from "../src/core.ts";
@@ -50,6 +50,8 @@ class FakeDs9 {
   status: BoxInfo["status"] = "running";
   runOutcome: RunOutcome = { exitCode: 0, stdout: "", stderr: "", box: "ds9-x", kept: false, blocked: [], warnings: [] };
   execResult: ExecResult = { exitCode: 0, stdout: "", stderr: "" };
+  execResults: ExecResult[] = [];
+  removeReport: RemoveReport = { name: "ds9-x", removed: true, backedUp: ["/w"], skipped: [] };
   blockedAnswers: NetworkEntry[][] = [];
   blockedFails = false;
   reachedAnswer: NetworkEntry[] = [];
@@ -64,7 +66,7 @@ class FakeDs9 {
     const self = this;
     return {
       info, warnings: this.warnings,
-      exec: async (argv: string[], opts: ExecOptions = {}) => { self.execed.push([argv, opts]); return self.execResult; },
+      exec: async (argv: string[], opts: ExecOptions = {}) => { self.execed.push([argv, opts]); return self.execResults.shift() ?? self.execResult; },
       network: {
         reached: async () => self.reachedAnswer,
         blocked: async () => { if (self.blockedFails) throw new Error("log unreadable"); return self.blockedAnswers.shift() ?? []; },
@@ -79,7 +81,7 @@ class FakeDs9 {
         self.moves.push(o);
         return { box: self.box({ ...info, where: o.to }), report: self.moved };
       },
-      remove: async (opts?: { force?: boolean }) => { self.removed.push(opts); return { name: info.name, removed: true, backedUp: ["/w"], skipped: [] }; },
+      remove: async (opts?: { force?: boolean }) => { self.removed.push(opts); return { ...self.removeReport, name: info.name }; },
     } as unknown as Box;
   }
   create = async (o: CreateOptions): Promise<Box> => {
@@ -750,4 +752,42 @@ for (const verb of ["install", "uninstall"])
 test("the usage names sweep install and uninstall", () => {
   assert.match(USAGE, /\n {2}ds9 sweep install \[--dry-run\]\n/);
   assert.match(USAGE, /\n {2}ds9 sweep uninstall \[--dry-run\]\n/);
+});
+
+test("create --tailnet asks for the layer, and serve prints the URL", async () => {
+  assert.equal(await main(["create", "--name", "ds9-a", "--tailnet"], t), 0);
+  assert.deepEqual(t.ds9.created[0], { where: "local", name: "ds9-a", layers: ["tailnet"] });
+
+  const dns = { exitCode: 0, stdout: '{"Self":{"DNSName":"ds9-a.tail1234.ts.net."}}', stderr: "" };
+  t.ds9.execResults = [t.ds9.execResult, t.ds9.execResult, dns];
+  t.out = "";
+  assert.equal(await main(["serve", "ds9-a", "3000", "--cloud"], t), 0);
+  assert.deepEqual(t.ds9.got.at(-1), ["ds9-a", "cloud"]);
+  assert.deepEqual(t.ds9.execed[0]![0], ["tailscale", "serve", "--bg", "--https=443", "http://127.0.0.1:3000"]);
+  assert.equal(t.out, "https://ds9-a.tail1234.ts.net\n");
+
+  t.ds9.execResults = [t.ds9.execResult, t.ds9.execResult, dns];
+  t.out = "";
+  assert.equal(await main(["serve", "ds9-a", "3000", "--json"], t), 0);
+  assert.deepEqual(JSON.parse(t.out), { name: "ds9-a", port: 3000, url: "https://ds9-a.tail1234.ts.net" });
+  assert.equal(t.out.trim().includes("\n"), false);
+});
+test("serve takes a box and a port from 1 to 65535, and checks them before anything is called", async () => {
+  for (const args of [["ds9-a"], ["ds9-a", "0"], ["ds9-a", "65536"], ["ds9-a", "1.5"], ["ds9-a", "http"], ["ds9-a", "80", "x"]]) {
+    assert.equal(await main(["serve", ...args], t), 2);
+  }
+  assert.deepEqual(t.ds9.got, []);
+});
+test("rm prints the layers' warnings, and --json keeps them in the report", async () => {
+  t.ds9.removeReport = { name: "ds9-a", removed: true, backedUp: [], skipped: [], warnings: ["the tailnet node for ds9-a was not removed: 500"] };
+  await main(["rm", "ds9-a", "--force"], t);
+  assert.equal(t.err, "ds9: warning: the tailnet node for ds9-a was not removed: 500\n");
+  t.out = ""; t.err = "";
+  await main(["rm", "ds9-a", "--force", "--json"], t);
+  assert.deepEqual(JSON.parse(t.out).warnings, ["the tailnet node for ds9-a was not removed: 500"]);
+  assert.equal(t.err, "");
+});
+test("the usage names create --tailnet and serve", () => {
+  assert.match(USAGE, /\[--tailnet\]/);
+  assert.match(USAGE, /\n {2}ds9 serve <box> <port> \[--cloud\]\n/);
 });

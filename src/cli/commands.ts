@@ -10,6 +10,7 @@ import { newlyBlocked } from "../netlog.ts";
 import type { ExecOptions, NetworkEntry, Where } from "../types.ts";
 import { spawnRunner } from "../proc.ts";
 import { installSweep, uninstallSweep } from "../local/launchd.ts";
+import { serve as serveIt } from "../tailnet/layer.ts";
 import { parseDuration } from "../units.ts";
 import { claudeToken } from "./credentials.ts";
 import type { Io } from "./main.ts";
@@ -84,6 +85,7 @@ function createOptions(p: Parsed): CreateOptions {
   const onTimeout = oneOf(v, "on-timeout", ["stop", "delete"]); if (onTimeout !== undefined) o.onTimeout = onTimeout;
   const secrets = many(v, "secret"); if (secrets !== undefined) o.secrets = secrets;
   if (flag(v, "restricted")) o.network = "restricted";
+  if (flag(v, "tailnet")) o.layers = ["tailnet"];
   const allow = many(v, "allow"); if (allow !== undefined) o.allow = allow;
   const arch = oneOf(v, "arch", ["arm64", "amd64"]); if (arch !== undefined) o.arch = arch;
   if (p.io.signal !== undefined) o.signal = p.io.signal;
@@ -111,7 +113,7 @@ function report(io: Io, v: Values, stderr: string, lines: string[]): void {
 }
 
 const create: Command = {
-  options: { ...createFlags, ...json },
+  options: { ...createFlags, tailnet: { type: "boolean" }, ...json },
   plan: p => {
     if (p.positionals.length > 0) throw new UsageError("create takes no arguments: name the sandbox with --name");
     const options = createOptions(p);
@@ -225,7 +227,7 @@ const rm: Command = {
       const b = await ds9.get(name, where(p.values));
       const report = await b.remove({ force: flag(p.values, "force") });
       out(p.io, p.values, report, removed(report));
-      warn(p.io, p.values, b.warnings);
+      warn(p.io, p.values, [...b.warnings, ...(report.warnings ?? [])]);
       return 0;
     };
   },
@@ -459,4 +461,22 @@ const sweep: Command = {
   },
 };
 
-export const commands: Record<string, Command> = { create, run, exec, ls, stop, start, rm, net, agent, move, sweep };
+// Serves a port of a sandbox on the tailnet over HTTPS.
+const serve: Command = {
+  options: { ...cloud, ...json },
+  plan: p => {
+    const [name, text, ...extra] = p.positionals;
+    if (name === undefined || text === undefined || extra.length > 0) throw new UsageError("give a sandbox name and a port: ds9 serve <box> <port>");
+    const port = /^[0-9]+$/.test(text) ? Number(text) : NaN;
+    if (!(port >= 1 && port <= 65535)) throw new UsageError(`the port is a whole number from 1 to 65535, not "${text}"`);
+    return async ds9 => {
+      const b = await ds9.get(name, where(p.values));
+      const url = await serveIt(b, port);
+      out(p.io, p.values, { name, port, url }, `${url}\n`);
+      warn(p.io, p.values, b.warnings);
+      return 0;
+    };
+  },
+};
+
+export const commands: Record<string, Command> = { create, run, exec, ls, stop, start, rm, net, agent, move, sweep, serve };

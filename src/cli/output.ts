@@ -7,7 +7,7 @@ export const USAGE = `Usage: ds9 <command> [flags]
 
   ds9 create [--cloud] [--name N] [--base B] [--kit K]... [--repo owner/name] [--ref R] [--upload DIR]
              [--cpus N] [--memory GB] [--ttl 8h] [--on-timeout stop|delete] [--secret S]...
-             [--restricted] [--allow HOST]... [--arch arm64|amd64]
+             [--restricted] [--allow HOST]... [--arch arm64|amd64] [--tailnet]
   ds9 run [create flags] [--keep] [--cwd DIR] [--timeout 90s] [--no-upload] -- <cmd>...
   ds9 exec <box> [--cloud] [--cwd DIR] [--timeout 90s] -- <cmd>...
   ds9 ls
@@ -24,6 +24,7 @@ export const USAGE = `Usage: ds9 <command> [flags]
   ds9 sweep [--dry-run]
   ds9 sweep install [--dry-run]
   ds9 sweep uninstall [--dry-run]
+  ds9 serve <box> <port> [--cloud]
 
 Every command takes --json.
 `;

@@ -13,6 +13,8 @@ export interface CreateOptions {
   size?: { cpus?: number; memoryGb?: number }; ttl?: string; onTimeout?: "stop" | "delete"; arch?: "arm64" | "amd64";
   repo?: string; ref?: string; upload?: string; secrets?: string[]; network?: Network; allow?: string[]; labels?: Record<string, string>;
   git?: GitIdentity;
+  // Names in Deps.layers. Each one's kits are added, and its created step runs last.
+  layers?: string[];
   // Aborting removes the sandbox (none is left half made) and rejects with step "interrupted".
   signal?: AbortSignal;
 }
@@ -20,6 +22,14 @@ export interface RunOptions extends CreateOptions { command: string[]; cwd?: str
 export interface RunOutcome {
   exitCode: number; stdout: string; stderr: string; truncated?: true;
   box: string; kept: boolean; blocked: NetworkEntry[]; warnings: string[];
+}
+
+// An optional add-on to a sandbox. Each layer decides for itself whether a sandbox is its own: DS9 keeps no record of it.
+export interface Layer {
+  kits?: string[];                                              // kit folders a local create adds
+  created?(box: Box): Promise<string[]>;                        // the last step of create. Its strings are warnings. A throw fails the create, which removes the sandbox.
+  moved?(box: Box): Promise<string[]>;                          // on the arrival of a move
+  removed?(info: BoxInfo, twin: boolean): Promise<string[]>;    // after a removal. twin: a sandbox of that name may still be on the other side.
 }
 
 export interface Deps {
@@ -34,6 +44,7 @@ export interface Deps {
   claudeSignIn?: () => Promise<boolean>;
   // Moves a sandbox to the other side. makeDs9 turns the arrival's info into a Box.
   move?: (box: Box, opts: MoveOptions) => Promise<{ info: BoxInfo; report: MoveReport }>;
+  layers?: Record<string, Layer>;
 }
 export interface Ds9 {
   create(options: CreateOptions): Promise<Box>;
@@ -123,6 +134,25 @@ export function makeDs9(deps: Deps): Ds9 {
     const move = deps.move;
     tools.move = async (b, opts) => { const { info, report } = await move(b, opts); return { box: box(info), report }; };
   }
+  const layers = deps.layers ?? {};
+  if (Object.keys(layers).length > 0) {
+    // An other side that can't be listed, or isn't set up, may still hold the name.
+    tools.removed = async info => {
+      const there = other(info.where) === "local" ? deps.local : deps.cloud;
+      let twin = true;
+      if (there !== undefined) {
+        try { twin = (await there.list()).some(b => b.name === info.name); } catch { twin = true; }
+      }
+      const warnings: string[] = [];
+      for (const [x, layer] of Object.entries(layers)) {
+        if (layer.removed === undefined) continue;
+        try { warnings.push(...await layer.removed(info, twin)); } catch (e) {
+          warnings.push(`the ${x} layer failed after ${info.name} was removed: ${reason(e)}`);
+        }
+      }
+      return warnings;
+    };
+  }
   const box = (info: BoxInfo, warnings: string[] = []): Box =>
     new Box(info, info.where === "local" ? deps.local! : deps.cloud!, deps.cloud, warnings, tools);
 
@@ -143,6 +173,14 @@ export function makeDs9(deps: Deps): Ds9 {
     if (options.upload !== undefined && deps.snapshot === undefined) {
       throw new Ds9Error("upload", "this entry can't read a local folder");
     }
+    const chosen: [string, Layer][] = (options.layers ?? []).map(x => {
+      const layer = Object.hasOwn(layers, x) ? layers[x] : undefined;
+      if (layer === undefined) throw new Ds9Error("create", `no layer named ${x}`);
+      if (where === "cloud" && (layer.kits ?? []).length > 0) {
+        throw new Ds9Error("create", `the ${x} layer needs a kit, and a cloud create can't take kits yet. Create it on the laptop and move it: ds9 move ${options.name ?? "<name>"} --to cloud`);
+      }
+      return [x, layer];
+    });
 
     // Set once the backend is asked to make the sandbox: from then on an interrupt removes it.
     let made: string | undefined;
@@ -161,6 +199,7 @@ export function makeDs9(deps: Deps): Ds9 {
         ...(project?.kits ?? []).map(entry =>
           entry.startsWith("./") && deps.kitPath !== undefined && projectDir !== undefined ? deps.kitPath(projectDir, entry) : entry),
         ...(options.kits ?? []),
+        ...chosen.flatMap(([, layer]) => layer.kits ?? []),
       ];
       if (network === "restricted" && options.repo !== undefined && !allow.includes("github.com:443")) allow.push("github.com:443");
       if (where === "local" && network === "open") {
@@ -239,7 +278,13 @@ export function makeDs9(deps: Deps): Ds9 {
       }
       const identity = await step(signal, giveIdentity(backend, name, options.git));
       if (identity !== undefined) warnings.push(identity);
-      return box(info, warnings);
+      const sandbox = box(info, warnings);
+      for (const [x, layer] of chosen) {
+        if (layer.created === undefined) continue;
+        const created = layer.created.bind(layer);
+        await step(signal, setUp(discard, name, x, `${x} layer`, async () => { warnings.push(...await created(sandbox)); }));
+      }
+      return sandbox;
     } catch (e) {
       if (!aborted(signal)) throw e;
       if (made === undefined) throw notMade();

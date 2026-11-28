@@ -1,17 +1,40 @@
-import { makeDs9, type Ds9, type GitIdentity } from "./core.ts";
+import { makeDs9, type Ds9, type GitIdentity, type Layer } from "./core.ts";
 import { CloudBackend } from "./cloud/backend.ts";
 import type { CloudApi } from "./cloud/api.ts";
 import { sdkApi } from "./cloud/sdk.ts";
+import type { Box } from "./box.ts";
 import { makeMover } from "./local/move.ts";
 import { SbxBackend, parseCloudRules } from "./local/sbx.ts";
 import { check, spawnRunner, type Runner } from "./proc.ts";
 import { findProject, saveAllow } from "./project.ts";
 import { snapshot } from "./snapshot.ts";
 import { makeSweeper } from "./local/sweep.ts";
+import { TailscaleApi, type TailscaleCredentials } from "./tailnet/api.ts";
+import { tailnetLayer } from "./tailnet/layer.ts";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
-export interface Ds9Options { docker?: { username: string; token: string }; runner?: Runner; cloudApi?: CloudApi }
+export interface Ds9Options {
+  docker?: { username: string; token: string }; runner?: Runner; cloudApi?: CloudApi;
+  // The tailnet layer. The credentials are read only when a layer needs them.
+  tailnet?: { credentials: () => Promise<TailscaleCredentials | undefined>; fetch?: typeof fetch };
+}
+
+// This package's tailnet kit, from src/ or dist/.
+const TAILNET_KIT = fileURLToPath(new URL("../kits/ts/tailnet", import.meta.url));
+
+// One API for the life of the entry, so its token is kept between calls. Undefined while there are no credentials.
+function tailnetApi(options: NonNullable<Ds9Options["tailnet"]>): () => Promise<TailscaleApi | undefined> {
+  let api: TailscaleApi | undefined;
+  return async () => {
+    if (api !== undefined) return api;
+    const credentials = await options.credentials();
+    if (credentials === undefined) return undefined;
+    api = new TailscaleApi(async () => credentials, options.fetch);
+    return api;
+  };
+}
 
 // The laptop's Git identity, read through the runner. A non-zero exit means "not set", so it is not checked.
 export async function machineGitIdentity(runner: Runner): Promise<GitIdentity | undefined> {
@@ -38,6 +61,12 @@ export function createDs9(options: Ds9Options = {}): Ds9 {
       return parseCloudRules(r.stdout);
     },
   });
+  const layers: Record<string, Layer> = options.tailnet === undefined ? {} : { tailnet: tailnetLayer({ api: tailnetApi(options.tailnet), kit: TAILNET_KIT }) };
+  const moved = async (box: Box): Promise<string[]> => {
+    const warnings: string[] = [];
+    for (const layer of Object.values(layers)) if (layer.moved !== undefined) warnings.push(...await layer.moved(box));
+    return warnings;
+  };
   const ds9 = makeDs9({
     local,
     ...(cloud === undefined ? {} : { cloud }),
@@ -50,13 +79,14 @@ export function createDs9(options: Ds9Options = {}): Ds9 {
     },
     kitPath: (dir, entry) => resolve(dir, entry),
     snapshot: dir => snapshot(dir, runner),
-    move: makeMover({ runner, local, cloud }),
+    move: makeMover({ runner, local, cloud, after: moved }),
+    layers,
   });
   return { ...ds9, sweep: makeSweeper({ ds9, runner, home: process.env.DS9_HOME ?? join(homedir(), ".ds9") }) };
 }
 
 export { Ds9Error } from "./errors.ts";
-export type { Ds9, CreateOptions, RunOptions, RunOutcome, GitIdentity } from "./core.ts";
+export type { Ds9, CreateOptions, RunOptions, RunOutcome, GitIdentity, Layer } from "./core.ts";
 export type { Box, BoxTools, MoveOptions, MoveReport, RemoveReport } from "./box.ts";
 export type { AgentRun, AgentOptions, AgentStatus, AgentMessage } from "./agent.ts";
 export type { Proc, ProcState, ProcInfo, OutputPage, Signal, StartOptions } from "./runs.ts";

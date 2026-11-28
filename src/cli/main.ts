@@ -3,6 +3,8 @@ import type { Ds9 } from "../core.ts";
 import { Ds9Error } from "../errors.ts";
 import { createDs9 } from "../index.ts";
 import { spawnRunner, type Runner } from "../proc.ts";
+import type { TailscaleCredentials } from "../tailnet/api.ts";
+import { tailscaleCredentials } from "../tailnet/credentials.ts";
 import { commands, UsageError, type Values } from "./commands.ts";
 import { dockerCredentials } from "./credentials.ts";
 import { errorJson, USAGE } from "./output.ts";
@@ -41,7 +43,7 @@ export async function main(argv: string[], io: Io): Promise<number> {
     const job = command.plan({ positionals: parsed.positionals, values, rest, io });
     // A command that needs no sandboxes (the sweep job) builds no Ds9 and reads no Docker credentials.
     if ("standalone" in job) return await job.standalone();
-    const ds9 = io.ds9 ?? createDs9(await dockerOptions(io));
+    const ds9 = io.ds9 ?? createDs9({ ...await dockerOptions(io), tailnet: tailnetOptions(io) });
     return await job(ds9);
   } catch (e) {
     if (e instanceof UsageError) return usage(e.message);
@@ -89,6 +91,11 @@ export function interruptHandler(controller: AbortController, stderr: (text: str
       exit(130);
     }
   };
+}
+
+// Read only when a layer needs them.
+function tailnetOptions(io: Io): { credentials: () => Promise<TailscaleCredentials | undefined> } {
+  return { credentials: () => tailscaleCredentials(io.env, io.runner ?? spawnRunner) };
 }
 
 async function dockerOptions(io: Io): Promise<{ docker?: { username: string; token: string } }> {
