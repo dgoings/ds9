@@ -19,3 +19,20 @@ export async function dockerCredentials(
   const t = u === undefined ? undefined : await read(KEYCHAIN.token);
   return u !== undefined && t !== undefined ? { username: u, token: t } : undefined;
 }
+
+const CLAUDE_ITEM = "ds9-claude-token";
+const KEYCHAIN_LIMIT_MS = 15_000;
+
+// CLAUDE_CODE_OAUTH_TOKEN; else, on macOS, the keychain item ds9-claude-token; else undefined.
+export async function claudeToken(
+  env: Record<string, string | undefined>, runner: Runner, platform: string = process.platform,
+): Promise<string | undefined> {
+  const fromEnv = env.CLAUDE_CODE_OAUTH_TOKEN;
+  if (fromEnv !== undefined && fromEnv !== "") return fromEnv;
+  if (platform !== "darwin") return undefined;
+  try {
+    const r = await runner(["security", "find-generic-password", "-s", CLAUDE_ITEM, "-w"], { timeoutMs: KEYCHAIN_LIMIT_MS });
+    const value = r.stdout.trim();
+    return r.code === 0 && value !== "" ? value : undefined;
+  } catch { return undefined; }
+}

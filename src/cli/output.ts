@@ -16,6 +16,9 @@ export const USAGE = `Usage: ds9 <command> [flags]
   ds9 net <box> [--cloud]
   ds9 net allow <box> <host>... [--cloud] [--restart]
   ds9 net save <box> [--cloud] [--dir DIR]
+  ds9 agent <box> "<prompt>" [--model M] [--effort E] [--resume ID] [--permission-mode P] [--cwd DIR] [--ttl 8h] [--detach] [--cloud]
+  ds9 agent status <box> [run] [--cloud]
+  ds9 agent attach <box> [run] [--cloud]
 
 Every command takes --json.
 `;

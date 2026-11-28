@@ -2,15 +2,17 @@ import { parseArgs } from "node:util";
 import type { Ds9 } from "../core.ts";
 import { Ds9Error } from "../errors.ts";
 import { createDs9 } from "../index.ts";
-import { spawnRunner } from "../proc.ts";
+import { spawnRunner, type Runner } from "../proc.ts";
 import { commands, UsageError, type Values } from "./commands.ts";
 import { dockerCredentials } from "./credentials.ts";
 import { errorJson, USAGE } from "./output.ts";
 
 export interface Io {
   stdout: (text: string) => void; stderr: (text: string) => void; cwd: string; env: Record<string, string | undefined>; ds9?: Ds9; now?: () => Date;
-  // Aborted by the first SIGINT or SIGTERM during run or create.
+  // Aborted by the first SIGINT or SIGTERM during run, create or agent.
   signal?: AbortSignal;
+  // For the keychain; spawnRunner unless given.
+  runner?: Runner;
 }
 
 export async function main(argv: string[], io: Io): Promise<number> {
@@ -56,8 +58,9 @@ export async function main(argv: string[], io: Io): Promise<number> {
   }
 }
 
-// Commands that make a sandbox: an interrupt between the create and the end can leave one behind under a name never printed.
-export const interruptible = (command: string | undefined): boolean => command === "run" || command === "create";
+// Commands that make a sandbox, and the one that follows a run: an interrupt between the create and the end can leave
+// a sandbox behind under a name never printed, and an interrupt of agent stops the following and not the run.
+export const interruptible = (command: string | undefined): boolean => command === "run" || command === "create" || command === "agent";
 
 // The one line an interrupted run or create ends with.
 // Any other interrupt (one whose create failed) is its message, and what it left behind.
@@ -85,7 +88,7 @@ export function interruptHandler(controller: AbortController, stderr: (text: str
 }
 
 async function dockerOptions(io: Io): Promise<{ docker?: { username: string; token: string } }> {
-  const docker = await dockerCredentials(io.env, spawnRunner);
+  const docker = await dockerCredentials(io.env, io.runner ?? spawnRunner);
   return docker === undefined ? {} : { docker };
 }
 

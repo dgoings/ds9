@@ -4,7 +4,8 @@ import { mkdtempSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { interruptHandler, interruptible, main, type Io } from "../src/cli/main.ts";
-import { dockerCredentials } from "../src/cli/credentials.ts";
+import { claudeToken, dockerCredentials } from "../src/cli/credentials.ts";
+import type { AgentMessage, AgentOptions, AgentStatus } from "../src/agent.ts";
 import { Ds9Error } from "../src/errors.ts";
 import type { Box } from "../src/box.ts";
 import type { CreateOptions, Ds9, RunOptions, RunOutcome } from "../src/core.ts";
@@ -13,7 +14,28 @@ import { makeDs9 } from "../src/core.ts";
 import { FakeBackend, FakeRunner } from "./fakes.ts";
 import { USAGE } from "../src/cli/output.ts";
 
+// The agent run a fake box hands out. `lines` are what messages() yields; with `hang`, it then waits for the signal.
+class FakeAgentRun {
+  id = "r1";
+  lines: AgentMessage[] = [];
+  warnings: string[] = [];
+  ended: AgentStatus = { run: "r1", state: "exited", exitCode: 0, sessionId: "s-1", result: "Done.", isError: false };
+  hang = false;
+  signals: (AbortSignal | undefined)[] = [];
+  async *messages(opts: { signal?: AbortSignal } = {}): AsyncIterable<AgentMessage> {
+    this.signals.push(opts.signal);
+    for (const l of this.lines) yield l;
+    if (this.hang && opts.signal !== undefined) {
+      await new Promise<void>(done => { if (opts.signal!.aborted) done(); else opts.signal!.addEventListener("abort", () => done(), { once: true }); });
+    }
+  }
+  status = async (): Promise<AgentStatus> => this.ended;
+}
+
 class FakeDs9 {
+  agents: AgentOptions[] = [];
+  agentRunIds: (string | undefined)[] = [];
+  fakeRun = new FakeAgentRun();
   created: CreateOptions[] = [];
   ran: RunOptions[] = [];
   got: [string, Where | undefined][] = [];
@@ -43,6 +65,8 @@ class FakeDs9 {
         blocked: async () => { if (self.blockedFails) throw new Error("log unreadable"); return self.blockedAnswers.shift() ?? []; },
         allow: async (hosts: string[], opts?: { restart?: boolean }) => { self.allowed.push([hosts, opts]); },
       },
+      agent: async (o: AgentOptions) => { self.agents.push(o); return self.fakeRun; },
+      agentRun: async (id?: string) => { self.agentRunIds.push(id); return self.fakeRun; },
       stop: async () => { self.stopped.push(info.name); self.status = "stopped"; },
       resume: async () => { self.started.push(info.name); self.status = "running"; },
       remove: async (opts?: { force?: boolean }) => { self.removed.push(opts); return { name: info.name, removed: true, backedUp: ["/w"], skipped: [] }; },
@@ -73,7 +97,7 @@ beforeEach(() => {
   t = {
     ds9: fake as unknown as FakeDs9 & Ds9, cwd, env: {}, now: () => new Date("2026-11-26T13:00:00Z"),
     stdout: s => { state.out += s; }, stderr: s => { state.err += s; },
-    get out() { return state.out; }, get err() { return state.err; },
+    get out() { return state.out; }, set out(v: string) { state.out = v; }, get err() { return state.err; }, set err(v: string) { state.err = v; },
   };
 });
 
@@ -400,4 +424,179 @@ test("the first signal during run or create only aborts; a second says a sandbox
   assert.deepEqual(exits, [130]);
   handle();
   assert.deepEqual(exits, [130]);
+});
+
+const withToken = (): void => { t.env.CLAUDE_CODE_OAUTH_TOKEN = "tok"; };
+const said = (text: string): AgentMessage => ({ type: "assistant", message: { content: [{ type: "text", text }] } });
+
+test("agent starts a run with the flags and the token from the environment", async () => {
+  withToken();
+  assert.equal(await main(["agent", "ds9-a", "fix the test", "--model", "claude-sonnet-5-5", "--effort", "high", "--resume", "s-0", "--cwd", "/w", "--cloud"], t), 0);
+  assert.deepEqual(t.ds9.got[0], ["ds9-a", "cloud"]);
+  assert.deepEqual(t.ds9.agents[0], { prompt: "fix the test", model: "claude-sonnet-5-5", effort: "high", resume: "s-0", cwd: "/w", token: "tok" });
+});
+test("--permission-mode is passed on", async () => {
+  withToken();
+  await main(["agent", "ds9-a", "go", "--permission-mode", "plan"], t);
+  assert.deepEqual(t.ds9.agents[0], { prompt: "go", permissionMode: "plan", token: "tok" });
+});
+test("the model is --model, then DS9_AGENT_MODEL, then left to the CLI", async () => {
+  withToken(); t.env.DS9_AGENT_MODEL = "claude-haiku-5-5";
+  await main(["agent", "ds9-a", "go", "--model", "m"], t); assert.equal(t.ds9.agents[0]!.model, "m");
+  await main(["agent", "ds9-a", "go"], t); assert.equal(t.ds9.agents[1]!.model, "claude-haiku-5-5");
+  t.env.DS9_AGENT_MODEL = ""; assert.equal(await main(["agent", "ds9-a", "go"], t), 0); assert.equal("model" in t.ds9.agents[2]!, false);
+});
+test("following says which model ran", async () => {
+  withToken();
+  t.ds9.fakeRun.lines = [{ type: "system", subtype: "init", model: "claude-sonnet-5-5" }, said("hi")];
+  await main(["agent", "ds9-a", "go"], t);
+  assert.ok(t.err.startsWith("ds9: model claude-sonnet-5-5\n"));
+  assert.equal(t.err.split("ds9: model").length, 2);
+});
+test("--ttl is passed on, and a start warning is printed and is in the JSON", async () => {
+  withToken();
+  t.ds9.fakeRun.warnings = ["w"];
+  assert.equal(await main(["agent", "ds9-a", "go", "--ttl", "12h", "--cloud", "--detach"], t), 0);
+  assert.equal(t.ds9.agents[0]!.ttl, "12h");
+  assert.equal(t.err, "ds9: warning: w\n");
+  t.err = "";
+  await main(["agent", "ds9-a", "go", "--cloud", "--detach", "--json"], t);
+  assert.deepEqual(JSON.parse(t.out.trim().split("\n").at(-1)!), { run: "r1", box: "ds9-a", where: "cloud", warnings: ["w"] });
+});
+test("a start warning is printed before the run is followed", async () => {
+  withToken();
+  t.ds9.fakeRun.warnings = ["w"];
+  t.ds9.fakeRun.lines = [said("hi")];
+  await main(["agent", "ds9-a", "go"], t);
+  assert.equal(t.err, "ds9: warning: w\nds9: session s-1\n");
+});
+test("following prints the text, the tools, the session and the refused hosts", async () => {
+  withToken();
+  t.ds9.fakeRun.lines = [{ type: "assistant", message: { content: [{ type: "text", text: "Looking." }, { type: "tool_use", name: "Bash" }] } }, said("Done.")];
+  t.ds9.fakeRun.ended = { run: "r1", state: "exited", exitCode: 0, sessionId: "s-1", result: "Done.", isError: false };
+  t.ds9.blockedAnswers = [[], [{ host: "b.io:443", count: 1 }]];
+  assert.equal(await main(["agent", "ds9-a", "go", "--model", "m"], t), 0);
+  assert.equal(t.out, "Looking.\nDone.\n");
+  assert.equal(t.err, "ds9: tool Bash\nds9: session s-1\nds9: refused b.io:443 (1). Allow it: ds9 net allow ds9-a b.io:443\n");
+});
+test("--json prints one line at the end and no token", async () => {
+  withToken();
+  t.ds9.fakeRun.lines = [said("Done.")];
+  t.ds9.blockedAnswers = [[], [{ host: "b.io:443", count: 1 }]];
+  assert.equal(await main(["agent", "ds9-a", "go", "--json"], t), 0);
+  assert.deepEqual(JSON.parse(t.out), { run: "r1", box: "ds9-a", where: "local", state: "exited", exitCode: 0, sessionId: "s-1", result: "Done.", isError: false, blocked: [{ host: "b.io:443", count: 1 }] });
+  assert.equal(t.out.trim().includes("\n"), false);
+  assert.equal(t.out.includes("tok"), false);
+  assert.equal(t.err, "");
+});
+test("a run that ends in an error exits 1 and says why", async () => {
+  withToken();
+  t.ds9.fakeRun.ended = { run: "r1", state: "exited", exitCode: 1, isError: true, error: "boom" };
+  assert.equal(await main(["agent", "ds9-a", "go"], t), 1);
+  assert.ok(t.err.endsWith("ds9 agent: boom\n"));
+  t.ds9.fakeRun.ended = { run: "r1", state: "exited", exitCode: 0, sessionId: "s-1", result: "no", isError: true };
+  assert.equal(await main(["agent", "ds9-a", "go"], t), 1);
+});
+test("a run that ends in an error has its error in the JSON", async () => {
+  withToken();
+  t.ds9.fakeRun.ended = { run: "r1", state: "lost", isError: true, error: "gone" };
+  assert.equal(await main(["agent", "ds9-a", "go", "--json"], t), 1);
+  assert.deepEqual(JSON.parse(t.out), { run: "r1", box: "ds9-a", where: "local", state: "lost", isError: true, error: "gone", blocked: [] });
+});
+test("a run that does not follow warns when the network log can't be read", async () => {
+  withToken();
+  t.ds9.blockedFails = true;
+  assert.equal(await main(["agent", "ds9-a", "go"], t), 0);
+  assert.equal(t.err, "ds9: session s-1\nds9: warning: couldn't read ds9-a's network log, so the refused hosts may be missing\n");
+});
+test("--detach returns the run id and reads no messages", async () => {
+  withToken();
+  assert.equal(await main(["agent", "ds9-a", "go", "--detach"], t), 0);
+  assert.equal(t.out, "Started r1 in ds9-a. Follow it: ds9 agent attach ds9-a r1\n");
+  assert.deepEqual(t.ds9.fakeRun.signals, []);
+  await main(["agent", "ds9-a", "go", "--detach", "--cloud"], t);
+  assert.ok(t.out.endsWith("Started r1 in ds9-a. Follow it: ds9 agent attach ds9-a r1 --cloud\n"));
+  t.out = "";
+  await main(["agent", "ds9-a", "go", "--detach", "--json"], t);
+  assert.deepEqual(JSON.parse(t.out), { run: "r1", box: "ds9-a", where: "local" });
+});
+test("status prints the run, and with no run id asks for the newest", async () => {
+  assert.equal(await main(["agent", "status", "ds9-a"], t), 0);
+  assert.deepEqual(t.ds9.agentRunIds, [undefined]);
+  assert.equal(t.out, "r1  exited (exit 0)  session s-1\nDone.\n");
+  t.out = "";
+  await main(["agent", "status", "ds9-a", "r7", "--json"], t);
+  assert.deepEqual(t.ds9.agentRunIds, [undefined, "r7"]);
+  assert.deepEqual(JSON.parse(t.out), t.ds9.fakeRun.ended);
+});
+test("status of a running run has no exit and no result, and exits 0 whatever the state", async () => {
+  t.ds9.fakeRun.ended = { run: "r1", state: "running" };
+  assert.equal(await main(["agent", "status", "ds9-a", "--cloud"], t), 0);
+  assert.equal(t.out, "r1  running  session -\n");
+  assert.deepEqual(t.ds9.got[0], ["ds9-a", "cloud"]);
+  t.ds9.fakeRun.ended = { run: "r1", state: "lost", isError: true, error: "gone" };
+  assert.equal(await main(["agent", "status", "ds9-a"], t), 0);
+});
+test("attach follows a run that is already there and needs no token", async () => {
+  t.ds9.fakeRun.lines = [said("again")];
+  assert.equal(await main(["agent", "attach", "ds9-a", "r1"], t), 0);
+  assert.deepEqual(t.ds9.agentRunIds, ["r1"]);
+  assert.deepEqual(t.ds9.agents, []);
+  assert.equal(t.out, "again\n");
+  assert.equal(t.err, "ds9: session s-1\n");
+});
+test("an interrupt while following detaches and leaves the run", async () => {
+  withToken();
+  t.ds9.fakeRun.hang = true;
+  t.ds9.fakeRun.lines = [said("working")];
+  const controller = new AbortController();
+  const done = main(["agent", "ds9-a", "go"], { ...t, signal: controller.signal });
+  await new Promise(r => setImmediate(r));
+  controller.abort();
+  assert.equal(await done, 130);
+  assert.equal(t.err, "ds9: detached. r1 is still running in ds9-a: ds9 agent attach ds9-a r1\n");
+  assert.equal(t.ds9.fakeRun.signals[0], controller.signal);
+});
+test("an interrupt of a cloud run says --cloud", async () => {
+  t.ds9.fakeRun.hang = true;
+  const controller = new AbortController();
+  const done = main(["agent", "attach", "ds9-a", "--cloud"], { ...t, signal: controller.signal });
+  await new Promise(r => setImmediate(r));
+  controller.abort();
+  assert.equal(await done, 130);
+  assert.equal(t.err, "ds9: detached. r1 is still running in ds9-a: ds9 agent attach ds9-a r1 --cloud\n");
+});
+test("agent joins run and create in the interrupt handler", () => {
+  assert.equal(interruptible("agent"), true);
+});
+test("no token is an error that says how to get one", async () => {
+  const runner = new FakeRunner([[["security"], { code: 44 }]]);
+  assert.equal(await main(["agent", "ds9-a", "go"], { ...t, runner: runner.run, env: {} }), 1);
+  assert.match(t.err, /^ds9 agent: no Claude token\. Run `claude setup-token`, then set CLAUDE_CODE_OAUTH_TOKEN or store it in the keychain item ds9-claude-token\n/);
+  assert.deepEqual(t.ds9.agents, []);
+});
+for (const bad of [
+  ["agent"], ["agent", "ds9-a"], ["agent", "ds9-a", "go", "again", "--model", "m"], ["agent", "status"], ["agent", "status", "ds9-a", "--model", "m"],
+  ["agent", "attach"], ["agent", "attach", "ds9-a", "r1", "extra"], ["agent", "attach", "ds9-a", "--detach"], ["agent", "ds9-a", "go", "--", "x"],
+  ["agent", "ds9-a", "go", "--resume", ""], ["agent", "ds9-a", "go", "--effort", ""], ["agent", "ds9-a", "go", "--model", ""],
+  ["agent", "ds9-a", "go", "--permission-mode", ""], ["agent", "ds9-a", "go", "--cwd", ""], ["agent", "ds9-a", "go", "--ttl", ""],
+])
+  test(`usage error: ds9 ${bad.join(" ")}`, async () => {
+    withToken();
+    assert.equal(await main(bad, t), 2);
+    assert.deepEqual([t.ds9.agents, t.ds9.got, t.ds9.agentRunIds], [[], [], []]);
+  });
+test("the Claude token comes from the environment, then the keychain, then nothing", async () => {
+  const none = new FakeRunner();
+  assert.equal(await claudeToken({ CLAUDE_CODE_OAUTH_TOKEN: "t" }, none.run), "t");
+  assert.equal(none.calls.length, 0);
+  const keychain = new FakeRunner([[["security", "find-generic-password", "-s", "ds9-claude-token"], { stdout: "k\n" }]]);
+  assert.equal(await claudeToken({ CLAUDE_CODE_OAUTH_TOKEN: "" }, keychain.run, "darwin"), "k");
+  assert.deepEqual(keychain.calls, [{ argv: ["security", "find-generic-password", "-s", "ds9-claude-token", "-w"], opts: { timeoutMs: 15_000 } }]);
+  const missing = new FakeRunner([[["security"], { code: 44 }]]);
+  assert.equal(await claudeToken({}, missing.run, "darwin"), undefined);
+  const linux = new FakeRunner();
+  assert.equal(await claudeToken({}, linux.run, "linux"), undefined);
+  assert.equal(linux.calls.length, 0);
+  assert.equal(await claudeToken({}, async () => { throw new Error("no security"); }, "darwin"), undefined);
 });

@@ -1,12 +1,16 @@
 import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import type { Ds9, CreateOptions, RunOptions } from "../core.ts";
+import type { AgentMessage, AgentOptions, AgentRun } from "../agent.ts";
 import type { Box } from "../box.ts";
+import { Ds9Error } from "../errors.ts";
 import { newlyBlocked } from "../netlog.ts";
 import type { ExecOptions, NetworkEntry, Where } from "../types.ts";
+import { spawnRunner } from "../proc.ts";
 import { parseDuration } from "../units.ts";
+import { claudeToken } from "./credentials.ts";
 import type { Io } from "./main.ts";
-import { boxTable, entryList, lineBreak, refusedLine, removed, TRUNCATED, warningLine } from "./output.ts";
+import { boxTable, entryList, errorJson, lineBreak, refusedLine, removed, TRUNCATED, warningLine } from "./output.ts";
 
 export class UsageError extends Error {}
 
@@ -262,4 +266,140 @@ const net: Command = {
   },
 };
 
-export const commands: Record<string, Command> = { create, run, exec, ls, stop, start, rm, net };
+const NO_TOKEN = "no Claude token. Run `claude setup-token`, then set CLAUDE_CODE_OAUTH_TOKEN or store it in the keychain item ds9-claude-token";
+// Flags only the form that starts a run takes.
+const STARTING = ["model", "effort", "resume", "permission-mode", "cwd", "ttl", "detach"] as const;
+const STRING_FLAGS = ["model", "effort", "resume", "permission-mode", "cwd", "ttl"] as const;
+
+// Whether the command to follow a run names the sandbox on the laptop or in the cloud.
+const attachCommand = (name: string, run: string, w: Where): string => `ds9 agent attach ${name} ${run}${w === "cloud" ? " --cloud" : ""}`;
+
+// Reads the hosts a sandbox has refused. A log that can't be read counts as empty, and says so once.
+function blockedWatcher(b: Box): { read: () => Promise<NetworkEntry[]>; failed: () => boolean } {
+  let failed = false;
+  return {
+    read: async () => { try { return await b.network.blocked(); } catch { failed = true; return []; } },
+    failed: () => failed,
+  };
+}
+
+// The text of an assistant message, and the tools it uses, in order.
+function* blocks(m: AgentMessage): Iterable<{ text: string } | { tool: string }> {
+  const content = (m.message as { content?: unknown } | undefined)?.content;
+  if (!Array.isArray(content)) return;
+  for (const c of content as { type?: unknown; text?: unknown; name?: unknown }[]) {
+    if (c.type === "text" && typeof c.text === "string") yield { text: c.text };
+    else if (c.type === "tool_use" && typeof c.name === "string") yield { tool: c.name };
+  }
+}
+
+// Follows a run to its end: the text on stdout, the tools on stderr, then the session, the refused hosts and the error.
+async function follow(p: Parsed, b: Box, run: AgentRun, before: NetworkEntry[], watch: ReturnType<typeof blockedWatcher>): Promise<number> {
+  const quiet = flag(p.values, "json");
+  const name = b.info.name;
+  let named = false;
+  const signal = p.io.signal;
+  for await (const m of run.messages(signal === undefined ? {} : { signal })) {
+    if (quiet) continue;
+    if (!named && typeof m.model === "string") { named = true; p.io.stderr(`ds9: model ${m.model}\n`); }
+    if (m.type !== "assistant") continue;
+    for (const part of blocks(m)) {
+      if ("text" in part) p.io.stdout(part.text + "\n");
+      else p.io.stderr(`ds9: tool ${part.tool}\n`);
+    }
+  }
+  if (signal?.aborted === true) {
+    const why = `detached. ${run.id} is still running in ${name}: ${attachCommand(name, run.id, b.info.where)}`;
+    if (quiet) p.io.stdout(errorJson(new Ds9Error("interrupted", why)));
+    else p.io.stderr(`ds9: ${why}\n`);
+    return 130;
+  }
+  const status = await run.status();
+  const blocked = newlyBlocked(before, await watch.read());
+  const warnings = watch.failed() ? [`couldn't read ${name}'s network log, so the refused hosts may be missing`] : [];
+  const isError = status.isError === true;
+  if (quiet) {
+    const { run: id, state, exitCode, sessionId, result, error } = status;
+    p.io.stdout(JSON.stringify({
+      run: id, box: name, where: b.info.where, state,
+      ...(exitCode === undefined ? {} : { exitCode }), ...(sessionId === undefined ? {} : { sessionId }),
+      ...(result === undefined ? {} : { result }), isError, ...(error === undefined ? {} : { error }),
+      blocked, ...(warnings.length > 0 ? { warnings } : {}),
+    }) + "\n");
+    return isError ? 1 : 0;
+  }
+  if (status.sessionId !== undefined) p.io.stderr(`ds9: session ${status.sessionId}\n`);
+  for (const e of blocked) p.io.stderr(refusedLine(e, name, true));
+  for (const w of warnings) p.io.stderr(warningLine(w));
+  if (isError && status.error !== undefined) p.io.stderr(`ds9 agent: ${status.error}\n`);
+  return isError ? 1 : 0;
+}
+
+// The model is --model, else DS9_AGENT_MODEL when it is not empty, else none.
+function agentOptions(p: Parsed, prompt: string): Omit<AgentOptions, "token"> {
+  const v = p.values;
+  const o: Omit<AgentOptions, "token"> = { prompt };
+  const model = str(v, "model") ?? (p.io.env.DS9_AGENT_MODEL === "" ? undefined : p.io.env.DS9_AGENT_MODEL);
+  if (model !== undefined) o.model = model;
+  const effort = str(v, "effort"); if (effort !== undefined) o.effort = effort;
+  const resume = str(v, "resume"); if (resume !== undefined) o.resume = resume;
+  const mode = str(v, "permission-mode"); if (mode !== undefined) o.permissionMode = mode;
+  const cwd = str(v, "cwd"); if (cwd !== undefined) o.cwd = cwd;
+  const ttl = str(v, "ttl"); if (ttl !== undefined) o.ttl = ttl;
+  return o;
+}
+
+const agent: Command = {
+  options: {
+    ...cloud, ...json, detach: { type: "boolean" },
+    model: { type: "string" }, effort: { type: "string" }, resume: { type: "string" }, "permission-mode": { type: "string" },
+    cwd: { type: "string" }, ttl: { type: "string" },
+  },
+  plan: p => {
+    const [first, ...args] = p.positionals;
+    if (p.rest !== undefined) throw new UsageError("agent takes no --: give the prompt as one argument");
+    for (const k of STRING_FLAGS) if (str(p.values, k) === "") throw new UsageError(`--${k} is empty: give it a value or leave it out`);
+    if (first === "status" || first === "attach") {
+      const used = STARTING.find(k => p.values[k] !== undefined);
+      if (used !== undefined) throw new UsageError(`--${used} is for starting a run, not for ${first}`);
+      const [name, id, ...extra] = args;
+      if (name === undefined || extra.length > 0) throw new UsageError(`give a sandbox name, and at most one run: ds9 agent ${first} <box> [run]`);
+      return async ds9 => {
+        const b = await ds9.get(name, where(p.values));
+        const run = await b.agentRun(id);
+        if (first === "attach") {
+          const watch = blockedWatcher(b);
+          return follow(p, b, run, await watch.read(), watch);
+        }
+        const s = await run.status();
+        const exit = s.state === "exited" && s.exitCode !== undefined ? ` (exit ${s.exitCode})` : "";
+        const result = s.result === undefined ? "" : s.result + (s.result.endsWith("\n") ? "" : "\n");
+        out(p.io, p.values, s, `${s.run}  ${s.state}${exit}  session ${s.sessionId ?? "-"}\n${result}`);
+        warn(p.io, p.values, b.warnings);
+        return 0;
+      };
+    }
+    const prompt = args[0];
+    if (first === undefined || prompt === undefined || args.length > 1) throw new UsageError(`give a sandbox name and one prompt: ds9 agent <box> "<prompt>"`);
+    const options = agentOptions(p, prompt);
+    const detach = flag(p.values, "detach");
+    return async ds9 => {
+      const token = await claudeToken(p.io.env, p.io.runner ?? spawnRunner);
+      if (token === undefined) throw new Ds9Error("agent", NO_TOKEN);
+      const b = await ds9.get(first, where(p.values));
+      const watch = blockedWatcher(b);
+      const before = detach ? [] : await watch.read();
+      const run = await b.agent({ ...options, token });
+      warn(p.io, p.values, run.warnings);
+      if (detach) {
+        const w = b.info.where;
+        out(p.io, p.values, { run: run.id, box: first, where: w, ...(run.warnings.length > 0 ? { warnings: run.warnings } : {}) },
+          `Started ${run.id} in ${first}. Follow it: ${attachCommand(first, run.id, w)}\n`);
+        return 0;
+      }
+      return follow(p, b, run, before, watch);
+    };
+  },
+};
+
+export const commands: Record<string, Command> = { create, run, exec, ls, stop, start, rm, net, agent };
