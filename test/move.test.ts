@@ -10,6 +10,11 @@ import type { Backend, BoxInfo, Network, Where } from "../src/types.ts";
 import { FakeBackend, FakeRunner } from "./fakes.ts";
 
 const both = ["local sandbox ds9-a", "cloud sandbox ds9-a"];
+// When each copy was made. An arrival gets a new creation time, so the copy an earlier move left is the older one.
+const MADE = "2026-11-28T10:00:00Z";
+const EARLIER = "2026-11-28T09:00:00Z";
+const ARRIVED = "2026-11-28T12:00:00Z";
+const CLEARED = "An older copy of ds9-a in the cloud, left by an earlier move, was removed first.";
 
 let local: FakeBackend;
 let cloud: FakeBackend;
@@ -45,7 +50,7 @@ function fakeMove(argv: string[]): { code: number; stdout: string; stderr: strin
   if (moveAnswer !== undefined) return { stdout: "", ...moveAnswer };
   const to = argv[4] as Where;
   const [near, far] = to === "cloud" ? [local, cloud] : [cloud, local];
-  far.boxes.push({ name: argv[2]!, where: to, id: argv[2]!, status: arrivesStatus, ...(arrivesAs === undefined ? {} : { network: arrivesAs }) });
+  far.boxes.push({ name: argv[2]!, where: to, id: argv[2]!, status: arrivesStatus, createdAt: ARRIVED, ...(arrivesAs === undefined ? {} : { network: arrivesAs }) });
   for (const b of near.boxes) if (b.name === argv[2]) b.status = "stopped";
   return { code: 0, stdout: "", stderr: "" };
 }
@@ -78,7 +83,8 @@ beforeEach(() => {
 });
 
 const run: Runner = (argv, opts) => { order.push(label(argv)); return runner.run(argv, opts); };
-const info = (where: Where, status: BoxInfo["status"] = "running"): BoxInfo => ({ name: "ds9-a", where, id: "ds9-a", status });
+const info = (where: Where, status: BoxInfo["status"] = "running", createdAt: string | undefined = MADE): BoxInfo =>
+  ({ name: "ds9-a", where, id: "ds9-a", status, ...(createdAt === undefined ? {} : { createdAt }) });
 
 // A mover over the recorded backends, and the sandbox ds9-a on `where`.
 function setUp(where: Where = "local", extra: { cloud?: Backend | undefined; after?: (box: Box) => Promise<string[]>; status?: BoxInfo["status"] } = {}) {
@@ -116,7 +122,7 @@ test("a move to the laptop passes no ttl and removes the cloud source", async ()
   assert.deepEqual(order, ["local.list", "running", "backUp", "cloud.rules", "transcripts", "pack", "sbx move", "local.list", "local.start", "settle", "local.restore", "local.list", "cloud.remove", "sbx template ls"]);
   assert.deepEqual(runner.calls.find(c => c.argv[1] === "move")!.argv, ["sbx", "move", "ds9-a", "--to", "local", "-f", "--name", "ds9-a"]);
   assert.deepEqual(runner.calls.at(-1)!.argv, ["sbx", "--cloud", "template", "ls", "--json"]);
-  assert.deepEqual(info, { name: "ds9-a", where: "local", id: "ds9-a", status: "running", network: "open" });
+  assert.deepEqual(info, { name: "ds9-a", where: "local", id: "ds9-a", status: "running", createdAt: ARRIVED, network: "open" });
   assert.equal(report.from, "cloud"); assert.equal(report.to, "local");
   assert.deepEqual(backedUpFor, [{ move: "local" }]);
   assert.deepEqual(cloud.boxes, []);
@@ -148,12 +154,87 @@ test("already there, no cloud, an unlistable far side, and a running twin are re
   }
 });
 
-test("a stopped twin on the far side is removed before the move, after the backup", async () => {
-  cloud.boxes = [info("cloud", "stopped")];
+test("a stopped, older copy on the far side is listed again and removed before the move, after the backup", async () => {
+  cloud.boxes = [info("cloud", "stopped", EARLIER)];
   const { move } = setUp("local");
   const { report } = await move({ to: "cloud" });
-  assert.deepEqual(order.slice(0, 8), ["cloud.list", "running", "backUp", "local.rules", "transcripts", "pack", "cloud.remove", "sbx move"]);
+  assert.deepEqual(order.slice(0, 9), ["cloud.list", "running", "backUp", "local.rules", "transcripts", "pack", "cloud.list", "cloud.remove", "sbx move"]);
   assert.deepEqual(report.warnings, ["removed an older copy of ds9-a in the cloud, left by an earlier move"]);
+});
+test("a far copy that is not stopped and older is refused before anything changes, and names both copies", async () => {
+  const cantTell = (status: string, side: string): string =>
+    `ds9-a also exists ${side} (${status}), and ds9 can't tell that it is an older copy, so it is not removed. Remove the one you don't want first: ds9 rm ds9-a --local, or ds9 rm ds9-a --cloud`;
+  const cases: [string, () => void, Where, string][] = [
+    ["stopped and newer", () => { cloud.boxes = [info("cloud", "stopped", ARRIVED)]; }, "local", cantTell("stopped", "in the cloud")],
+    ["stopped, made at the same time", () => { cloud.boxes = [info("cloud", "stopped", MADE)]; }, "local", cantTell("stopped", "in the cloud")],
+    ["stopped with no time", () => { cloud.boxes = [info("cloud", "stopped", undefined)]; }, "local", cantTell("stopped", "in the cloud")],
+    ["stopping", () => { cloud.boxes = [info("cloud", "stopping", EARLIER)]; }, "local", cantTell("stopping", "in the cloud")],
+    ["other", () => { cloud.boxes = [info("cloud", "other", EARLIER)]; }, "local", cantTell("other", "in the cloud")],
+    // the idle laptop arrival of a move to the laptop that left its cloud source
+    ["the idle laptop arrival", () => { local.boxes = [info("local", "stopped", ARRIVED)]; }, "cloud", cantTell("stopped", "on the laptop")],
+  ];
+  for (const [what, arrange, from, message] of cases) {
+    fresh(); arrange();
+    await assert.rejects(setUp(from).move({ to: from === "local" ? "cloud" : "local" }), (e: Ds9Error) => e.step === "move" && e.message === message && e.leftBehind.length === 0, what);
+    assert.equal(order.includes("backUp"), false, what);
+    assert.equal(order.includes("sbx move"), false, what);
+    assert.equal(order.some(o => o.endsWith(".remove")), false, what);
+  }
+});
+test("listed again just before the removal, a far copy that is gone is no matter, and one that changed stops the move", async () => {
+  cloud.boxes = [info("cloud", "stopped", EARLIER)];
+  parts.pack = async () => { order.push("pack"); cloud.boxes = []; return true; };
+  const { report } = await setUp("local").move({ to: "cloud" });
+  assert.deepEqual(order.slice(5, 8), ["pack", "cloud.list", "sbx move"]);
+  assert.deepEqual(report.warnings, []);
+
+  const turns: [string, BoxInfo, string][] = [
+    ["running", info("cloud", "running", EARLIER), "ds9-a also exists in the cloud and is running. Remove one of them first: ds9 rm ds9-a --cloud. Nothing was moved."],
+    ["newer", info("cloud", "stopped", ARRIVED), "ds9-a also exists in the cloud (stopped), and ds9 can't tell that it is an older copy, so it is not removed. Remove the one you don't want first: ds9 rm ds9-a --local, or ds9 rm ds9-a --cloud. Nothing was moved."],
+  ];
+  for (const [what, now, message] of turns) {
+    fresh();
+    cloud.boxes = [info("cloud", "stopped", EARLIER)];
+    parts.pack = async () => { order.push("pack"); cloud.boxes = [now]; return true; };
+    await assert.rejects(setUp("local").move({ to: "cloud" }), (e: Ds9Error) => e.step === "move" && e.message === message && e.leftBehind.length === 0, what);
+    assert.equal(order.includes("sbx move"), false, what);
+    assert.equal(order.some(o => o.endsWith(".remove")), false, what);
+  }
+});
+test("once an older far copy is removed, every later failure says so", async () => {
+  const failures: [string, () => void, RegExp][] = [
+    ["sbx could not move", () => { moveAnswer = { code: 1, stderr: "no capacity" }; }, /^sbx could not move ds9-a: no capacity\. Nothing was moved\. /],
+    ["did not finish cleanly", () => { moveAnswer = { code: 124, stderr: "timed out after 1800s" }; }, /^sbx move did not finish cleanly: timed out after 1800s\. The move may have happened\. Check: ds9 ls /],
+    ["a step after the move", () => { cloud.fail.restore = new Error("sbx: 500"); }, /^ds9-a is now in the cloud, but putting its network rules back failed: sbx: 500\. .* then run the move again\. /],
+    ["arrived open", () => { local.ruleSet = { open: false, hosts: ["a.io:443"] }; arrivesAs = "open"; }, /^ds9-a was restricted and arrived open in the cloud\. .* then run the move again\. /],
+  ];
+  for (const [what, arrange, start] of failures) {
+    fresh(); moveAnswer = undefined; arrivesAs = "restricted";
+    cloud.boxes = [info("cloud", "stopped", EARLIER)];
+    arrange();
+    await assert.rejects(setUp("local").move({ to: "cloud" }), (e: Ds9Error) => e.step === "move" && start.test(e.message) && e.message.endsWith(` ${CLEARED}`), what);
+    assert.ok(order.includes("cloud.remove"), what);
+  }
+  // With nothing removed first, the same failure does not say it.
+  fresh(); moveAnswer = { code: 1, stderr: "no capacity" };
+  await assert.rejects(setUp("local").move({ to: "cloud" }), (e: Ds9Error) => e.message === "sbx could not move ds9-a: no capacity. Nothing was moved.");
+});
+// The state the fakes never built: a stopped laptop sandbox, and a stopped cloud copy an earlier move left. The backup starts
+// the laptop copy it was given, though the cloud has one of that name.
+test("a stopped laptop sandbox with a stopped, older cloud copy is backed up, and the cloud copy is cleared", async () => {
+  delete parts.backUp;   // the real one
+  cloud.boxes = [info("cloud", "stopped", EARLIER)];
+  const { report } = await setUp("local", { status: "stopped" }).move({ to: "cloud" });
+  assert.deepEqual(local.calls.slice(0, 2).map(c => c[0]), ["start", "exec"]);
+  assert.ok(order.indexOf("cloud.remove") < order.indexOf("sbx move"));
+  assert.deepEqual(report.warnings, ["removed an older copy of ds9-a in the cloud, left by an earlier move"]);
+  assert.deepEqual(cloud.boxes.map(b => [b.status, b.createdAt]), [["running", ARRIVED]]);
+});
+test("--no-backup skips the backup and says so", async () => {
+  const { report } = await setUp("local").move({ to: "cloud", backup: false });
+  assert.equal(order.includes("backUp"), false);
+  assert.deepEqual([report.backedUp, report.skipped, report.warnings], [[], [], ["not backed up before the move, as asked"]]);
+  assert.ok(order.includes("sbx move"));
 });
 
 test("a stopped sandbox has no runs to note, and is backed up all the same", async () => {
@@ -214,7 +295,7 @@ test("a restricted sandbox that arrives open is stopped, and the source is kept"
   local.ruleSet = { open: false, hosts: ["a.io:443"] }; arrivesAs = "open";
   const { move } = setUp("local");
   await assert.rejects(move({ to: "cloud" }), (e: Ds9Error) => /was restricted and arrived open/.test(e.message) && e.leftBehind.length === 2
-    && e.message === "ds9-a was restricted and arrived open in the cloud. It was stopped, and the copy on the laptop was not removed.");
+    && e.message === "ds9-a was restricted and arrived open in the cloud. It was stopped, and the copy on the laptop was not removed. To try again: ds9 rm ds9-a --force --cloud, then run the move again.");
   assert.ok(order.includes("cloud.stop")); assert.equal(order.includes("local.remove"), false);
   assert.equal(cloud.boxes[0]!.status, "stopped");
 });
@@ -222,7 +303,7 @@ test("a restricted sandbox that arrives open is stopped, and the source is kept"
 test("a restricted sandbox whose arrival lists no network has its rules read: open is stopped, restricted goes on", async () => {
   local.ruleSet = { open: false, hosts: ["a.io:443"] }; arrivesAs = undefined; cloud.ruleSet = { open: true, hosts: [] };
   await assert.rejects(setUp("local").move({ to: "cloud" }), (e: Ds9Error) => e.step === "move"
-    && e.message === "ds9-a was restricted and arrived open in the cloud. It was stopped, and the copy on the laptop was not removed." && e.leftBehind.join() === both.join());
+    && e.message === "ds9-a was restricted and arrived open in the cloud. It was stopped, and the copy on the laptop was not removed. To try again: ds9 rm ds9-a --force --cloud, then run the move again." && e.leftBehind.join() === both.join());
   assert.ok(order.includes("cloud.stop")); assert.equal(order.includes("local.remove"), false);
 
   fresh(); local.ruleSet = { open: false, hosts: ["a.io:443"] }; arrivesAs = undefined; cloud.ruleSet = { open: false, hosts: ["a.io:443"] };
@@ -235,7 +316,7 @@ test("a restricted sandbox whose arrival's network can't be read at all is a fai
   for (const unreadable of [() => { cloud.ruleSet = undefined; }, () => { cloud.fail.rules = new Error("policy listing broke"); }]) {
     fresh(); local.ruleSet = { open: false, hosts: ["a.io:443"] }; arrivesAs = undefined; unreadable();
     await assert.rejects(setUp("local").move({ to: "cloud" }), (e: Ds9Error) => e.step === "move"
-      && /^ds9-a is now in the cloud, but checking its network failed: (its rules can't be read|policy listing broke)\. The copy on the laptop was not removed\.$/.test(e.message)
+      && /^ds9-a is now in the cloud, but checking its network failed: (its rules can't be read|policy listing broke)\. The copy on the laptop was not removed, and it is whole\. To try again: ds9 rm ds9-a --force --cloud, then run the move again\.$/.test(e.message)
       && e.leftBehind.join() === both.join());
     assert.equal(order.some(o => o.endsWith(".remove")), false);
     assert.equal(order.includes("cloud.stop"), false);
@@ -255,14 +336,14 @@ test("a failure after the move removes neither copy and names both", async () =>
   cloud.fail.restore = new Error("sbx: 500");
   const { move } = setUp("local");
   await assert.rejects(move({ to: "cloud" }), (e: Ds9Error) => /ds9-a is now in the cloud, but putting its network rules back failed: sbx: 500/.test(e.message)
-    && e.message.endsWith("The copy on the laptop was not removed.") && e.leftBehind.join() === "local sandbox ds9-a,cloud sandbox ds9-a");
+    && e.message.endsWith("The copy on the laptop was not removed, and it is whole. To try again: ds9 rm ds9-a --force --cloud, then run the move again.") && e.leftBehind.join() === "local sandbox ds9-a,cloud sandbox ds9-a");
   assert.equal(order.includes("local.remove"), false); assert.equal(order.includes("cloud.remove"), false);
 
   // An unpack that fails is one too.
   fresh();
   parts.settle = async () => { throw new Ds9Error("carry", "could not unpack the Claude folders in ds9-a: tar: bad", { leftBehind: ["/home/agent/.ds9/carry/claude.tgz"] }); };
   await assert.rejects(setUp("cloud").move({ to: "local" }), (e: Ds9Error) => e.step === "move"
-    && e.message === "ds9-a is now on the laptop, but putting its session transcripts back failed: could not unpack the Claude folders in ds9-a: tar: bad. The copy in the cloud was not removed."
+    && e.message === "ds9-a is now on the laptop, but putting its session transcripts back failed: could not unpack the Claude folders in ds9-a: tar: bad. The copy in the cloud was not removed, and it is whole. To try again: ds9 rm ds9-a --force --local, then run the move again."
     && e.leftBehind.join() === both.join());
   assert.equal(order.some(o => o.endsWith(".remove")), false);
 });
@@ -270,7 +351,7 @@ test("a failure after the move removes neither copy and names both", async () =>
 test("an arrival that is not listed in 120 seconds is a failure after the move", async () => {
   runner = new FakeRunner([[["sbx", "move"], { code: 0 }]]);
   const { move } = setUp("local");
-  await assert.rejects(move({ to: "cloud" }), (e: Ds9Error) => e.message === "ds9-a is now in the cloud, but finding it failed: it was not listed after 120 seconds. The copy on the laptop was not removed."
+  await assert.rejects(move({ to: "cloud" }), (e: Ds9Error) => e.message === "ds9-a is now in the cloud, but finding it failed: it was not listed after 120 seconds. The copy on the laptop was not removed, and it is whole. To try again: ds9 rm ds9-a --force --cloud, then run the move again."
     && e.leftBehind.join() === both.join());
   assert.equal(order.filter(o => o === "cloud.list").length, 1 + 25);
   assert.equal(order.filter(o => o === "sleep").length, 24);
@@ -353,6 +434,6 @@ test("the after hook runs on the arrival, after the rules and before the source 
   // A hook that fails is a failure after the move.
   fresh();
   await assert.rejects(setUp("local", { after: async () => { throw new Error("no key"); } }).move({ to: "cloud" }),
-    (e: Ds9Error) => e.message === "ds9-a is now in the cloud, but setting up its layers failed: no key. The copy on the laptop was not removed." && e.leftBehind.length === 2);
+    (e: Ds9Error) => e.message === "ds9-a is now in the cloud, but setting up its layers failed: no key. The copy on the laptop was not removed, and it is whole. To try again: ds9 rm ds9-a --force --cloud, then run the move again." && e.leftBehind.length === 2);
   assert.equal(order.includes("local.remove"), false);
 });

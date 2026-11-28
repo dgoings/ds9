@@ -396,12 +396,37 @@ test("a backup for a move names the move, takes loose files in its stride, and s
   local.calls = [];
   const pushFails = [
     discover(REPO), worktrees(REPO, [REPO, "feature"]), defaultIsMain(REPO), dirty(REPO),
-    ok(git(REPO, "add", "-A")), ok(git(REPO, "commit", "-m", "ds9: WIP before moving to the laptop")),
+    ok(git(REPO, "add", "-A")), ok(git(REPO, "commit", "-m", "ds9: WIP before moving to the cloud")),
     fail(git(REPO, "push", "-u", "origin", "feature"), "remote: permission denied\n"),
   ];
   script(pushFails);
-  await assert.rejects(backUp(box, { move: "local" }), (e: Ds9Error) => e.step === "backup"
-    && e.message === `could not push ${REPO}: remote: permission denied. Nothing was moved. Fix that and retry.`);
+  await assert.rejects(backUp(box, { move: "cloud" }), (e: Ds9Error) => e.step === "backup"
+    && e.message === `could not push ${REPO}: remote: permission denied. Nothing was moved. Fix that and retry, or run the move with --no-backup: the files travel with the sandbox.`);
   assertRan(pushFails);
   assert.equal(removed(), false);
+});
+
+test("a backup in the cloud for a move back says a moved sandbox can't push from there", async () => {
+  const cloud = new FakeBackend("cloud");
+  cloud.boxes = [{ name: "ds9-a", where: "cloud", id: "sandboxes/ds9-a", status: "running" }];
+  const box = await makeDs9({ cloud }).get("ds9-a", "cloud");
+  cloud.execAnswers = [{ exitCode: 0, stdout: `${REPO}\n`, stderr: "" }, { exitCode: 1, stdout: "", stderr: "fatal: not a git repository" }];
+  await assert.rejects(backUp(box, { move: "local" }), (e: Ds9Error) => e.step === "backup" && e.message ===
+    `git worktree failed in ${REPO}: fatal: not a git repository. A sandbox that was moved to the cloud has no GitHub secret, so it can't push from there. ` +
+    "Nothing was moved. Fix that and retry, or run the move with --no-backup: the files travel with the sandbox.");
+});
+// The state the fakes never built: a stopped laptop copy with a cloud copy of the same name. `ds9 rm --local` chose the laptop
+// copy, so the backup starts it, where `ds9 start` would refuse.
+test("a stopped laptop copy with a cloud copy of its name is started for its backup, and only it is removed", async () => {
+  local.boxes = [{ name: "ds9-a", where: "local", id: "ds9-a", status: "stopped", createdAt: "2026-11-28T12:00:00Z" }];
+  const cloud = new FakeBackend("cloud");
+  cloud.boxes = [{ name: "ds9-a", where: "cloud", id: "sandboxes/ds9-a", status: "running", createdAt: "2026-11-28T10:00:00Z" }];
+  const ds9 = makeDs9({ local, cloud });
+  const box = await ds9.get("ds9-a", "local");
+  await assert.rejects(box.resume(), /was moved to the cloud/);
+  script([discover()]);
+  assert.deepEqual(await box.remove(), { name: "ds9-a", removed: true, backedUp: [], skipped: [] });
+  assert.deepEqual(local.calls.filter(c => c[0] !== "list").map(c => c[0]), ["start", "exec", "remove"]);
+  assert.deepEqual(cloud.boxes.map(b => b.where), ["cloud"]);
+  assert.equal(cloud.calls.some(c => c[0] === "remove" || c[0] === "start"), false);
 });

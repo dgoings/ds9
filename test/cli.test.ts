@@ -711,7 +711,11 @@ for (const bad of [["move"], ["move", "ds9-a"], ["move", "ds9-a", "--to", "mars"
     assert.equal(await main(bad, t), 2);
     assert.deepEqual([t.ds9.got, t.ds9.moves], [[], []]);
   });
-test("the usage names move", () => { assert.match(USAGE, /\n {2}ds9 move <box> --to cloud\|local \[--ttl 8h\]\n/); });
+test("move --no-backup asks for no backup", async () => {
+  assert.equal(await main(["move", "ds9-a", "--to", "local", "--no-backup"], t), 0);
+  assert.deepEqual(t.ds9.moves, [{ to: "local", backup: false }]);
+});
+test("the usage names move", () => { assert.match(USAGE, /\n {2}ds9 move <box> --to cloud\|local \[--ttl 8h\] \[--no-backup\]\n/); });
 
 test("sweep prints one line per action, the failures and the warnings", async () => {
   t.ds9.swept = { actions: [{ kind: "stop", name: "ds9-a-aaaaa", where: "local", reason: "idle 5h (limit 4h)", done: true }, { kind: "remove-source", name: "ds9-b-bbbbb", where: "local", reason: "left by a move", done: false, error: "busy" }], warnings: ["w"] };

@@ -24,6 +24,11 @@ const reason = (e: unknown): string => (e instanceof Error ? e.message : String(
 const trim = (text: string): string => text.replace(/[.\s]+$/, "");
 const at = (w: Where): string => (w === "cloud" ? "in the cloud" : "on the laptop");
 const flag = (w: Where): string => (w === "cloud" ? "--cloud" : "--local");
+// True when a was made before b, both times known. A sandbox that arrives by a move is made then.
+function olderThan(a: BoxInfo, b: BoxInfo): boolean {
+  const [x, y] = [a.createdAt, b.createdAt].map(t => (t === undefined ? NaN : Date.parse(t)));
+  return !Number.isNaN(x!) && !Number.isNaN(y!) && x! < y!;
+}
 
 // The runs that are running now, with the session of each agent run.
 async function running(box: Box): Promise<MoveReport["interrupted"]> {
@@ -67,10 +72,13 @@ export function makeMover(deps: {
     try { twin = (await there.list()).find(b => b.name === name); } catch (e) {
       throw new Ds9Error("move", `can't list ${to} sandboxes (${reason(e)}), so nothing was moved`, { cause: e });
     }
-    // 4. A sandbox of that name runs there.
-    if (twin?.status === "running") {
-      throw new Ds9Error("move", `${name} also exists ${at(to)} and is running. Remove one of them first: ds9 rm ${name} ${flag(to)}`);
-    }
+    // 4. A sandbox of that name there. Only a stopped copy made before this one is what an earlier move left, and may be
+    // cleared: a laptop sandbox reads stopped whenever it is idle, so "not running" alone says nothing.
+    const clearable = (far: BoxInfo): boolean => far.status === "stopped" && olderThan(far, box.info);
+    const refusal = (far: BoxInfo): string => far.status === "running"
+      ? `${name} also exists ${at(to)} and is running. Remove one of them first: ds9 rm ${name} ${flag(to)}`
+      : `${name} also exists ${at(to)} (${far.status}), and ds9 can't tell that it is an older copy, so it is not removed. Remove the one you don't want first: ds9 rm ${name} --local, or ds9 rm ${name} --cloud`;
+    if (twin !== undefined && !clearable(twin)) throw new Ds9Error("move", refusal(twin));
 
     // 5. Runs. They are only noted: the move is what stops them.
     let interrupted: MoveReport["interrupted"] = [];
@@ -80,8 +88,9 @@ export function makeMover(deps: {
       }
     }
 
-    // 6. Back up. A stopped sandbox is started for it.
-    const { backedUp, skipped } = await parts.backUp(box, { move: to });
+    // 6. Back up, unless asked not to. A stopped sandbox is started for it.
+    if (opts.backup === false) warnings.push("not backed up before the move, as asked");
+    const { backedUp, skipped } = opts.backup === false ? { backedUp: [], skipped: [] } : await parts.backUp(box, { move: to });
 
     // 7. Rules, read from outside.
     let rules: Rules | undefined;
@@ -94,13 +103,25 @@ export function makeMover(deps: {
     const before = await parts.transcripts(box);
     const packed = await parts.pack(box);
 
-    // 9. Clear the far side: a sandbox of that name there that is not running is what an earlier move left.
+    // 9. Clear the far side of the older copy step 4 found, listed again first: minutes have passed. From here on every
+    // failure says it was removed.
+    let cleared = false;
     if (twin !== undefined) {
-      try { await there.remove(name); } catch (e) {
-        throw new Ds9Error("move", `couldn't remove the ${twin.status} ${name} ${at(to)}, which an earlier move left (${reason(e)}), so nothing was moved`, { cause: e });
+      let far: BoxInfo | undefined;
+      try { far = (await there.list()).find(b => b.name === name); } catch (e) {
+        throw new Ds9Error("move", `can't list ${to} sandboxes (${reason(e)}), so nothing was moved`, { cause: e });
       }
-      warnings.push(`removed an older copy of ${name} ${at(to)}, left by an earlier move`);
+      if (far !== undefined) {
+        if (!clearable(far)) throw new Ds9Error("move", `${refusal(far)}. Nothing was moved.`);
+        try { await there.remove(name); } catch (e) {
+          throw new Ds9Error("move", `couldn't remove the ${far.status} ${name} ${at(to)}, which an earlier move left (${reason(e)}), so nothing was moved`, { cause: e });
+        }
+        cleared = true;
+        warnings.push(`removed an older copy of ${name} ${at(to)}, left by an earlier move`);
+      }
     }
+    const fail = (message: string, o: { command?: string; leftBehind?: string[]; cause?: unknown } = {}): Ds9Error =>
+      new Ds9Error("move", cleared ? `${message} An older copy of ${name} ${at(to)}, left by an earlier move, was removed first.` : message, o);
 
     // 10. Move.
     const argv = ["sbx", "move", name, "--to", to, "-f", "--name", name, ...(to === "cloud" ? ["--ttl", ttl, "--on-timeout", "stop"] : [])];
@@ -120,16 +141,17 @@ export function makeMover(deps: {
       let arrived: boolean | undefined;
       try { arrived = (await there.list()).some(b => b.name === name); } catch { arrived = undefined; }
       if (arrived === false && !failure.timedOut) {
-        throw new Ds9Error("move", `sbx could not move ${name}: ${trim(failure.detail)}. Nothing was moved.`, { command });
+        throw fail(`sbx could not move ${name}: ${trim(failure.detail)}. Nothing was moved.`, { command });
       }
-      throw new Ds9Error("move", `sbx move did not finish cleanly: ${trim(failure.detail)}. The move may have happened. Check: ds9 ls`,
+      throw fail(`sbx move did not finish cleanly: ${trim(failure.detail)}. The move may have happened. Check: ds9 ls`,
         { command, leftBehind: both });
     }
 
-    // After the move a failure removes nothing, and names both copies.
+    // After the move a failure removes nothing, names both copies, and says how to try again.
+    const again = `To try again: ds9 rm ${name} --force ${flag(to)}, then run the move again.`;
     const after = async <T>(step: string, fn: () => Promise<T>): Promise<T> => {
       try { return await fn(); } catch (e) {
-        throw new Ds9Error("move", `${name} is now ${at(to)}, but ${step} failed: ${trim(reason(e))}. The copy ${at(from)} was not removed.`,
+        throw fail(`${name} is now ${at(to)}, but ${step} failed: ${trim(reason(e))}. The copy ${at(from)} was not removed, and it is whole. ${again}`,
           { leftBehind: both, cause: e });
       }
     };
@@ -178,7 +200,7 @@ export function makeMover(deps: {
     if (arrivedOpen) {
       let stopped = "It was stopped";
       try { await there.stop(name); } catch (e) { stopped = `It could not be stopped (${trim(reason(e))})`; }
-      throw new Ds9Error("move", `${name} was restricted and arrived open ${at(to)}. ${stopped}, and the copy ${at(from)} was not removed.`, { leftBehind: both });
+      throw fail(`${name} was restricted and arrived open ${at(to)}. ${stopped}, and the copy ${at(from)} was not removed. ${again}`, { leftBehind: both });
     }
 
     // 14. Layers.

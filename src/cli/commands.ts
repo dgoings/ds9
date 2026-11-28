@@ -423,7 +423,7 @@ const agent: Command = {
 
 // The sandbox is on the other side from --to.
 const move: Command = {
-  options: { to: { type: "string" }, ttl: { type: "string" }, ...json },
+  options: { to: { type: "string" }, ttl: { type: "string" }, "no-backup": { type: "boolean" }, ...json },
   plan: p => {
     const name = box(p);
     const to = oneOf(p.values, "to", ["cloud", "local"] as const);
@@ -432,7 +432,7 @@ const move: Command = {
     if (ttl !== undefined && to === "local") throw new UsageError("--ttl is for a move to the cloud");
     return async ds9 => {
       const b = await ds9.get(name, to === "cloud" ? "local" : "cloud");
-      const { report } = await b.move({ to, ...(ttl === undefined ? {} : { ttl }) });
+      const { report } = await b.move({ to, ...(ttl === undefined ? {} : { ttl }), ...(flag(p.values, "no-backup") ? { backup: false } : {}) });
       out(p.io, p.values, report, moved(report));
       if (!flag(p.values, "json")) for (const r of report.interrupted) p.io.stderr(stoppedLine(report, r));
       warn(p.io, p.values, report.warnings);

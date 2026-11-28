@@ -7,7 +7,8 @@ import type { Backend, BoxInfo, ExecOptions, ExecResult, NetworkEntry, Where } f
 
 export const WORKDIR = "/home/agent/workspace";
 
-export interface MoveOptions { to: Where; ttl?: string } // ttl: the cloud time limit, "8h" unless given. Only for a move to the cloud.
+// ttl: the cloud time limit, "8h" unless given. Only for a move to the cloud. backup: false skips the backup before the move.
+export interface MoveOptions { to: Where; ttl?: string; backup?: boolean }
 export interface MoveReport {
   name: string; from: Where; to: Where;
   backedUp: string[]; skipped: string[];
@@ -117,9 +118,11 @@ export class Box {
 
   stop(): Promise<void> { return this.backend.stop(this.info.name); }
 
-  async resume(): Promise<void> {
+  // A local sandbox with a cloud copy of its name is refused: that one is the copy to start. `chosen` is for a caller that has
+  // already chosen this copy (the backup before a removal or a move), and starts it all the same.
+  async resume(opts: { chosen?: boolean } = {}): Promise<void> {
     const name = this.info.name;
-    if (this.info.where === "local" && this.cloud !== undefined) {
+    if (this.info.where === "local" && this.cloud !== undefined && opts.chosen !== true) {
       let twins: BoxInfo[];
       try { twins = await this.cloud.list(); } catch (e) {
         throw new Ds9Error("start", `can't list cloud sandboxes (${(e as Error).message}), so ds9 can't tell whether local ${name} was moved to cloud. It isn't started: fix the cloud sign-in and run \`ds9 start ${name} --local\` again.`, { cause: e });
