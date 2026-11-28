@@ -1,5 +1,6 @@
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
+import { backUp } from "../src/backup.ts";
 import { makeDs9 } from "../src/core.ts";
 import { Ds9Error } from "../src/errors.ts";
 import type { BoxInfo, ExecOptions, ExecResult } from "../src/types.ts";
@@ -375,4 +376,32 @@ test("a working folder that is itself a checkout keeps its files to its own back
   script(steps);
   assert.deepEqual((await box.remove()).backedUp, [WORKDIR]);
   assertRan(steps);
+});
+
+test("a backup for a move names the move, takes loose files in its stride, and says nothing was moved when it fails", async () => {
+  const box = await sandbox();
+  const a = `${WORKDIR}/a`;
+  const steps = [
+    discoverIn([a], ["a", "notes.txt"]), worktrees(a, [a, "feature"]), defaultIsMain(a), dirty(a),
+    ok(git(a, "add", "-A")), ok(git(a, "commit", "-m", "ds9: WIP before moving to the cloud")), push(a, "feature"),
+  ];
+  script(steps);
+  assert.deepEqual(await backUp(box, { move: "cloud" }), { backedUp: [a], skipped: [] });
+  assertRan(steps);
+
+  local.calls = [];
+  script([discoverIn([], ["notes.txt"])]); // loose files alone: nothing to push, and no refusal
+  assert.deepEqual(await backUp(box, { move: "local" }), { backedUp: [], skipped: [] });
+
+  local.calls = [];
+  const pushFails = [
+    discover(REPO), worktrees(REPO, [REPO, "feature"]), defaultIsMain(REPO), dirty(REPO),
+    ok(git(REPO, "add", "-A")), ok(git(REPO, "commit", "-m", "ds9: WIP before moving to the laptop")),
+    fail(git(REPO, "push", "-u", "origin", "feature"), "remote: permission denied\n"),
+  ];
+  script(pushFails);
+  await assert.rejects(backUp(box, { move: "local" }), (e: Ds9Error) => e.step === "backup"
+    && e.message === `could not push ${REPO}: remote: permission denied. Nothing was moved. Fix that and retry.`);
+  assertRan(pushFails);
+  assert.equal(removed(), false);
 });

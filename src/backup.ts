@@ -1,7 +1,7 @@
 // Push a sandbox's unsaved Git work before something destroys it. Every Git command runs inside the sandbox.
 import type { Box } from "./box.ts";
 import { Ds9Error } from "./errors.ts";
-import type { ExecResult } from "./types.ts";
+import type { ExecResult, Where } from "./types.ts";
 
 export interface BackupReport { backedUp: string[]; skipped: string[] } // checkout paths
 
@@ -21,21 +21,24 @@ interface Checkout { path: string; branch?: string } // no branch: a detached HE
 const reason = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 const commandOf = (e: unknown): { command?: string } => (e instanceof Ds9Error && e.command !== undefined ? { command: e.command } : {});
 
-export async function backUp(box: Box): Promise<BackupReport> {
+// For a move, files outside a checkout are no refusal: they travel with the sandbox.
+export async function backUp(box: Box, why?: { move: Where }): Promise<BackupReport> {
   const name = box.info.name;
+  const message = why === undefined ? MESSAGE : `ds9: WIP before moving to ${why.move === "cloud" ? "the cloud" : "the laptop"}`;
   try {
     if (box.info.status === "stopped" || box.info.status === "stopping") await start(box);
     const report: BackupReport = { backedUp: [], skipped: [] };
-    for (const checkout of await checkouts(box)) {
-      const pushed = await backUpCheckout(box, checkout);
+    for (const checkout of await checkouts(box, why === undefined)) {
+      const pushed = await backUpCheckout(box, checkout, message);
       (pushed ? report.backedUp : report.skipped).push(checkout.path);
     }
     return report;
   } catch (e) {
     const what = e instanceof Ds9Error && e.step === "backup" ? e.message : `could not back up ${name}: ${reason(e)}`;
-    throw new Ds9Error("backup",
-      `${what.replace(/[.\s]+$/, "")}. Nothing was removed. Fix that and retry, or run \`ds9 rm ${name} --force\`, which loses unsaved work.`,
-      { ...commandOf(e), cause: e });
+    const next = why === undefined
+      ? `Nothing was removed. Fix that and retry, or run \`ds9 rm ${name} --force\`, which loses unsaved work.`
+      : "Nothing was moved. Fix that and retry.";
+    throw new Ds9Error("backup", `${what.replace(/[.\s]+$/, "")}. ${next}`, { ...commandOf(e), cause: e });
   }
 }
 
@@ -65,8 +68,8 @@ const git = (box: Box, path: string, ...args: string[]): Promise<string> =>
 
 // Every checkout under HOME: each repo's worktrees, each one once. Repos are the folders under HOME
 // and under the working folder, no deeper. Files in the working folder outside a checkout can't be
-// backed up (an upload is not a checkout in the sandbox), so they refuse the backup.
-async function checkouts(box: Box): Promise<Checkout[]> {
+// backed up (an upload is not a checkout in the sandbox), so they refuse the backup when `looseRefused`.
+async function checkouts(box: Box, looseRefused: boolean): Promise<Checkout[]> {
   const listing = (await must(box, ["sh", "-c", FIND_REPOS], `could not look for checkouts in ${box.info.name}`)).split("\n").filter(line => line !== "");
   const found = new Map<string, Checkout>();
   const repos = listing.filter(line => !line.startsWith(ENTRY));
@@ -83,7 +86,7 @@ async function checkouts(box: Box): Promise<Checkout[]> {
       if (!found.has(path)) found.set(path, checkout);
     }
   }
-  if (!found.has(WORKDIR) && entries.some(entry => !found.has(`${WORKDIR}/${entry}`))) {
+  if (looseRefused && !found.has(WORKDIR) && entries.some(entry => !found.has(`${WORKDIR}/${entry}`))) {
     throw new Ds9Error("backup", `${box.info.name}'s working folder has files that are not in a Git checkout (an uploaded folder is not one), so they can't be backed up. Copy out what you need`);
   }
   return [...found.values()];
@@ -99,7 +102,7 @@ function parseWorktrees(porcelain: string): Checkout[] {
 }
 
 // True if it pushed the checkout, false if there was nothing to back up.
-async function backUpCheckout(box: Box, { path, branch }: Checkout): Promise<boolean> {
+async function backUpCheckout(box: Box, { path, branch }: Checkout, message: string): Promise<boolean> {
   let target = branch;
   if (target === undefined || target === await defaultBranch(box, path)) {
     // The default branch is never committed to or pushed: changes, and commits
@@ -110,7 +113,7 @@ async function backUpCheckout(box: Box, { path, branch }: Checkout): Promise<boo
   }
   if (await isDirty(box, path)) {
     await git(box, path, "add", "-A");
-    await git(box, path, "commit", "-m", MESSAGE);
+    await git(box, path, "commit", "-m", message);
   } else if (!await isUnpushed(box, path, target)) {
     return false;
   }

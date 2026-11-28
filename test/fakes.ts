@@ -141,7 +141,11 @@ export class FakeBackend implements Backend {
     return answer ?? { exitCode: 0, stdout: "", stderr: "" };
   }
   async rules(name: string): Promise<Rules | undefined> { this.note("rules", name); return this.ruleSet; }
-  async restore(name: string, rules: Rules): Promise<void> { this.note("restore", name, rules); }
+  // Like sbx's allow, putting rules back only ever opens a sandbox: it never closes one.
+  async restore(name: string, rules: Rules): Promise<void> {
+    this.note("restore", name, rules);
+    if (rules.open) for (const b of this.boxes) if (b.name === name) b.network = "open";
+  }
   async spawn(name: string, argv: string[], opts?: SpawnOptions): Promise<void> { this.note("spawn", name, argv, opts); }
   async readFile(name: string, path: string): Promise<Uint8Array> {
     this.note("readFile", name, path);

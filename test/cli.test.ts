@@ -7,7 +7,7 @@ import { interruptHandler, interruptible, main, type Io } from "../src/cli/main.
 import { claudeToken, dockerCredentials } from "../src/cli/credentials.ts";
 import type { AgentMessage, AgentOptions, AgentStatus } from "../src/agent.ts";
 import { Ds9Error } from "../src/errors.ts";
-import type { Box } from "../src/box.ts";
+import type { Box, MoveOptions, MoveReport } from "../src/box.ts";
 import type { CreateOptions, Ds9, RunOptions, RunOutcome } from "../src/core.ts";
 import type { BoxInfo, ExecOptions, ExecResult, NetworkEntry, Where } from "../src/types.ts";
 import { makeDs9 } from "../src/core.ts";
@@ -54,6 +54,9 @@ class FakeDs9 {
   blockedFails = false;
   reachedAnswer: NetworkEntry[] = [];
   listed: { boxes: BoxInfo[]; warnings: string[] } = { boxes: [], warnings: [] };
+  moved: MoveReport = { name: "ds9-x", from: "local", to: "cloud", backedUp: [], skipped: [], interrupted: [], warnings: [] };
+  moves: MoveOptions[] = [];
+  moveFails: Error | undefined;
 
   private box(info: BoxInfo): Box {
     const self = this;
@@ -69,6 +72,11 @@ class FakeDs9 {
       agentRun: async (id?: string) => { self.agentRunIds.push(id); return self.fakeRun; },
       stop: async () => { self.stopped.push(info.name); self.status = "stopped"; },
       resume: async () => { self.started.push(info.name); self.status = "running"; },
+      move: async (o: MoveOptions) => {
+        if (self.moveFails) throw self.moveFails;
+        self.moves.push(o);
+        return { box: self.box({ ...info, where: o.to }), report: self.moved };
+      },
       remove: async (opts?: { force?: boolean }) => { self.removed.push(opts); return { name: info.name, removed: true, backedUp: ["/w"], skipped: [] }; },
     } as unknown as Box;
   }
@@ -611,3 +619,35 @@ test("the Claude token comes from the environment, then the keychain, then nothi
   assert.equal(linux.calls.length, 0);
   assert.equal(await claudeToken({}, async () => { throw new Error("no security"); }, "darwin"), undefined);
 });
+test("move finds the sandbox on the other side from --to and prints how to resume", async () => {
+  t.ds9.moved = { name: "ds9-a", from: "local", to: "cloud", backedUp: ["/home/agent/workspace"], skipped: [], interrupted: [{ run: "r1", kind: "agent", sessionId: "s-1" }], warnings: ["w"] };
+  assert.equal(await main(["move", "ds9-a", "--to", "cloud"], t), 0); assert.deepEqual(t.ds9.got[0], ["ds9-a", "local"]);
+  assert.equal(t.out, "Moved ds9-a to the cloud.\nBacked up: /home/agent/workspace\n");
+  assert.equal(t.err, 'ds9: stopped agent run r1. Resume it: ds9 agent ds9-a --cloud --resume s-1 "<what to do next>"\nds9: warning: w\n');
+  assert.deepEqual(t.ds9.moves, [{ to: "cloud" }]);
+});
+test("move to the laptop passes no --cloud, and a run without a session says it was stopped", async () => {
+  t.ds9.moved = { name: "ds9-a", from: "cloud", to: "local", backedUp: [], skipped: ["/home/agent/workspace"], interrupted: [{ run: "p1", kind: "process" }, { run: "r2", kind: "agent", sessionId: "s-2" }, { run: "r3", kind: "agent" }], warnings: [] };
+  assert.equal(await main(["move", "ds9-a", "--to", "local"], t), 0); assert.deepEqual(t.ds9.got[0], ["ds9-a", "cloud"]);
+  assert.equal(t.out, "Moved ds9-a to the laptop.\n");
+  assert.equal(t.err, 'ds9: stopped run p1\nds9: stopped agent run r2. Resume it: ds9 agent ds9-a --resume s-2 "<what to do next>"\nds9: stopped run r3\n');
+});
+test("move --ttl is passed on, and --json prints the report", async () => {
+  t.ds9.moved = { name: "ds9-a", from: "local", to: "cloud", backedUp: [], skipped: [], interrupted: [{ run: "r1", kind: "agent", sessionId: "s-1" }], warnings: ["w"] };
+  assert.equal(await main(["move", "ds9-a", "--to", "cloud", "--ttl", "2h", "--json"], t), 0);
+  assert.deepEqual(t.ds9.moves, [{ to: "cloud", ttl: "2h" }]);
+  assert.deepEqual(JSON.parse(t.out), t.ds9.moved);
+  assert.equal(t.out.trim().includes("\n"), false);
+  assert.equal(t.err, "");
+});
+test("a failed move prints what it left behind", async () => {
+  t.ds9.moveFails = new Ds9Error("move", "ds9-a is now in the cloud, but putting its network rules back failed: 500. The copy on the laptop was not removed.", { leftBehind: ["local sandbox ds9-a", "cloud sandbox ds9-a"] });
+  assert.equal(await main(["move", "ds9-a", "--to", "cloud"], t), 1);
+  assert.equal(t.err, "ds9 move: ds9-a is now in the cloud, but putting its network rules back failed: 500. The copy on the laptop was not removed.\nLeft behind: local sandbox ds9-a, cloud sandbox ds9-a\n");
+});
+for (const bad of [["move"], ["move", "ds9-a"], ["move", "ds9-a", "--to", "mars"], ["move", "ds9-a", "--to", "local", "--ttl", "2h"], ["move", "ds9-a", "b", "--to", "cloud"]])
+  test(`usage error: ds9 ${bad.join(" ")}`, async () => {
+    assert.equal(await main(bad, t), 2);
+    assert.deepEqual([t.ds9.got, t.ds9.moves], [[], []]);
+  });
+test("the usage names move", () => { assert.match(USAGE, /\n {2}ds9 move <box> --to cloud\|local \[--ttl 8h\]\n/); });

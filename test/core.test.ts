@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { makeDs9, type Ds9 } from "../src/core.ts";
 import { createDs9 } from "../src/index.ts";
 import { Ds9Error } from "../src/errors.ts";
+import { Box, type MoveOptions, type MoveReport } from "../src/box.ts";
 import type { BoxInfo, CreateSpec, ExecOptions, Where } from "../src/types.ts";
 import { FakeBackend, FakeRunner } from "./fakes.ts";
 
@@ -202,4 +203,32 @@ test("a Box gets the sign-in check from Deps", async () => {
   const box = await makeDs9({ local, claudeSignIn: async () => true }).get("ds9-a");
   await assert.rejects(box.agent({ prompt: "p", token: "t" }), /sbx secret rm anthropic/);
   assert.equal(local.calls.some(c => c[0] === "spawn"), false);
+});
+test("box.move without a mover is refused, and with one returns a Box on the other side", async () => {
+  local.boxes = [info("ds9-a", "local", "running")];
+  const box = await ds9.get("ds9-a");
+  await assert.rejects(box.move({ to: "cloud" }), (e: Ds9Error) => e.step === "move" && e.message === "a move runs on a laptop with sbx");
+
+  const report: MoveReport = { name: "ds9-a", from: "local", to: "cloud", backedUp: [], skipped: [], interrupted: [], warnings: [] };
+  const asked: [string, MoveOptions][] = [];
+  const mover = makeDs9({
+    local, cloud,
+    move: async (b, o) => { asked.push([b.info.name, o]); return { info: info("ds9-a", "cloud", "running"), report }; },
+  });
+  const moved = await (await mover.get("ds9-a")).move({ to: "cloud", ttl: "2h" });
+  assert.deepEqual(asked, [["ds9-a", { to: "cloud", ttl: "2h" }]]);
+  assert.equal(moved.report, report);
+  assert.ok(moved.box instanceof Box);
+  assert.equal(moved.box.info.where, "cloud");
+  // The new Box works on the cloud backend, and can move again.
+  await moved.box.exec(["true"]);
+  assert.deepEqual(cloud.calls.at(-1), ["exec", "ds9-a", ["true"], { cwd: "/home/agent/workspace" }]);
+  await moved.box.move({ to: "local" });
+  assert.deepEqual(asked[1], ["ds9-a", { to: "local" }]);
+});
+test("createDs9 gives a Box the mover, which needs the cloud", async () => {
+  const fake = new FakeRunner();
+  const box = await createDs9({ runner: fake.run }).create({ where: "local", name: "ds9-a" });
+  await assert.rejects(box.move({ to: "cloud" }), (e: Ds9Error) => e.step === "move" && e.message === "the cloud isn't set up, and a move needs the Docker token");
+  assert.equal(fake.calls.some(c => c.argv[1] === "move"), false);
 });

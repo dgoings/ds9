@@ -1,4 +1,4 @@
-import { Box, WORKDIR } from "./box.ts";
+import { Box, WORKDIR, type BoxTools, type MoveOptions, type MoveReport } from "./box.ts";
 import { Ds9Error } from "./errors.ts";
 import { generateName, validateName } from "./names.ts";
 import { allowHost, hostName, LAPTOP, parseDuration } from "./units.ts";
@@ -32,6 +32,8 @@ export interface Deps {
   saveAllow?: (dir: string, hosts: string[]) => Promise<{ added: string[]; project: Project }>;
   // True when sbx on this laptop holds a stored Claude sign-in.
   claudeSignIn?: () => Promise<boolean>;
+  // Moves a sandbox to the other side. makeDs9 turns the arrival's info into a Box.
+  move?: (box: Box, opts: MoveOptions) => Promise<{ info: BoxInfo; report: MoveReport }>;
 }
 export interface Ds9 {
   create(options: CreateOptions): Promise<Box>;
@@ -113,9 +115,14 @@ export function makeDs9(deps: Deps): Ds9 {
     }
     return backend;
   };
+  const tools: BoxTools = {};
+  if (deps.claudeSignIn !== undefined) tools.claudeSignIn = deps.claudeSignIn;
+  if (deps.move !== undefined) {
+    const move = deps.move;
+    tools.move = async (b, opts) => { const { info, report } = await move(b, opts); return { box: box(info), report }; };
+  }
   const box = (info: BoxInfo, warnings: string[] = []): Box =>
-    new Box(info, info.where === "local" ? deps.local! : deps.cloud!, deps.cloud, warnings,
-      deps.claudeSignIn === undefined ? {} : { claudeSignIn: deps.claudeSignIn });
+    new Box(info, info.where === "local" ? deps.local! : deps.cloud!, deps.cloud, warnings, tools);
 
   const create = (options: CreateOptions): Promise<Box> => make(options, false);
 

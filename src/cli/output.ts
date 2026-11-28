@@ -1,5 +1,5 @@
 import type { Ds9Error } from "../errors.ts";
-import type { RemoveReport } from "../box.ts";
+import type { MoveReport, RemoveReport } from "../box.ts";
 import type { BoxInfo, NetworkEntry } from "../types.ts";
 
 export const USAGE = `Usage: ds9 <command> [flags]
@@ -19,6 +19,7 @@ export const USAGE = `Usage: ds9 <command> [flags]
   ds9 agent <box> "<prompt>" [--model M] [--effort E] [--resume ID] [--permission-mode P] [--cwd DIR] [--ttl 8h] [--detach] [--cloud]
   ds9 agent status <box> [run] [--cloud]
   ds9 agent attach <box> [run] [--cloud]
+  ds9 move <box> --to cloud|local [--ttl 8h]
 
 Every command takes --json.
 `;
@@ -69,6 +70,16 @@ export function removed(report: RemoveReport): string {
   return `Removed ${report.name}\n` +
     report.backedUp.map(p => `Pushed unsaved work in ${p}\n`).join("") +
     report.skipped.map(p => `Nothing pushed for ${p}\n`).join("");
+}
+
+export function moved(report: MoveReport): string {
+  return `Moved ${report.name} to ${report.to === "cloud" ? "the cloud" : "the laptop"}.\n` + report.backedUp.map(p => `Backed up: ${p}\n`).join("");
+}
+
+// A run the move stopped, and how to go on with it where the sandbox is now.
+export function stoppedLine(report: MoveReport, run: MoveReport["interrupted"][number]): string {
+  if (run.kind !== "agent" || run.sessionId === undefined) return `ds9: stopped run ${run.run}\n`;
+  return `ds9: stopped agent run ${run.run}. Resume it: ds9 agent ${report.name}${report.to === "cloud" ? " --cloud" : ""} --resume ${run.sessionId} "<what to do next>"\n`;
 }
 
 export function errorJson(e: Ds9Error): string {

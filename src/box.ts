@@ -3,12 +3,23 @@ import { backUp } from "./backup.ts";
 import { Ds9Error } from "./errors.ts";
 import { allowHost, hostName, LAPTOP, parseDuration } from "./units.ts";
 import { getProc, listProcs, RUNS, startProc, type Proc, type ProcInfo, type StartOptions, type Target } from "./runs.ts";
-import type { Backend, BoxInfo, ExecOptions, ExecResult, NetworkEntry } from "./types.ts";
+import type { Backend, BoxInfo, ExecOptions, ExecResult, NetworkEntry, Where } from "./types.ts";
 
 export const WORKDIR = "/home/agent/workspace";
 
+export interface MoveOptions { to: Where; ttl?: string } // ttl: the cloud time limit, "8h" unless given. Only for a move to the cloud.
+export interface MoveReport {
+  name: string; from: Where; to: Where;
+  backedUp: string[]; skipped: string[];
+  interrupted: { run: string; kind: "process" | "agent"; sessionId?: string }[]; // the runs the move stopped
+  warnings: string[];
+}
+
 // What a Box can ask of the laptop. Each is left out where the entry has no laptop to ask.
-export interface BoxTools { claudeSignIn?: () => Promise<boolean> }
+export interface BoxTools {
+  claudeSignIn?: () => Promise<boolean>;
+  move?: (box: Box, opts: MoveOptions) => Promise<{ box: Box; report: MoveReport }>;
+}
 
 const DEFAULT_TTL = "8h";
 
@@ -115,6 +126,12 @@ export class Box {
       }
     }
     await this.backend.start(name);
+  }
+
+  // The sandbox goes to the other side, with its work backed up, its sessions and its network rules. See src/local/move.ts.
+  async move(opts: MoveOptions): Promise<{ box: Box; report: MoveReport }> {
+    if (this.tools.move === undefined) throw new Ds9Error("move", "a move runs on a laptop with sbx");
+    return this.tools.move(this, opts);
   }
 
   renew(ttl: string): Promise<void> { return this.backend.renew(this.info.name, parseDuration(ttl)); }

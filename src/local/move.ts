@@ -1,0 +1,196 @@
+// A sandbox moved to the other side with `sbx move`: its work backed up first, its sessions and its network
+// rules put back on the arrival, and the source and its leftover templates removed last.
+import { backUp } from "../backup.ts";
+import { Box, type MoveOptions, type MoveReport } from "../box.ts";
+import type { Deps } from "../core.ts";
+import { Ds9Error } from "../errors.ts";
+import type { Runner } from "../proc.ts";
+import type { Backend, BoxInfo, Rules, Where } from "../types.ts";
+import { parseDuration } from "../units.ts";
+import { CARRY, pack, settle, transcripts } from "./carry.ts";
+import { movedTemplates, removeTemplate, sandboxOf } from "./templates.ts";
+
+export interface MoveParts {
+  backUp: typeof backUp; pack: typeof pack; transcripts: typeof transcripts; settle: typeof settle;
+  running: (box: Box) => Promise<MoveReport["interrupted"]>;
+}
+
+const DEFAULT_TTL = "8h";
+const MOVE_LIMIT_MS = 30 * 60_000;
+const FIND_EVERY_MS = 5_000;
+const FIND_FOR_MS = 120_000;
+
+const reason = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+const trim = (text: string): string => text.replace(/[.\s]+$/, "");
+const at = (w: Where): string => (w === "cloud" ? "in the cloud" : "on the laptop");
+const cloudFlag = (w: Where): string => (w === "cloud" ? " --cloud" : "");
+
+// The runs that are running now, with the session of each agent run.
+async function running(box: Box): Promise<MoveReport["interrupted"]> {
+  const found: MoveReport["interrupted"] = [];
+  for (const p of await box.processes()) {
+    if (p.kind === "agent") {
+      const s = await (await box.agentRun(p.id)).status();
+      if (s.state === "running") found.push({ run: p.id, kind: "agent", ...(s.sessionId === undefined ? {} : { sessionId: s.sessionId }) });
+    } else if ((await (await box.process(p.id)).state()).state === "running") {
+      found.push({ run: p.id, kind: "process" });
+    }
+  }
+  return found;
+}
+
+export function makeMover(deps: {
+  runner: Runner; local: Backend; cloud: Backend | undefined;
+  after?: (box: Box) => Promise<string[]>; // run on the arrival, once its rules are back
+  sleep?: (ms: number) => Promise<void>; parts?: Partial<MoveParts>;
+}): NonNullable<Deps["move"]> {
+  const parts: MoveParts = { backUp, pack, transcripts, settle, running, ...deps.parts };
+  const sleep = deps.sleep ?? ((ms: number) => new Promise<void>(r => setTimeout(r, ms)));
+
+  return async (box, opts) => {
+    const { name, where: from } = box.info;
+    const to = opts.to;
+    const warnings: string[] = [];
+
+    // Refused before anything changes.
+    // 1. Already there. A ttl is for the cloud, and has to read as a duration.
+    if (to === from) throw new Ds9Error("move", `${name} is already ${at(to)}`);
+    if (to === "local" && opts.ttl !== undefined) throw new Ds9Error("move", "--ttl is for a move to the cloud");
+    const ttl = opts.ttl ?? DEFAULT_TTL;
+    try { parseDuration(ttl); } catch (e) { throw new Ds9Error("move", reason(e), { cause: e }); }
+    // 2. No cloud.
+    if (deps.cloud === undefined) throw new Ds9Error("move", "the cloud isn't set up, and a move needs the Docker token");
+    const here = from === "local" ? deps.local : deps.cloud;
+    const there = to === "local" ? deps.local : deps.cloud;
+    // 3. The far side can't be listed.
+    let twin: BoxInfo | undefined;
+    try { twin = (await there.list()).find(b => b.name === name); } catch (e) {
+      throw new Ds9Error("move", `can't list ${to} sandboxes (${reason(e)}), so nothing was moved`, { cause: e });
+    }
+    // 4. A sandbox of that name runs there.
+    if (twin?.status === "running") {
+      throw new Ds9Error("move", `${name} also exists ${at(to)} and is running. Remove one of them first: ds9 rm ${name}${cloudFlag(to)}`);
+    }
+
+    // 5. Runs. They are only noted: the move is what stops them.
+    let interrupted: MoveReport["interrupted"] = [];
+    if (box.info.status === "running") {
+      try { interrupted = await parts.running(box); } catch (e) {
+        warnings.push(`couldn't read the runs in ${name} (${reason(e)}), so the runs the move stops are not listed`);
+      }
+    }
+
+    // 6. Back up. A stopped sandbox is started for it.
+    const { backedUp, skipped } = await parts.backUp(box, { move: to });
+
+    // 7. Rules, read from outside.
+    let rules: Rules | undefined;
+    try { rules = await here.rules(name); } catch (e) {
+      throw new Ds9Error("move", `couldn't read ${name}'s network rules (${reason(e)}), so nothing was moved`, { cause: e });
+    }
+    if (rules === undefined) warnings.push(`couldn't read ${name}'s network rules, so they were not put back. Check them: ds9 net ${name}`);
+
+    // 8. Sessions.
+    const before = await parts.transcripts(box);
+    const packed = await parts.pack(box);
+
+    // 9. Clear the far side: a sandbox of that name there that is not running is what an earlier move left.
+    if (twin !== undefined) {
+      try { await there.remove(name); } catch (e) {
+        throw new Ds9Error("move", `couldn't remove the ${twin.status} ${name} ${at(to)}, which an earlier move left (${reason(e)}), so nothing was moved`, { cause: e });
+      }
+    }
+
+    // 10. Move.
+    const argv = ["sbx", "move", name, "--to", to, "-f", "--name", name, ...(to === "cloud" ? ["--ttl", ttl, "--on-timeout", "stop"] : [])];
+    const command = argv.join(" ");
+    const both = [`local sandbox ${name}`, `cloud sandbox ${name}`];
+    let failure: { detail: string; timedOut: boolean } | undefined;
+    try {
+      const r = await deps.runner(argv, { input: "", timeoutMs: MOVE_LIMIT_MS });
+      if (r.code !== 0) {
+        failure = {
+          detail: (r.stderr.trim() || r.stdout.trim() || `exit ${r.code}`).slice(-2000),
+          timedOut: r.code === 124 && r.stderr.endsWith(`timed out after ${MOVE_LIMIT_MS / 1000}s`),
+        };
+      }
+    } catch (e) { failure = { detail: reason(e), timedOut: false }; }
+    if (failure !== undefined) {
+      let arrived: boolean | undefined;
+      try { arrived = (await there.list()).some(b => b.name === name); } catch { arrived = undefined; }
+      if (arrived === false && !failure.timedOut) {
+        throw new Ds9Error("move", `sbx could not move ${name}: ${trim(failure.detail)}. Nothing was moved.`, { command });
+      }
+      throw new Ds9Error("move", `sbx move did not finish cleanly: ${trim(failure.detail)}. The move may have happened. Check: ds9 ls`,
+        { command, leftBehind: both });
+    }
+
+    // After the move a failure removes nothing, and names both copies.
+    const after = async <T>(step: string, fn: () => Promise<T>): Promise<T> => {
+      try { return await fn(); } catch (e) {
+        throw new Ds9Error("move", `${name} is now ${at(to)}, but ${step} failed: ${trim(reason(e))}. The copy ${at(from)} was not removed.`,
+          { leftBehind: both, cause: e });
+      }
+    };
+    const listed = async (): Promise<BoxInfo | undefined> => (await there.list()).find(b => b.name === name);
+
+    // 11. Find it, and start it if it is not running.
+    let found = await after("finding it", async () => {
+      for (let waited = 0; ; waited += FIND_EVERY_MS) {
+        const row = await listed();
+        if (row !== undefined) return row;
+        if (waited >= FIND_FOR_MS) throw new Error(`it was not listed after ${FIND_FOR_MS / 1000} seconds`);
+        await sleep(FIND_EVERY_MS);
+      }
+    });
+    if (found.status !== "running") {
+      await after("starting it", () => there.start(name));
+      found = { ...found, status: "running" };
+    }
+    const arrival = new Box(found, there, deps.cloud);
+
+    // 12. Sessions.
+    const { missing } = await after("putting its session transcripts back", () => parts.settle(arrival, before, packed));
+    if (missing.length > 0) {
+      warnings.push(`${missing.length} session transcript(s) did not arrive in ${name}. The packed copy is at ${CARRY} in the sandbox.`);
+    }
+
+    // 13. Rules back. A restricted sandbox must not go on open.
+    if (rules !== undefined) await after("putting its network rules back", () => there.restore(name, rules));
+    const info = await after("checking its network", async () => {
+      const row = await listed();
+      if (row === undefined) throw new Error(`it is no longer listed ${at(to)}`);
+      return row;
+    });
+    if (rules !== undefined && !rules.open && info.network === "open") {
+      let stopped = "It was stopped";
+      try { await there.stop(name); } catch (e) { stopped = `It could not be stopped (${trim(reason(e))})`; }
+      throw new Ds9Error("move", `${name} was restricted and arrived open ${at(to)}. ${stopped}, and the copy ${at(from)} was not removed.`, { leftBehind: both });
+    }
+
+    // 14. Layers.
+    if (deps.after !== undefined) {
+      const hook = deps.after;
+      warnings.push(...await after("setting up its layers", () => hook(new Box(info, there, deps.cloud))));
+    }
+
+    // 15. Remove the source. The arrival is good, so a failure is a warning.
+    try { await here.remove(name); } catch (e) {
+      warnings.push(`couldn't remove ${name} ${at(from)} (${trim(reason(e))}). Remove it: ds9 rm ${name} --force${cloudFlag(from)}`);
+    }
+
+    // 16. Templates of this sandbox on the side it left. The one the move just made backs the arrival, and stays.
+    try {
+      for (const t of await movedTemplates(deps.runner, from)) {
+        if (sandboxOf(t.name) !== name) continue;
+        try { await removeTemplate(deps.runner, t); } catch (e) {
+          warnings.push(`couldn't remove move template ${t.id} (${trim(reason(e))})`);
+        }
+      }
+    } catch (e) {
+      warnings.push(`couldn't list the move templates ${at(from)} (${trim(reason(e))}), so none were removed`);
+    }
+
+    return { info, report: { name, from, to, backedUp, skipped, interrupted, warnings } };
+  };
+}

@@ -10,7 +10,7 @@ import { spawnRunner } from "../proc.ts";
 import { parseDuration } from "../units.ts";
 import { claudeToken } from "./credentials.ts";
 import type { Io } from "./main.ts";
-import { boxTable, entryList, errorJson, lineBreak, refusedLine, removed, TRUNCATED, warningLine } from "./output.ts";
+import { boxTable, entryList, errorJson, lineBreak, moved, refusedLine, removed, stoppedLine, TRUNCATED, warningLine } from "./output.ts";
 
 export class UsageError extends Error {}
 
@@ -402,4 +402,24 @@ const agent: Command = {
   },
 };
 
-export const commands: Record<string, Command> = { create, run, exec, ls, stop, start, rm, net, agent };
+// The sandbox is on the other side from --to.
+const move: Command = {
+  options: { to: { type: "string" }, ttl: { type: "string" }, ...json },
+  plan: p => {
+    const name = box(p);
+    const to = oneOf(p.values, "to", ["cloud", "local"] as const);
+    if (to === undefined) throw new UsageError("give where to move it: --to cloud or --to local");
+    const ttl = str(p.values, "ttl");
+    if (ttl !== undefined && to === "local") throw new UsageError("--ttl is for a move to the cloud");
+    return async ds9 => {
+      const b = await ds9.get(name, to === "cloud" ? "local" : "cloud");
+      const { report } = await b.move({ to, ...(ttl === undefined ? {} : { ttl }) });
+      out(p.io, p.values, report, moved(report));
+      if (!flag(p.values, "json")) for (const r of report.interrupted) p.io.stderr(stoppedLine(report, r));
+      warn(p.io, p.values, report.warnings);
+      return 0;
+    };
+  },
+};
+
+export const commands: Record<string, Command> = { create, run, exec, ls, stop, start, rm, net, agent, move };

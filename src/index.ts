@@ -2,6 +2,7 @@ import { makeDs9, type Ds9, type GitIdentity } from "./core.ts";
 import { CloudBackend } from "./cloud/backend.ts";
 import type { CloudApi } from "./cloud/api.ts";
 import { sdkApi } from "./cloud/sdk.ts";
+import { makeMover } from "./local/move.ts";
 import { SbxBackend, parseCloudRules } from "./local/sbx.ts";
 import { check, spawnRunner, type Runner } from "./proc.ts";
 import { findProject, saveAllow } from "./project.ts";
@@ -25,19 +26,19 @@ export async function machineGitIdentity(runner: Runner): Promise<GitIdentity | 
 export function createDs9(options: Ds9Options = {}): Ds9 {
   const runner = options.runner ?? spawnRunner;
   const api = options.cloudApi ?? (options.docker !== undefined ? sdkApi(options.docker) : undefined);
+  const local = new SbxBackend(runner);
+  const cloud = api === undefined ? undefined : new CloudBackend(api, {
+    cliAllow: async (name, hosts) => {
+      await check(runner, "allow", ["sbx", "--cloud", "policy", "allow", "network", "--sandbox", name, hosts.join(",")]);
+    },
+    cliRules: async name => {
+      const r = await check(runner, "rules", ["sbx", "--cloud", "policy", "ls", name, "--format", "json"]);
+      return parseCloudRules(r.stdout);
+    },
+  });
   return makeDs9({
-    local: new SbxBackend(runner),
-    ...(api === undefined ? {} : {
-      cloud: new CloudBackend(api, {
-        cliAllow: async (name, hosts) => {
-          await check(runner, "allow", ["sbx", "--cloud", "policy", "allow", "network", "--sandbox", name, hosts.join(",")]);
-        },
-        cliRules: async name => {
-          const r = await check(runner, "rules", ["sbx", "--cloud", "policy", "ls", name, "--format", "json"]);
-          return parseCloudRules(r.stdout);
-        },
-      }),
-    }),
+    local,
+    ...(cloud === undefined ? {} : { cloud }),
     project: findProject,
     saveAllow,
     gitIdentity: () => machineGitIdentity(runner),
@@ -47,12 +48,13 @@ export function createDs9(options: Ds9Options = {}): Ds9 {
     },
     kitPath: (dir, entry) => resolve(dir, entry),
     snapshot: dir => snapshot(dir, runner),
+    move: makeMover({ runner, local, cloud }),
   });
 }
 
 export { Ds9Error } from "./errors.ts";
 export type { Ds9, CreateOptions, RunOptions, RunOutcome, GitIdentity } from "./core.ts";
-export type { Box, BoxTools, RemoveReport } from "./box.ts";
+export type { Box, BoxTools, MoveOptions, MoveReport, RemoveReport } from "./box.ts";
 export type { AgentRun, AgentOptions, AgentStatus, AgentMessage } from "./agent.ts";
 export type { Proc, ProcState, ProcInfo, OutputPage, Signal, StartOptions } from "./runs.ts";
 export type { BoxInfo, ExecOptions, ExecResult, NetworkEntry, NetworkLog, Network, Where, Project } from "./types.ts";
