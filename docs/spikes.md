@@ -1705,3 +1705,95 @@ Its `effectiveFeatures.timeouts` is `{"autoResume": true, "expiresAt":
 | C6 | An open sandbox arrives restricted to its kits' hosts, on both sides. `'**'` is accepted in the cloud. The far side must have no sandbox of that name. The listings and template rows are above. | Task 5 parses `{"rules": [...]}` on the laptop and `{mode, allow_networks, deny_networks}` in the cloud. Task 5's cloud `restore` sends `**` for an open sandbox. Task 7 uses the statuses (`stopped` local source at once; `stopping` for about 45 seconds for an `sbx`-made cloud source; an API-made cloud source left `running`), an arrival that may be `stopped`, and the two removal commands. A restricted sandbox arriving open was not seen; the check for it stays. |
 | C7 | Works. | Nothing more: Task 7 adds no warning for a `shell` arrival. |
 | C8 | Counted from now, never shorter, at most 86400 seconds, and not past 24 hours from the create. The refusal's words are in `decoded.raw.message`. | Tasks 3 and 8 renew as written, and only when the limit is sooner than what they want. `sdkApi.renew`'s error carries the server's message. `keep` and `restart` are recorded and used by no task: at the limit they keep the sandbox running and move the limit a day ahead, which may be the way to a run that outlives 24 hours with the laptop off. That is a question for Dylan, not part of this plan. |
+
+## What the live suite measured for agent and move (2026-11-28)
+
+`npm run test:live` now has 19 tests. They ran twice against real
+sandboxes on the laptop and in the cloud, about 13 minutes each time. The
+first run passed 17 and failed 2. The second, after the fixes below,
+passed all 19. Afterwards no sandbox and no template named `ds9-live-`
+was left on either side.
+
+### What failed, and why
+
+- **A process label can be used once in a cloud sandbox.** The second
+  `box.start` in one cloud sandbox failed with HTTP 409 `alreadyExists`.
+  Checked alone (`spikes/ts/s10-step3.mjs c9-label`, six starts in one
+  sandbox):
+  - The first start with the label `ds9` worked.
+  - A second with `ds9` was refused, while the first was going and again
+    after it had ended.
+  - A start with no label worked, twice. The cloud gives it the process's
+    own name as its label.
+  - Starts with `ds9-a` and `ds9-b` worked.
+
+  DS9 gave every cloud process the label `ds9`, so only the first run in a
+  cloud sandbox could start. A second `ds9 agent`, which is what a resume
+  is, would have failed. The unit tests could not show it: the fake takes
+  any label. Each run's label is now `ds9-<run id>`.
+- **The sweep never looked at a live sandbox.** The live names are
+  `ds9-live-` and four characters. That is the shape the sweep leaves to
+  the Python sweep. The renewal test failed with no actions, and the dry
+  run test passed for the wrong reason. Both now use five characters.
+
+### What held
+
+- **A run's record in the cloud.** `box.start` through the API writes
+  `meta.json` into the run's folder, whose mode is 0700, and the file names
+  the run. This is the record that was empty before it was written as a
+  file.
+- **Input to a cloud sandbox.** `sbx --cloud exec -i` passes stdin: `cat`
+  gave back the line it was sent.
+- **A cloud process outlives its client.** One client started it. A second
+  client found it by its id, read its output in pages while it ran, and got
+  exit 0. A `sleep 300` given `TERM` ended with exit 143. The same on the
+  laptop.
+- **An agent run.** On the laptop a second run with `resume` kept the
+  session id and knew what the first had replied. In the cloud a run
+  started with `--detach` was picked up by `ds9 agent attach` in a new
+  process, with the result and the session id.
+- **A session through two moves.** A session was told a word on the
+  laptop. After `ds9 move --to cloud` a resumed run gave the word back,
+  with the same session id. After `ds9 move --to local` it did again. After
+  each move `ds9 ls` showed one sandbox of the name, on the right side, and
+  open. One round trip took about 3 minutes with its four agent runs.
+- **A restricted sandbox through two moves.** Made with
+  `--restricted --allow example.com`. In the cloud and back on the laptop
+  `https://example.com` answered 200 and `https://example.org` was refused.
+- **A run across a move.** A `sleep 300` run was listed under
+  `interrupted` and read `lost` in the cloud, from the box the move
+  returned and from a new client.
+- **Renewals.** A cloud sandbox made with `--ttl 30m` had about 2 hours
+  left after `ds9 agent --detach --ttl 2h`. With that run going and the
+  sweep told to renew under 3 hours, the sweep renewed it to about 8.
+- **No model.** `ds9 agent` with no `--model` and no `DS9_AGENT_MODEL`
+  gave a result, and `agent status --json` named the model.
+- **The tailnet layer.** `ds9 create --tailnet` made a sandbox whose
+  `tailscale status` read `Running`, with one node on the tailnet.
+  `ds9 serve` gave a URL that answered 200 from the laptop within 90
+  seconds. After `ds9 rm` the tailnet had no node of that name, and `rm`
+  gave no warning.
+
+### Also seen
+
+- **A move leaves one template on the side the sandbox arrives on.**
+  `moved-<name>-<id>` stays there after the move, and removing the sandbox
+  does not remove it. The side the sandbox left had none. The tests removed
+  theirs. The sweep removes such a template once it is an hour old and no
+  sandbox of that name is on that side. So it stays as long as the sandbox
+  does.
+- **`gh` in a sandbox on the laptop is installed and signed in.**
+  `gh auth status` and `gh api user` both exit 0 (only the exit codes were
+  read). In a cloud sandbox made with `--secret github` this was not
+  measured.
+
+### Not tested
+
+- **Closing the laptop during a cloud run.** The session that ran these
+  checks runs on the laptop, so it can't sleep it. This is for Dylan: start
+  `ds9 agent <box> "<a task of about three minutes>" --cloud --detach`,
+  sleep the laptop for five minutes, wake it, and run
+  `ds9 agent attach <box> <run> --cloud`. It should print the result and
+  the session id.
+- A run that reaches the 24-hour ceiling, and whether a sandbox started
+  after it gets a new limit.

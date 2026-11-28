@@ -1221,8 +1221,9 @@ wrong. Items marked "for Dylan" are calls he has not yet seen.
   run with no session id is started again in the same sandbox; when `gh`
   can't open a pull request, give the branch; a cloud create's limit is 8
   hours, and the sandbox is then stopped, not removed.
-- `gh` signed in inside a sandbox is not measured; the skill's recipe holds
-  either way.
+- `gh` in a sandbox on the laptop is installed and signed in (measured
+  2026-11-28, exit codes only). In a cloud sandbox made with
+  `--secret github` it is not measured. The skill's recipe holds either way.
 
 ### Task 13
 
@@ -1233,6 +1234,19 @@ wrong. Items marked "for Dylan" are calls he has not yet seen.
 - `docs/usage-ts.md` also had lines that the new commands made untrue (what
   DS9 writes on the laptop, what works, the Python `rm` and sweep, the number
   of live tests). They were changed with the new sections.
+- **Each cloud run has its own process label.** The plan's Task 2 gave every
+  cloud process the label `ds9`. The first live run showed the cloud accepts
+  a label once per sandbox, even after its process has ended, so only the
+  first run in a cloud sandbox could start. Built: the label is
+  `ds9-<run id>` (`SpawnOptions.label`). Cost if wrong: none seen; the live
+  suite starts two runs in one cloud sandbox.
+- **The two sweep tests use names of their own.** The live names end in four
+  characters, which is the shape the `ds9t` sweep leaves to the Python sweep.
+  The sweep tests use `ds9-live-` and five characters.
+- **Step 4, the closing-the-laptop check, is left for Dylan.** The session
+  that built this runs on the laptop, so it can't sleep it. What is checked:
+  a cloud run started detached is picked up by a new process, and a cloud
+  process started by one client is followed by another.
 
 ### Left for later
 
@@ -1336,7 +1350,7 @@ Task 12:
   `-` at the end", and a chosen name ending in `-` and four letters or digits
   matches the Python sweep's shape, so the `ds9t` sweep skips it.
 
-To check live (the live suite does): a cloud `box.start` writes `meta.json`
-into the run folder, whose mode is 0700, as the user the API's file write
-runs as; `sbx --cloud exec -i` passes stdin; a cloud source still `stopping`
-is removed within the retry window.
+Checked live on 2026-11-28, and all three held: a cloud `box.start` writes
+`meta.json` into the run folder, whose mode is 0700; `sbx --cloud exec -i`
+passes stdin; after a move to the laptop the cloud source is gone within
+three minutes.

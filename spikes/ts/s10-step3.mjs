@@ -11,6 +11,7 @@
 //   node s10-step3.mjs c8-more     a 23 hour renewal, the refusal's own words, and a run on a stopped sandbox
 //   node s10-step3.mjs c8-make [keep|restart]   two sandboxes with a short limit: onTimeout keep, and restart
 //   node s10-step3.mjs c8-look     their status, expiry and run, later
+//   node s10-step3.mjs c9-label   is a process label unique within a sandbox
 //   node s10-step3.mjs rm <name>   remove one cloud sandbox by its display name
 //
 // Nothing here prints a token.
@@ -172,6 +173,26 @@ try {
       } catch (e) {
         console.log(`${name}: ${describe(e)}`);
       }
+    }
+  } else if (stage === 'c9-label') {
+    const sandbox = await c.kits.launchAndWait('claude', { displayName: 'ds9-live-c9', lifecycle: { timeoutMs: 30 * MIN, onTimeout: 'stop' } });
+    try {
+      const tries = [['label ds9', { label: 'ds9' }], ['label ds9 again, the first still going', { label: 'ds9' }], ['no label', {}], ['no label again', {}],
+        ['label ds9-a', { label: 'ds9-a' }], ['label ds9-b', { label: 'ds9-b' }]];
+      for (const [what, extra] of tries) {
+        try {
+          const p = await sandbox.processes.start({ args: ['sleep', '5'], ...extra });
+          console.log(`${what}: started.`, JSON.stringify({ name: p.name, label: p.label, state: p.state }));
+        } catch (e) { console.log(`${what}: refused. ${describe(e)}`); }
+      }
+      await new Promise((r) => setTimeout(r, 8000));
+      try {
+        const p = await sandbox.processes.start({ args: ['sleep', '1'], label: 'ds9' });
+        console.log('label ds9 after the first one exited: started.', JSON.stringify({ name: p.name, label: p.label }));
+      } catch (e) { console.log(`label ds9 after the first one exited: refused. ${describe(e)}`); }
+    } finally {
+      await removeCloud(c, sandbox.name);
+      console.log('removed ds9-live-c9');
     }
   } else if (stage === 'rm') {
     const sandbox = await find(process.argv[3]);
