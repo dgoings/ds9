@@ -358,8 +358,12 @@ Two helpers are built on those:
 - **`box.agent(options)`** runs the Claude Code CLI headless in the
   sandbox with a prompt. The options name the model and the effort
   level, and both are passed to the CLI as given. The model is
-  required, because the CLI's own default changes with how the token
-  arrives. It closes the CLI's stdin. It can resume a session ID. It runs with the CLI's permission checks off, because the
+  optional (Dylan, 2026-11-27): `ds9 agent` uses `--model`, then the
+  environment variable `DS9_AGENT_MODEL`, and with neither the CLI
+  picks its own default, which changes with how the token arrives. The
+  run's status names the model that ran. On a cloud sandbox it first
+  makes sure the time limit is far enough away, and `ds9 sweep` renews
+  the limit while a run is going, up to the cloud's 24-hour ceiling. It closes the CLI's stdin. It can resume a session ID. It runs with the CLI's permission checks off, because the
   sandbox is the limit; an option sets another permission mode. This
   replaces handing a task to a T3 thread for the simple case, and it is
   what the `ds9-subagents` skill will call.
