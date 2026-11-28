@@ -99,6 +99,7 @@ export function makeMover(deps: {
       try { await there.remove(name); } catch (e) {
         throw new Ds9Error("move", `couldn't remove the ${twin.status} ${name} ${at(to)}, which an earlier move left (${reason(e)}), so nothing was moved`, { cause: e });
       }
+      warnings.push(`removed an older copy of ${name} ${at(to)}, left by an earlier move`);
     }
 
     // 10. Move.
@@ -162,7 +163,19 @@ export function makeMover(deps: {
       if (row === undefined) throw new Error(`it is no longer listed ${at(to)}`);
       return row;
     });
-    if (rules !== undefined && !rules.open && info.network === "open") {
+    // A listing that can't tell the network (the cloud API can't once sbx has changed the rules) is settled by the rules.
+    let arrivedOpen = false;
+    if (rules !== undefined && !rules.open) {
+      if (info.network !== undefined) arrivedOpen = info.network === "open";
+      else {
+        arrivedOpen = await after("checking its network", async () => {
+          const now = await there.rules(name);
+          if (now === undefined) throw new Error("its rules can't be read");
+          return now.open;
+        });
+      }
+    }
+    if (arrivedOpen) {
       let stopped = "It was stopped";
       try { await there.stop(name); } catch (e) { stopped = `It could not be stopped (${trim(reason(e))})`; }
       throw new Ds9Error("move", `${name} was restricted and arrived open ${at(to)}. ${stopped}, and the copy ${at(from)} was not removed.`, { leftBehind: both });

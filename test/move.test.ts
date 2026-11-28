@@ -15,7 +15,7 @@ let local: FakeBackend;
 let cloud: FakeBackend;
 let runner: FakeRunner;
 let order: string[];
-let arrivesAs: Network;
+let arrivesAs: Network | undefined; // undefined: the arrival is listed without a network
 let arrivesStatus: BoxInfo["status"];
 let moveAnswer: { code: number; stderr: string } | undefined;
 let parts: Partial<MoveParts>;
@@ -45,7 +45,7 @@ function fakeMove(argv: string[]): { code: number; stdout: string; stderr: strin
   if (moveAnswer !== undefined) return { stdout: "", ...moveAnswer };
   const to = argv[4] as Where;
   const [near, far] = to === "cloud" ? [local, cloud] : [cloud, local];
-  far.boxes.push({ name: argv[2]!, where: to, id: argv[2]!, status: arrivesStatus, network: arrivesAs });
+  far.boxes.push({ name: argv[2]!, where: to, id: argv[2]!, status: arrivesStatus, ...(arrivesAs === undefined ? {} : { network: arrivesAs }) });
   for (const b of near.boxes) if (b.name === argv[2]) b.status = "stopped";
   return { code: 0, stdout: "", stderr: "" };
 }
@@ -151,8 +151,9 @@ test("already there, no cloud, an unlistable far side, and a running twin are re
 test("a stopped twin on the far side is removed before the move, after the backup", async () => {
   cloud.boxes = [info("cloud", "stopped")];
   const { move } = setUp("local");
-  await move({ to: "cloud" });
+  const { report } = await move({ to: "cloud" });
   assert.deepEqual(order.slice(0, 8), ["cloud.list", "running", "backUp", "local.rules", "transcripts", "pack", "cloud.remove", "sbx move"]);
+  assert.deepEqual(report.warnings, ["removed an older copy of ds9-a in the cloud, left by an earlier move"]);
 });
 
 test("a stopped sandbox has no runs to note, and is backed up all the same", async () => {
@@ -216,6 +217,29 @@ test("a restricted sandbox that arrives open is stopped, and the source is kept"
     && e.message === "ds9-a was restricted and arrived open in the cloud. It was stopped, and the copy on the laptop was not removed.");
   assert.ok(order.includes("cloud.stop")); assert.equal(order.includes("local.remove"), false);
   assert.equal(cloud.boxes[0]!.status, "stopped");
+});
+
+test("a restricted sandbox whose arrival lists no network has its rules read: open is stopped, restricted goes on", async () => {
+  local.ruleSet = { open: false, hosts: ["a.io:443"] }; arrivesAs = undefined; cloud.ruleSet = { open: true, hosts: [] };
+  await assert.rejects(setUp("local").move({ to: "cloud" }), (e: Ds9Error) => e.step === "move"
+    && e.message === "ds9-a was restricted and arrived open in the cloud. It was stopped, and the copy on the laptop was not removed." && e.leftBehind.join() === both.join());
+  assert.ok(order.includes("cloud.stop")); assert.equal(order.includes("local.remove"), false);
+
+  fresh(); local.ruleSet = { open: false, hosts: ["a.io:443"] }; arrivesAs = undefined; cloud.ruleSet = { open: false, hosts: ["a.io:443"] };
+  await setUp("local").move({ to: "cloud" });
+  assert.deepEqual(order.slice(order.lastIndexOf("cloud.list")), ["cloud.list", "cloud.rules", "local.remove", "sbx template ls"]);
+  assert.equal(order.includes("cloud.stop"), false);
+});
+
+test("a restricted sandbox whose arrival's network can't be read at all is a failure after the move", async () => {
+  for (const unreadable of [() => { cloud.ruleSet = undefined; }, () => { cloud.fail.rules = new Error("policy listing broke"); }]) {
+    fresh(); local.ruleSet = { open: false, hosts: ["a.io:443"] }; arrivesAs = undefined; unreadable();
+    await assert.rejects(setUp("local").move({ to: "cloud" }), (e: Ds9Error) => e.step === "move"
+      && /^ds9-a is now in the cloud, but checking its network failed: (its rules can't be read|policy listing broke)\. The copy on the laptop was not removed\.$/.test(e.message)
+      && e.leftBehind.join() === both.join());
+    assert.equal(order.some(o => o.endsWith(".remove")), false);
+    assert.equal(order.includes("cloud.stop"), false);
+  }
 });
 
 test("a restricted sandbox that arrives restricted keeps its hosts and goes on", async () => {
