@@ -1,6 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { check, spawnRunner } from "../src/proc.ts";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { check, spawnDetached, spawnRunner } from "../src/proc.ts";
 import { Ds9Error } from "../src/errors.ts";
 import { FakeRunner } from "./fakes.ts";
 
@@ -28,4 +31,15 @@ test("FakeRunner uses each answer once, in order, and records calls", async () =
   const fake = new FakeRunner([[["a"], { stdout: "1" }], [["a"], { stdout: "2" }]]);
   assert.equal((await fake.run(["a", "x"])).stdout, "1"); assert.equal((await fake.run(["a"])).stdout, "2");
   assert.equal((await fake.run(["a"])).stdout, ""); assert.equal(fake.calls.length, 3);
+});
+test("spawnDetached starts a command that outlives the call, and a missing program is a spawn error", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ds9-detach-"));
+  try {
+    const file = join(dir, "done");
+    await spawnDetached(["sh", "-c", `sleep 0.2; echo $DS9_T > "${file}"`], { env: { DS9_T: "late" } });
+    assert.equal(existsSync(file), false);
+    for (let i = 0; i < 50 && !existsSync(file); i++) await new Promise(r => setTimeout(r, 50));
+    assert.equal(readFileSync(file, "utf8"), "late\n");
+    await assert.rejects(spawnDetached(["ds9-no-such-program", "x"]), (e: Ds9Error) => e.step === "spawn" && /could not start ds9-no-such-program/.test(e.message));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

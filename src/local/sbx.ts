@@ -1,7 +1,7 @@
 import { Ds9Error } from "../errors.ts";
-import { check, type Runner } from "../proc.ts";
+import { check, spawnDetached, type Detacher, type Runner } from "../proc.ts";
 import { mergeEntries } from "../netlog.ts";
-import type { Backend, BoxInfo, CreateSpec, ExecOptions, ExecResult, Network, NetworkLog } from "../types.ts";
+import type { Backend, BoxInfo, CreateSpec, ExecOptions, ExecResult, Network, NetworkLog, SpawnOptions } from "../types.ts";
 
 const BUILDER = "ds9-builder";
 const MINUTE = 60_000;
@@ -16,9 +16,11 @@ export class SbxBackend implements Backend {
   readonly where = "local" as const;
   private runner: Runner;
   private sleep: (ms: number) => Promise<void>;
+  private detach: Detacher;
 
-  constructor(runner: Runner, opts: { sleep?: (ms: number) => Promise<void> } = {}) {
+  constructor(runner: Runner, opts: { sleep?: (ms: number) => Promise<void>; detach?: Detacher } = {}) {
     this.runner = runner;
+    this.detach = opts.detach ?? spawnDetached;
     this.sleep = opts.sleep ?? ((ms) => new Promise(r => setTimeout(r, ms)));
   }
 
@@ -97,6 +99,21 @@ export class SbxBackend implements Backend {
       throw new Ds9Error("exec", `sbx could not run the command in ${name}: ${output || "exit 125"}`, { command });
     }
     return { exitCode: r.code, stdout: r.stdout, stderr: r.stderr };
+  }
+
+  // A local sandbox stops about 30 seconds after its last `sbx exec` ends, so the exec that runs the command
+  // stays attached, as a host process DS9 does not wait for. If that process is killed, the command ends with it.
+  async spawn(name: string, argv: string[], opts: SpawnOptions = {}): Promise<void> {
+    const cmd = ["sbx", "exec"];
+    if (opts.cwd !== undefined) cmd.push("-w", opts.cwd);
+    for (const key of Object.keys(opts.env ?? {})) cmd.push("-e", key);
+    cmd.push(name, "--", ...argv);
+    try {
+      await this.detach(cmd, opts.env === undefined ? undefined : { env: opts.env });
+    } catch (e) {
+      const detail = e instanceof Error ? e.message : String(e);
+      throw new Ds9Error("start", `sbx could not start the process in ${name}: ${detail}`, { command: `sbx exec ${name} -- ${argv[0]}`, cause: e });
+    }
   }
 
   async readFile(name: string, path: string): Promise<Uint8Array> {

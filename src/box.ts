@@ -1,6 +1,7 @@
 import { backUp } from "./backup.ts";
 import { Ds9Error } from "./errors.ts";
 import { allowHost, hostName, LAPTOP, parseDuration } from "./units.ts";
+import { getProc, listProcs, RUNS, startProc, type Proc, type ProcInfo, type StartOptions, type Target } from "./runs.ts";
 import type { Backend, BoxInfo, ExecOptions, ExecResult, NetworkEntry } from "./types.ts";
 
 export const WORKDIR = "/home/agent/workspace";
@@ -23,6 +24,24 @@ export class Box {
   exec(argv: string[], opts: ExecOptions = {}): Promise<ExecResult> {
     return this.backend.exec(this.info.name, argv, { cwd: WORKDIR, ...opts });
   }
+
+  // A cloud sandbox that is not running is refused, so a run never starts one as a side effect.
+  // A local sandbox is stopped whenever it is idle, and sbx starts it on the next exec.
+  private target(): Target {
+    const { name, where, status } = this.info;
+    if (where === "cloud" && status !== "running") {
+      throw new Ds9Error("process", `${name} is ${status}. Start it first: ds9 start ${name} --cloud`);
+    }
+    return {
+      name, runs: RUNS,
+      exec: (argv, opts) => this.backend.exec(name, argv, opts),
+      spawn: (argv, opts) => this.backend.spawn(name, argv, opts),
+    };
+  }
+
+  async start(argv: string[], opts: StartOptions = {}): Promise<Proc> { return startProc(this.target(), argv, opts); }
+  async process(id: string): Promise<Proc> { return getProc(this.target(), id); }
+  async processes(): Promise<ProcInfo[]> { return listProcs(this.target()); }
 
   readonly files = {
     read: (path: string): Promise<Uint8Array> => this.backend.readFile(this.info.name, path),

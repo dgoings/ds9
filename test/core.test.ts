@@ -171,3 +171,22 @@ test("files read what the backend holds, and network reads the log", async () =>
   local.log = { reached: [{ host: "a.org:443", count: 1 }], blocked: [{ host: "b.org:443", count: 2 }] };
   assert.deepEqual(await box.network.reached(), [{ host: "a.org:443", count: 1 }]); assert.deepEqual(await box.network.blocked(), [{ host: "b.org:443", count: 2 }]);
 });
+test("start on a stopped cloud sandbox is refused and nothing is run", async () => {
+  cloud.boxes = [info("ds9-a", "cloud", "stopped")];
+  const box = await ds9.get("ds9-a");
+  await assert.rejects(box.start(["sleep", "9"]), (e: Ds9Error) => e.step === "process" && e.message.includes("ds9 start ds9-a --cloud"));
+  await assert.rejects(box.process("20260101t000000z-abcd"), (e: Ds9Error) => e.step === "process");
+  await assert.rejects(box.processes(), (e: Ds9Error) => e.step === "process");
+  assert.equal(cloud.calls.some(c => c[0] === "exec" || c[0] === "spawn"), false);
+});
+test("start on a stopped local sandbox goes ahead", async () => {
+  local.boxes = [info("ds9-a", "local", "stopped")];
+  const box = await ds9.get("ds9-a");
+  local.execAnswers = [{ exitCode: 0, stdout: "", stderr: "" }, { exitCode: 0, stdout: "running\n", stderr: "" }];
+  const p = await box.start(["sleep", "9"], { env: { A: "b" } });
+  assert.equal(p.info.cwd, "/home/agent/workspace");
+  assert.equal(local.calls.some(c => c[0] === "exec"), true);
+  const spawned = local.calls.find(c => c[0] === "spawn")!;
+  assert.equal(spawned[1], "ds9-a"); assert.deepEqual((spawned[2] as string[]).slice(-3), [`/home/agent/.ds9/runs/${p.id}`, "sleep", "9"]);
+  assert.deepEqual(spawned[3], { cwd: "/home/agent/workspace", env: { A: "b" } });
+});

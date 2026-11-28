@@ -133,3 +133,17 @@ test("allow, stop, remove and renew", async () => {
   assert.deepEqual(argvs(fake), ["sbx policy allow network --sandbox ds9-a pypi.org:443,x.io:443", "sbx stop ds9-a", "sbx rm --force ds9-a"]);
   await assert.rejects(backend.renew("ds9-a", 1), (e: Ds9Error) => e.step === "renew");
 });
+test("spawn starts a detached sbx exec on the laptop and passes env by name", async () => {
+  const calls: { argv: string[]; opts?: { env?: Record<string, string> } }[] = [];
+  const b = new SbxBackend(fake.run, { detach: async (argv, opts) => { calls.push(opts === undefined ? { argv } : { argv, opts }); } });
+  await b.spawn("ds9-a", ["sleep", "9"], { cwd: "/w", env: { TOKEN: "s3cret" } });
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0]!.argv, ["sbx", "exec", "-w", "/w", "-e", "TOKEN", "ds9-a", "--", "sleep", "9"]);
+  assert.deepEqual(calls[0]!.opts, { env: { TOKEN: "s3cret" } });
+  assert.equal(fake.calls.length, 0);
+});
+test("a failed spawn names the sandbox and not the env value", async () => {
+  const b = new SbxBackend(fake.run, { detach: async () => { throw new Ds9Error("spawn", "could not start sbx: ENOENT", { command: "sbx exec -e TOKEN ds9-a -- sleep" }); } });
+  await assert.rejects(b.spawn("ds9-a", ["sleep", "9"], { env: { TOKEN: "s3cret" } }), (e: Ds9Error) =>
+    e.step === "start" && e.message.includes("ds9-a") && !e.message.includes("s3cret") && !e.command!.includes("s3cret"));
+});

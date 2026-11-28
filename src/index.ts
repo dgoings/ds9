@@ -45,4 +45,5 @@ export function createDs9(options: Ds9Options = {}): Ds9 {
 export { Ds9Error } from "./errors.ts";
 export type { Ds9, CreateOptions, RunOptions, RunOutcome, GitIdentity } from "./core.ts";
 export type { Box, RemoveReport } from "./box.ts";
+export type { Proc, ProcState, ProcInfo, OutputPage, Signal, StartOptions } from "./runs.ts";
 export type { BoxInfo, ExecOptions, ExecResult, NetworkEntry, NetworkLog, Network, Where, Project } from "./types.ts";

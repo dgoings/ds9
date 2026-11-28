@@ -1,6 +1,6 @@
 import type { ProcOptions, RunResult, Runner } from "../src/proc.ts";
 import type { CloudApi, CloudCreate, CloudSandbox } from "../src/cloud/api.ts";
-import type { Backend, BoxInfo, CreateSpec, ExecOptions, ExecResult, Network, NetworkLog, Where } from "../src/types.ts";
+import type { Backend, BoxInfo, CreateSpec, ExecOptions, ExecResult, Network, NetworkLog, SpawnOptions, Where } from "../src/types.ts";
 
 export type FakeAnswer = Partial<RunResult> | ((argv: string[], opts?: ProcOptions) => Partial<RunResult>);
 
@@ -60,6 +60,7 @@ export class FakeCloudApi implements CloudApi {
     this.note("run", id, argv, opts);
     return { exitCode: 0, stdout: "", stderr: "", ...this.runAnswer };
   }
+  async spawn(id: string, argv: string[], opts: SpawnOptions): Promise<void> { this.note("spawn", id, argv, opts); }
   async allowed(id: string): Promise<string[] | undefined> { this.note("allowed", id); return this.allowedHosts === undefined ? undefined : [...this.allowedHosts]; }
   async read(id: string, path: string): Promise<Uint8Array> { this.note("read", id, path); return new Uint8Array(); }
   async write(id: string, path: string, data: Uint8Array): Promise<void> { this.note("write", id, path, data); }
@@ -138,6 +139,7 @@ export class FakeBackend implements Backend {
     if (answer instanceof Error) throw answer;
     return answer ?? { exitCode: 0, stdout: "", stderr: "" };
   }
+  async spawn(name: string, argv: string[], opts?: SpawnOptions): Promise<void> { this.note("spawn", name, argv, opts); }
   async readFile(name: string, path: string): Promise<Uint8Array> {
     this.note("readFile", name, path);
     const data = this.files.get(path);

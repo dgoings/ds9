@@ -168,3 +168,8 @@ test("effectiveMode calls a sandbox open when a ** rule is among the allowed net
   assert.equal(mode(), "denyAll");
   assert.equal(effectiveMode(undefined), "undefined");
 });
+test("spawn finds the sandbox by name and starts the process without waiting", async () => {
+  await backend.spawn("ds9-a", ["sleep", "9"], { cwd: "/w" });
+  assert.deepEqual(api.calls, [["list"], ["spawn", "sandboxes/ds9-a", ["sleep", "9"], { cwd: "/w" }]]);
+  api.fail.spawn = new Error("gone"); await assert.rejects(backend.spawn("ds9-a", ["x"]), (e: Ds9Error) => e.step === "start" && /gone/.test(e.message));
+});

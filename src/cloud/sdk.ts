@@ -96,6 +96,16 @@ export function sdkApi(docker: { username: string; token: string }): CloudApi {
       return out;
     },
 
+    async spawn(id, argv, opts) {
+      const sandbox = await handle(id);
+      await sandbox.processes.start({
+        args: argv,
+        ...(opts.env === undefined ? {} : { env: opts.env }),
+        ...(opts.cwd === undefined ? {} : { workingDir: opts.cwd }),
+        label: "ds9",
+      });
+    },
+
     async allowed(id) {
       let policies;
       try { policies = await (await handle(id)).networkPolicies.get(); } catch (e) {

@@ -1,0 +1,94 @@
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { readFile, unlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { getProc, listProcs, newRunId, startProc, type Proc, type Target } from "../src/runs.ts";
+import { spawnDetached, spawnRunner } from "../src/proc.ts";
+import { Ds9Error } from "../src/errors.ts";
+
+let root: string;
+let t: Target;
+const started: Proc[] = [];
+
+// A Target over this machine's sh: the run folders live in a temp folder.
+function hostTarget(): Target {
+  return {
+    name: "host", runs: join(root, "runs"),
+    exec: (argv, opts) => spawnRunner(argv, opts?.input === undefined ? {} : { input: opts.input }).then(r => ({ exitCode: r.code, stdout: r.stdout, stderr: r.stderr })),
+    spawn: (argv, opts) => spawnDetached(argv, opts?.env === undefined ? undefined : { env: opts.env }),
+  };
+}
+const text = (p: { data: Uint8Array }): string => new TextDecoder().decode(p.data);
+const start = async (...a: Parameters<typeof startProc> extends [Target, ...infer R] ? R : never): Promise<Proc> => { const p = await startProc(t, ...a); started.push(p); return p; };
+const kill = async (pid: number, sig: string): Promise<void> => { await spawnRunner(["kill", `-${sig}`, String(pid)]); };
+
+before(() => { root = mkdtempSync(join(tmpdir(), "ds9-runs-")); t = hostTarget(); });
+after(async () => {
+  for (const p of started) { try { if ((await p.state()).state === "running") await p.signal("KILL"); } catch { /* already gone */ } }
+  rmSync(root, { recursive: true, force: true });
+});
+
+test("a run records its output and its exit code", async () => {
+  const p = await start(["sh", "-c", "echo out; echo err >&2; exit 3"], { label: "x" });
+  assert.deepEqual(await p.wait({ pollMs: 20 }), { state: "exited", exitCode: 3 });
+  assert.equal(text(await p.output()), "out\n"); assert.equal(text(await p.output({ stream: "stderr" })), "err\n");
+  assert.deepEqual(Object.keys(p.info).sort(), ["argv", "cwd", "id", "kind", "label", "startedAt"]);
+});
+test("output is paged by byte offset", async () => {
+  const p = await start(["sh", "-c", "printf abcdefghij"]); await p.wait({ pollMs: 20 });
+  const a = await p.output({ maxBytes: 4 }); assert.equal(text(a), "abcd"); assert.deepEqual([a.next, a.end], [4, false]);
+  const b = await p.output({ from: a.next, maxBytes: 100 }); assert.equal(text(b), "efghij"); assert.deepEqual([b.next, b.end], [10, true]);
+  await assert.rejects(p.output({ maxBytes: 4_194_305 }), (e: Ds9Error) => e.step === "output");
+});
+test("a run with no output yet gives an empty page, not an error", async () => {
+  const p = await start(["sleep", "5"]);
+  const page = await p.output({ stream: "stderr" });
+  assert.deepEqual([page.data.length, page.next, page.end], [0, 0, true]);
+  await p.signal("KILL");
+});
+test("follow yields everything and ends when the run ends", async () => {
+  const p = await start(["sh", "-c", "echo a; sleep 0.3; echo b"]);
+  let all = ""; for await (const chunk of p.follow({ pollMs: 20 })) all += new TextDecoder().decode(chunk);
+  assert.equal(all, "a\nb\n");
+});
+test("signal ends a running run, and its exit code is recorded", async () => {
+  const p = await start(["sleep", "60"]); assert.deepEqual(await p.state(), { state: "running" });
+  await p.signal("TERM"); assert.deepEqual(await p.wait({ pollMs: 20 }), { state: "exited", exitCode: 143 });
+  await assert.rejects(p.signal("TERM"), (e: Ds9Error) => e.step === "signal");
+});
+test("wait rejects at its timeout and the run goes on", async () => {
+  const p = await start(["sleep", "60"]);
+  await assert.rejects(p.wait({ timeoutMs: 100, pollMs: 20 }), (e: Ds9Error) => e.step === "wait");
+  assert.deepEqual(await p.state(), { state: "running" });
+  await p.signal("KILL"); await p.wait({ pollMs: 20 });
+});
+test("a run whose process is gone reads as lost, and wait ends", async () => {
+  const p = await start(["sleep", "60"]); const dir = `${t.runs}/${p.id}`;
+  await kill(Number(await readFile(`${dir}/pid`, "utf8")), "KILL");
+  // as if the sandbox stopped: the runner died too, so no exit file is written
+  await p.wait({ pollMs: 20 }); await unlink(`${dir}/exit`).catch(() => {});
+  assert.deepEqual(await p.wait({ pollMs: 20 }), { state: "lost" });
+});
+test("a run from before a restart reads as lost even when its process number is alive", async () => {
+  const p = await start(["sleep", "60"]); const dir = `${t.runs}/${p.id}`; const real = await readFile(`${dir}/pid`, "utf8");
+  try {
+    await writeFile(`${dir}/boot`, "another-boot\n");
+    await writeFile(`${dir}/pid`, String(process.pid));   // a live process that is not the run
+    assert.deepEqual(await p.state(), { state: "lost" });
+  } finally { await kill(Number(real), "KILL"); }
+});
+test("the environment reaches the command and is not written down", async () => {
+  const p = await start(["sh", "-c", "echo $TOKEN"], { env: { TOKEN: "s3cret" } }); await p.wait({ pollMs: 20 });
+  assert.equal(text(await p.output()), "s3cret\n"); assert.equal((await readFile(`${t.runs}/${p.id}/meta.json`, "utf8")).includes("s3cret"), false);
+});
+test("getProc finds a run by id, refuses an id that is not one, and listProcs is oldest first", async () => {
+  const a = await start(["true"]); await new Promise(r => setTimeout(r, 1100)); const b = await start(["true"]);
+  assert.deepEqual((await getProc(t, a.id)).info, a.info);
+  await assert.rejects(getProc(t, "../etc"), (e: Ds9Error) => e.step === "process"); await assert.rejects(getProc(t, "20260101t000000z-zzzz"), /no run/);
+  const ids = (await listProcs(t)).map(i => i.id);
+  assert.ok(ids.indexOf(a.id) >= 0 && ids.indexOf(a.id) < ids.indexOf(b.id));
+  assert.deepEqual(ids, [...ids].sort());
+});
+test("newRunId sorts by time", () => { assert.equal(newRunId(new Date("2026-11-27T15:30:00Z"), () => "ab12"), "20261127t153000z-ab12"); });

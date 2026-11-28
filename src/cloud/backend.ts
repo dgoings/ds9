@@ -1,6 +1,6 @@
 import { Ds9Error } from "../errors.ts";
 import { mergeEntries } from "../netlog.ts";
-import type { Backend, BoxInfo, CreateSpec, ExecOptions, ExecResult, Network, NetworkLog } from "../types.ts";
+import type { Backend, BoxInfo, CreateSpec, ExecOptions, ExecResult, Network, NetworkLog, SpawnOptions } from "../types.ts";
 import type { CloudApi, CloudCreate, CloudSandbox } from "./api.ts";
 
 const status = (s: string): BoxInfo["status"] => (s === "running" || s === "stopped" || s === "stopping" ? s : "other");
@@ -104,6 +104,14 @@ export class CloudBackend implements Backend {
     if (opts.env !== undefined) run.env = opts.env;
     if (opts.timeoutMs !== undefined) run.timeoutMs = opts.timeoutMs;
     return call("exec", `running ${argv[0] ?? "the command"} in ${name}`, () => this.api.run(s.id, argv, run));
+  }
+
+  async spawn(name: string, argv: string[], opts: SpawnOptions = {}): Promise<void> {
+    const s = await this.find("start", name);
+    const run: SpawnOptions = {};
+    if (opts.cwd !== undefined) run.cwd = opts.cwd;
+    if (opts.env !== undefined) run.env = opts.env;
+    await call("start", `starting ${argv[0] ?? "the process"} in ${name}`, () => this.api.spawn(s.id, argv, run));
   }
 
   async readFile(name: string, path: string): Promise<Uint8Array> {

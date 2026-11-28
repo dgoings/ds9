@@ -12,6 +12,7 @@ export interface CreateSpec {
   network: Network; allow: string[]; labels: Record<string, string>;
 }
 export interface ExecOptions { cwd?: string; env?: Record<string, string>; timeoutMs?: number; input?: string | Uint8Array }
+export interface SpawnOptions { cwd?: string; env?: Record<string, string> }
 export interface ExecResult { exitCode: number; stdout: string; stderr: string; truncated?: true } // truncated: the output was cut at a size limit
 export interface NetworkEntry { host: string; count: number; reason?: string }
 export interface NetworkLog { reached: NetworkEntry[]; blocked: NetworkEntry[] }
@@ -22,6 +23,7 @@ export interface Backend {
   exec(name: string, argv: string[], opts?: ExecOptions): Promise<ExecResult>; // a non-zero exit is a result, not an error
   readFile(name: string, path: string): Promise<Uint8Array>;
   writeFile(name: string, path: string, data: Uint8Array): Promise<void>;
+  spawn(name: string, argv: string[], opts?: SpawnOptions): Promise<void>; // starts argv and returns without waiting. The process outlives this call and its caller.
   stop(name: string): Promise<void>;
   start(name: string): Promise<void>;
   renew(name: string, ttlMs: number): Promise<void>;
