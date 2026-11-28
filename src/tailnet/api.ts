@@ -3,6 +3,7 @@ import { Ds9Error } from "../errors.ts";
 const BASE = "https://api.tailscale.com";
 const TAG = "tag:sbx";
 const TOKEN_MARGIN_MS = 60_000;
+const REQUEST_LIMIT_MS = 30_000;
 const KEY_SHAPE = /tskey-[A-Za-z0-9_-]+/g;
 
 export interface TailscaleCredentials { id: string; secret: string }
@@ -88,7 +89,7 @@ export class TailscaleApi {
     const headers: Record<string, string> = {};
     if (token !== undefined) headers["Authorization"] = `Bearer ${token}`;
     if (payload !== undefined) headers["Content-Type"] = payload.type;
-    const init: RequestInit = { method, headers };
+    const init: RequestInit = { method, headers, signal: AbortSignal.timeout(REQUEST_LIMIT_MS) };
     if (payload !== undefined) init.body = payload.body;
     try {
       return await this.fetchFn(`${BASE}${path}`, init);
@@ -106,8 +107,8 @@ export class TailscaleApi {
   }
 
   private fail(message: string): Ds9Error {
-    let text = message.replace(KEY_SHAPE, "<redacted>");
+    let text = message;
     for (const secret of [this.known?.secret, this.token]) if (secret !== undefined && secret !== "") text = text.split(secret).join("<redacted>");
-    return new Ds9Error("tailnet", text);
+    return new Ds9Error("tailnet", text.replace(KEY_SHAPE, "<redacted>"));
   }
 }

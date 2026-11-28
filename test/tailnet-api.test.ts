@@ -145,3 +145,35 @@ test("credentials come from the environment, then the keychain, then nothing; ea
   const throwing: typeof none.run = async () => { throw new Error("timed out"); };
   assert.equal(await tailscaleCredentials({}, throwing, "darwin"), undefined);
 });
+
+test("every request carries an abort signal", async () => {
+  const signals: unknown[] = [];
+  const answers = [
+    () => ({ access_token: "plain-token-xyz", expires_in: 3600 }),
+    () => ({ key: "tskey-auth-abc" }),
+    () => ({ devices: [device("1", "ds9-a")] }),
+    () => ({}),
+  ];
+  const fetchFn = (async (_url: string, init: RequestInit = {}) => { signals.push(init.signal); return new Response(JSON.stringify(answers.shift()!()), { status: 200 }); }) as typeof fetch;
+  const api = new TailscaleApi(async () => ({ id: "i", secret: "plain-secret-xyz" }), fetchFn);
+  await api.mintKey();
+  await api.free("ds9-a");
+  assert.equal(signals.length, 4);
+  for (const signal of signals) assert.ok(signal instanceof AbortSignal);
+});
+
+test("a secret and a token that do not look like keys are redacted from a network failure's text", async () => {
+  for (const secret of ["plain-secret-xyz", "tskey-client-abc.def+ghi"]) {
+    let calls = 0;
+    const fetchFn = (async () => {
+      calls++;
+      if (calls === 1) return new Response(JSON.stringify({ access_token: "plain-token+xyz", expires_in: 3600 }), { status: 200 });
+      throw new Error(`reset: tskey-auth-abc ${secret} plain-token+xyz`);
+    }) as typeof fetch;
+    const api = new TailscaleApi(async () => ({ id: "i", secret }), fetchFn);
+    await assert.rejects(api.mintKey(), (e: Ds9Error) => {
+      for (const leak of ["tskey-auth-abc", secret, "plain-token+xyz", "def+ghi", "abc.def"]) assert.ok(!e.message.includes(leak), `${leak} in: ${e.message}`);
+      return e.message.includes("<redacted>");
+    });
+  }
+});
