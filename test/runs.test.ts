@@ -122,5 +122,8 @@ test("activity says whether a run is running and when one last changed", async (
   const when = new Date("2020-01-01T00:00:00Z");
   for (const f of readdirSync(`${own.runs}/${p.id}`)) await utimes(`${own.runs}/${p.id}/${f}`, when, when);
   assert.deepEqual(await activity(own), { running: false, last: "2020-01-01T00:00:00.000Z" });
+  const seen: (number | undefined)[] = [];
+  await activity({ runs: own.runs, exec: async (_argv, opts) => { seen.push(opts?.timeoutMs); return { exitCode: 0, stdout: "no\n", stderr: "" }; } });
+  assert.deepEqual(seen, [60_000]);
   await assert.rejects(activity({ runs: own.runs, exec: async () => ({ exitCode: 1, stdout: "", stderr: "no sh" }) }), (e: Ds9Error) => e.step === "activity");
 });

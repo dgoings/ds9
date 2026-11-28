@@ -29,6 +29,7 @@ const REMOVE = 'rm -rf "$1"';
 const ACTIVITY = 'r=no; for d in "$1"/*/; do [ -d "$d" ] || continue; case "$(sh -c "$2" ds9-run "${d%/}")" in running|starting) r=yes;; esac; done; echo $r; find "$1" -type f -exec sh -c \'for f; do stat -c %Y "$f" 2>/dev/null || stat -f %m "$f"; done\' ds9-run {} + 2>/dev/null | sort -n | tail -1; true';
 const LIST = 'for m in "$1"/*/meta.json; do [ -f "$m" ] && { cat "$m"; echo; }; done; true';
 
+const ACTIVITY_LIMIT_MS = 60_000;
 const ID = /^[a-z0-9-]{1,64}$/;
 const CHARS = "abcdefghijklmnopqrstuvwxyz0123456789";
 const randomChars = (): string => Array.from({ length: 4 }, () => CHARS[Math.floor(Math.random() * CHARS.length)]).join("");

@@ -84,7 +84,8 @@ export function planSweep(state: SweepState, now: Date, limits: typeof LIMITS = 
           else if (age >= limits.stoppedMaxAgeHours * HOUR) {
             removes.push({ kind: "remove", name: b.name, where, reason: `stopped ${hours(age)}h (limit ${limits.stoppedMaxAgeHours}h)` });
           }
-        } else if (twin.status === "running" && age !== undefined && age >= limits.leftoverMinAgeHours * HOUR) {
+        } else if (twin.status === "running" && age !== undefined && age >= limits.leftoverMinAgeHours * HOUR && (since(twin.createdAt, now) ?? -1) >= limits.leftoverMinAgeHours * HOUR) {
+          // the running copy is itself an hour old: a move still going has a young one
           sources.push({ kind: "remove-source", name: b.name, where, reason: "left by a move" });
         }
       }
@@ -182,6 +183,12 @@ export function makeSweeper(deps: { ds9: Ds9; runner: Runner; home: string; now?
       if (info === undefined) return skip(`${a.name} is gone`);
       const planned = a.kind === "remove" || a.kind === "remove-source" ? "stopped" : "running";
       if (info.status !== planned) return skip(`${a.name} is now ${info.status}, not ${planned}`);
+      if (a.kind === "remove-source") {
+        const there = other(a.where);
+        if (!(there === "local" ? now.local : now.cloud)?.some(b => b.name === a.name && b.status === "running")) {
+          return skip(`${a.name} is no longer running ${there === "cloud" ? "in the cloud" : "on the laptop"}`);
+        }
+      }
       const box = await deps.ds9.get(a.name, a.where);
       if (a.kind === "renew") await box.renew(`${LIMITS.renewToHours}h`);
       else if (a.kind === "stop") await box.stop();
