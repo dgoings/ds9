@@ -9,7 +9,7 @@ import type { AgentMessage, AgentOptions, AgentStatus } from "../src/agent.ts";
 import { Ds9Error } from "../src/errors.ts";
 import type { Box, MoveOptions, MoveReport } from "../src/box.ts";
 import type { CreateOptions, Ds9, RunOptions, RunOutcome } from "../src/core.ts";
-import type { BoxInfo, ExecOptions, ExecResult, NetworkEntry, Where } from "../src/types.ts";
+import type { BoxInfo, ExecOptions, ExecResult, NetworkEntry, SweepResult, Where } from "../src/types.ts";
 import { makeDs9 } from "../src/core.ts";
 import { FakeBackend, FakeRunner } from "./fakes.ts";
 import { USAGE } from "../src/cli/output.ts";
@@ -57,6 +57,8 @@ class FakeDs9 {
   moved: MoveReport = { name: "ds9-x", from: "local", to: "cloud", backedUp: [], skipped: [], interrupted: [], warnings: [] };
   moves: MoveOptions[] = [];
   moveFails: Error | undefined;
+  swept: SweepResult = { actions: [], warnings: [] };
+  sweeps: ({ dryRun?: boolean } | undefined)[] = [];
 
   private box(info: BoxInfo): Box {
     const self = this;
@@ -91,6 +93,7 @@ class FakeDs9 {
     return this.box({ name, where: where ?? "local", id: "1", status: this.status });
   };
   list = async () => this.listed;
+  sweep = async (o?: { dryRun?: boolean }): Promise<SweepResult> => { if (this.fail) throw this.fail; this.sweeps.push(o); return this.swept; };
   run = async (o: RunOptions): Promise<RunOutcome> => { if (this.fail) throw this.fail; this.ran.push(o); return this.runOutcome; };
   saveNetwork = async (_box: Box, dir: string) => { this.saved.push(dir); return { added: ["pypi.org:443"] }; };
 }
@@ -651,3 +654,42 @@ for (const bad of [["move"], ["move", "ds9-a"], ["move", "ds9-a", "--to", "mars"
     assert.deepEqual([t.ds9.got, t.ds9.moves], [[], []]);
   });
 test("the usage names move", () => { assert.match(USAGE, /\n {2}ds9 move <box> --to cloud\|local \[--ttl 8h\]\n/); });
+
+test("sweep prints one line per action, the failures and the warnings", async () => {
+  t.ds9.swept = { actions: [{ kind: "stop", name: "ds9-a-aaaaa", where: "local", reason: "idle 5h (limit 4h)", done: true }, { kind: "remove-source", name: "ds9-b-bbbbb", where: "local", reason: "left by a move", done: false, error: "busy" }], warnings: ["w"] };
+  assert.equal(await main(["sweep"], t), 0);
+  assert.equal(t.out, "stop ds9-a-aaaaa: idle 5h (limit 4h)\nremove move source ds9-b-bbbbb: left by a move FAILED: busy\nwarning: w\n");
+  assert.deepEqual(t.ds9.sweeps, [{}]);
+});
+test("sweep names every kind of action", async () => {
+  const kinds = ["renew", "stop", "remove", "remove-source", "remove-template"] as const;
+  t.ds9.swept = { actions: kinds.map(kind => ({ kind, name: "ds9-a-aaaaa", where: "cloud" as const, reason: "r", done: true })), warnings: [] };
+  await main(["sweep"], t);
+  assert.equal(t.out, "renew ds9-a-aaaaa: r\nstop ds9-a-aaaaa: r\nremove ds9-a-aaaaa: r\nremove move source ds9-a-aaaaa: r\nremove move template ds9-a-aaaaa: r\n");
+});
+test("sweep --dry-run marks each line, and an empty sweep says so", async () => {
+  t.ds9.swept = { actions: [{ kind: "stop", name: "ds9-a-aaaaa", where: "local", reason: "idle 5h (limit 4h)" }], warnings: [] };
+  assert.equal(await main(["sweep", "--dry-run"], t), 0);
+  assert.equal(t.out, "[dry run] stop ds9-a-aaaaa: idle 5h (limit 4h)\n");
+  assert.deepEqual(t.ds9.sweeps, [{ dryRun: true }]);
+  t.out = ""; t.ds9.swept = { actions: [], warnings: [] };
+  assert.equal(await main(["sweep"], t), 0);
+  assert.equal(t.out, "nothing to sweep\n");
+});
+test("sweep --json prints the result on one line", async () => {
+  t.ds9.swept = { actions: [{ kind: "remove", name: "ds9-a-aaaaa", where: "cloud", reason: "stopped 80h (limit 72h)", done: true }], warnings: ["w"], locked: true };
+  assert.equal(await main(["sweep", "--json"], t), 0);
+  assert.deepEqual(JSON.parse(t.out), t.ds9.swept);
+  assert.equal(t.out.trim().includes("\n"), false);
+});
+test("a sweep that can't run fails with exit 1", async () => {
+  t.ds9.fail = new Ds9Error("sweep", "can't list cloud sandboxes (401), so nothing was swept");
+  assert.equal(await main(["sweep"], t), 1);
+  assert.equal(t.err, "ds9 sweep: can't list cloud sandboxes (401), so nothing was swept\n");
+});
+for (const bad of [["sweep", "install"], ["sweep", "ds9-a"]])
+  test(`usage error: ds9 ${bad.join(" ")}`, async () => {
+    assert.equal(await main(bad, t), 2);
+    assert.deepEqual(t.ds9.sweeps, []);
+  });
+test("the usage names sweep", () => { assert.match(USAGE, /\n {2}ds9 sweep \[--dry-run\]\n/); });

@@ -3,7 +3,7 @@ import { Ds9Error } from "./errors.ts";
 import { generateName, validateName } from "./names.ts";
 import { allowHost, hostName, LAPTOP, parseDuration } from "./units.ts";
 import { newlyBlocked } from "./netlog.ts";
-import type { Backend, BoxInfo, CreateSpec, ExecOptions, ExecResult, Network, NetworkEntry, Project, Where } from "./types.ts";
+import type { Backend, BoxInfo, CreateSpec, ExecOptions, ExecResult, Network, NetworkEntry, Project, SweepResult, Where } from "./types.ts";
 
 export { WORKDIR };
 
@@ -41,6 +41,8 @@ export interface Ds9 {
   list(options?: { where?: Where }): Promise<{ boxes: BoxInfo[]; warnings: string[] }>;
   run(options: RunOptions): Promise<RunOutcome>;
   saveNetwork(box: Box, dir: string): Promise<{ added: string[] }>;
+  // Renews, stops and removes sandboxes by the rules in src/local/sweep.ts. Only an entry on a laptop with sbx has one.
+  sweep(opts?: { dryRun?: boolean }): Promise<SweepResult>;
 }
 
 const REPO = /^[\w.-]+\/[\w.-]+$/;
@@ -377,6 +379,7 @@ export function makeDs9(deps: Deps): Ds9 {
 
   return {
     create, get, list, run,
+    async sweep() { throw new Ds9Error("sweep", "a sweep runs on a laptop with sbx"); },
     async saveNetwork(box, dir) {
       if (deps.saveAllow === undefined) throw new Ds9Error("save", "this entry can't write a project file");
       const { added } = await deps.saveAllow(dir, (await box.network.reached()).map(e => e.host));

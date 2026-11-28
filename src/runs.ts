@@ -24,6 +24,9 @@ const STATE = 'd="$1"; if [ ! -d "$d" ]; then echo none; elif [ -f "$d/exit" ]; 
 const PAGE = 'f="$1/$2"; [ -f "$f" ] || { echo 0; exit 0; }; wc -c < "$f"; tail -c "+$3" "$f" | head -c "$4" | base64';
 const SIGNAL = 'kill -"$2" "$(cat "$1/pid")"';
 const REMOVE = 'rm -rf "$1"';
+// "$1" is the runs folder and "$2" the STATE script. Prints "yes" when a run is running or starting, else "no", then the newest
+// time any file under the runs folder changed, in seconds. stat -c is GNU's and stat -f is BSD's: the sandbox has the first.
+const ACTIVITY = 'r=no; for d in "$1"/*/; do [ -d "$d" ] || continue; case "$(sh -c "$2" ds9-run "${d%/}")" in running|starting) r=yes;; esac; done; echo $r; find "$1" -type f -exec sh -c \'for f; do stat -c %Y "$f" 2>/dev/null || stat -f %m "$f"; done\' ds9-run {} + 2>/dev/null | sort -n | tail -1; true';
 const LIST = 'for m in "$1"/*/meta.json; do [ -f "$m" ] && { cat "$m"; echo; }; done; true';
 
 const ID = /^[a-z0-9-]{1,64}$/;
@@ -171,6 +174,16 @@ export async function getProc(target: Target, id: string): Promise<Proc> {
   } catch (e) {
     throw new Ds9Error("process", `the record of ${id} in ${target.name} can't be read`, { cause: e });
   }
+}
+
+// Is any run running, and when did a run's files last change? Only a way to run a command is needed.
+export async function activity(target: Pick<Target, "exec" | "runs">): Promise<{ running: boolean; last?: string }> {
+  const r = await target.exec(["sh", "-c", ACTIVITY, "ds9-run", target.runs, STATE], { cwd: "/" });
+  if (r.exitCode !== 0) throw new Ds9Error("activity", `could not read the runs: ${(r.stderr || r.stdout).trim().slice(-500)}`);
+  const [answer, seconds] = r.stdout.split("\n");
+  if (answer !== "yes" && answer !== "no") throw new Ds9Error("activity", `could not read the runs: unexpected "${r.stdout.trim().slice(0, 100)}"`);
+  const last = Number(seconds);
+  return { running: answer === "yes", ...(seconds !== undefined && seconds.trim() !== "" && Number.isFinite(last) ? { last: new Date(last * 1000).toISOString() } : {}) };
 }
 
 export async function listProcs(target: Target): Promise<ProcInfo[]> {

@@ -5,7 +5,13 @@ export type Where = "local" | "cloud";
 export interface BoxInfo {
   name: string; where: Where; id: string; status: "running" | "stopped" | "stopping" | "other";
   createdAt?: string; expiresAt?: string; network?: Network;
+  lastUsedAt?: string; // local only: sbx's last_used_at
 }
+export interface SweepAction {
+  kind: "renew" | "stop" | "remove" | "remove-source" | "remove-template"; name: string; where: Where; reason: string;
+  done?: boolean; error?: string;
+}
+export interface SweepResult { actions: SweepAction[]; warnings: string[]; locked?: true }
 export interface CreateSpec {
   name: string; base: string; kits: string[]; cpus: number; memoryGb: number;
   ttlMs: number; onTimeout: "stop" | "delete"; arch: "arm64" | "amd64"; secrets: string[];

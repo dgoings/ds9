@@ -61,6 +61,12 @@ test("list keeps ds9- names and marks open and restricted", async () => {
   setup([[["sbx", "ls"], { stdout: fixture("sbx-ls-local.json") }], [["sbx", "policy", "ls"], { stdout: fixture("sbx-policy-ls.json") }]]);
   assert.deepEqual((await backend.list()).map(b => [b.name, b.status, b.network]), [["ds9-open-aaaa", "running", "open"], ["ds9-closed-bbbb", "stopped", "restricted"]]);
 });
+test("list carries last_used_at as lastUsedAt, and leaves it out when sbx gives none", async () => {
+  setup([[["sbx", "ls"], { stdout: fixture("sbx-ls-local.json") }], [["sbx", "policy", "ls"], { stdout: fixture("sbx-policy-ls.json") }]]);
+  assert.deepEqual((await backend.list()).map(b => b.lastUsedAt), ["2026-11-01T22:38:48.146535Z", "2026-10-30T18:25:34.05401Z"]);
+  setup([[["sbx", "ls"], { stdout: '[{"name":"ds9-x-aaaaa","id":"1","status":"running"}]' }]]);
+  assert.equal("lastUsedAt" in (await backend.list())[0]!, false);
+});
 test("list survives a failing policy listing", async () => {
   setup([[["sbx", "ls"], { stdout: fixture("sbx-ls-local.json") }], [["sbx", "policy", "ls"], { code: 1 }]]);
   const boxes = await backend.list();

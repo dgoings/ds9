@@ -6,7 +6,7 @@ import type { Backend, BoxInfo, CreateSpec, ExecOptions, ExecResult, Network, Ne
 const BUILDER = "ds9-builder";
 const MINUTE = 60_000;
 
-interface SbxRow { name: string; id: string; status: string; created_at?: string }
+interface SbxRow { name: string; id: string; status: string; created_at?: string; last_used_at?: string }
 interface PolicyRule { applies_to?: string; decision?: string; resources?: string[] }
 interface LogRow { host: string; count: number; reason?: string }
 
@@ -85,6 +85,7 @@ export class SbxBackend implements Backend {
     return rows.map((r): BoxInfo => {
       const box: BoxInfo = { name: r.name, where: "local", id: r.id, status: status(r.status) };
       if (r.created_at !== undefined) box.createdAt = r.created_at;
+      if (r.last_used_at !== undefined) box.lastUsedAt = r.last_used_at;
       if (rules !== undefined) {
         const open = rules.some(x => x.applies_to === `sandbox:${r.name}` && x.decision === "allow" && (x.resources ?? []).includes("**"));
         box.network = (open ? "open" : "restricted") satisfies Network;

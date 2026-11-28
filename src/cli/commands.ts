@@ -10,7 +10,7 @@ import { spawnRunner } from "../proc.ts";
 import { parseDuration } from "../units.ts";
 import { claudeToken } from "./credentials.ts";
 import type { Io } from "./main.ts";
-import { boxTable, entryList, errorJson, lineBreak, moved, refusedLine, removed, stoppedLine, TRUNCATED, warningLine } from "./output.ts";
+import { boxTable, entryList, errorJson, lineBreak, moved, refusedLine, removed, stoppedLine, sweepText, TRUNCATED, warningLine } from "./output.ts";
 
 export class UsageError extends Error {}
 
@@ -422,4 +422,17 @@ const move: Command = {
   },
 };
 
-export const commands: Record<string, Command> = { create, run, exec, ls, stop, start, rm, net, agent, move };
+const sweep: Command = {
+  options: { "dry-run": { type: "boolean" }, ...json },
+  plan: p => {
+    if (p.positionals.length > 0) throw new UsageError("sweep takes no arguments");
+    const dryRun = flag(p.values, "dry-run");
+    return async ds9 => {
+      const result = await ds9.sweep(dryRun ? { dryRun } : {});
+      out(p.io, p.values, result, sweepText(result, dryRun));
+      return 0;
+    };
+  },
+};
+
+export const commands: Record<string, Command> = { create, run, exec, ls, stop, start, rm, net, agent, move, sweep };

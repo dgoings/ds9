@@ -7,7 +7,9 @@ import { SbxBackend, parseCloudRules } from "./local/sbx.ts";
 import { check, spawnRunner, type Runner } from "./proc.ts";
 import { findProject, saveAllow } from "./project.ts";
 import { snapshot } from "./snapshot.ts";
-import { resolve } from "node:path";
+import { makeSweeper } from "./local/sweep.ts";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
 
 export interface Ds9Options { docker?: { username: string; token: string }; runner?: Runner; cloudApi?: CloudApi }
 
@@ -36,7 +38,7 @@ export function createDs9(options: Ds9Options = {}): Ds9 {
       return parseCloudRules(r.stdout);
     },
   });
-  return makeDs9({
+  const ds9 = makeDs9({
     local,
     ...(cloud === undefined ? {} : { cloud }),
     project: findProject,
@@ -50,6 +52,7 @@ export function createDs9(options: Ds9Options = {}): Ds9 {
     snapshot: dir => snapshot(dir, runner),
     move: makeMover({ runner, local, cloud }),
   });
+  return { ...ds9, sweep: makeSweeper({ ds9, runner, home: process.env.DS9_HOME ?? join(homedir(), ".ds9") }) };
 }
 
 export { Ds9Error } from "./errors.ts";
@@ -57,4 +60,4 @@ export type { Ds9, CreateOptions, RunOptions, RunOutcome, GitIdentity } from "./
 export type { Box, BoxTools, MoveOptions, MoveReport, RemoveReport } from "./box.ts";
 export type { AgentRun, AgentOptions, AgentStatus, AgentMessage } from "./agent.ts";
 export type { Proc, ProcState, ProcInfo, OutputPage, Signal, StartOptions } from "./runs.ts";
-export type { BoxInfo, ExecOptions, ExecResult, NetworkEntry, NetworkLog, Network, Where, Project } from "./types.ts";
+export type { BoxInfo, SweepAction, SweepResult, ExecOptions, ExecResult, NetworkEntry, NetworkLog, Network, Where, Project } from "./types.ts";

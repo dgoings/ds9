@@ -1,10 +1,10 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
-import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, unlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { getProc, listProcs, newRunId, startProc, type Proc, type Target } from "../src/runs.ts";
+import { activity, getProc, listProcs, newRunId, startProc, type Proc, type Target } from "../src/runs.ts";
 import { spawnDetached, spawnRunner } from "../src/proc.ts";
 import { Ds9Error } from "../src/errors.ts";
 
@@ -110,4 +110,17 @@ test("a run that never got its pid reads as lost after a restart", async () => {
   await writeFile(`${dir}/boot`, "another-boot\n");
   const p = await getProc(t, "20260101t000000z-hand");
   assert.deepEqual(await p.state(), { state: "lost" }); assert.deepEqual(await p.wait({ pollMs: 20 }), { state: "lost" });
+});
+test("activity says whether a run is running and when one last changed", async () => {
+  const own: Target = { ...hostTarget(), runs: join(root, "runs-activity") };
+  assert.deepEqual(await activity(own), { running: false });   // no runs folder at all
+  const p = await startProc(own, ["sleep", "60"]); started.push(p);
+  const busy = await activity(own);
+  assert.equal(busy.running, true);
+  assert.ok(Math.abs(Date.parse(busy.last!) - Date.now()) < 60_000);
+  await p.signal("KILL"); await p.wait({ pollMs: 20 });
+  const when = new Date("2020-01-01T00:00:00Z");
+  for (const f of readdirSync(`${own.runs}/${p.id}`)) await utimes(`${own.runs}/${p.id}/${f}`, when, when);
+  assert.deepEqual(await activity(own), { running: false, last: "2020-01-01T00:00:00.000Z" });
+  await assert.rejects(activity({ runs: own.runs, exec: async () => ({ exitCode: 1, stdout: "", stderr: "no sh" }) }), (e: Ds9Error) => e.step === "activity");
 });
