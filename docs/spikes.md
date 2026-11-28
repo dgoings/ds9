@@ -1491,3 +1491,200 @@ What `sbx` itself does, which DS9 has to live with:
   A way to avoid them would be to start `sbx create` in its own process
   group, so that Ctrl-C doesn't reach it, let it finish, and then
   remove the sandbox. Not done.
+
+## Checks for the agent and move plan (2026-11-27)
+
+Run on 2026-11-28 for Task 1 of
+`docs/superpowers/plans/2026-11-27-ds9-agent-and-move.md`. `sbx` 0.54.1,
+SDK 0.53.0, arm64. The scripts are `spikes/ts/s10-step3.sh` (the `sbx`
+half) and `spikes/ts/s10-step3.mjs` (the API half). Every sandbox was
+named `ds9-live-c<n>` and removed afterwards by name.
+
+### C1: a process started through `sbx exec` on the laptop
+
+- `sbx exec <box> -- sh -c 'nohup "$@" >/dev/null 2>&1 </dev/null &' ds9-spawn sh -c 'sleep 90; …'`
+  returned in under a second, and the process was running inside.
+- **It did not finish.** A local sandbox with no `sbx exec` attached
+  stops by itself. Timed: the sandbox was `stopped` 32 seconds after the
+  last `sbx exec` ended. The process died with it, and its file was
+  never written.
+- **The fallback works.** A detached `sbx exec` on the laptop
+  (`spawn(..., { detached: true, stdio: "ignore" })`, then `unref()`),
+  left running after the Node process that started it had exited, kept
+  the sandbox running for the whole 150 seconds, and the command
+  finished and wrote its file.
+- Killing that `sbx exec` on the laptop does not kill the process in the
+  sandbox at once: it was still alive a second later. It dies when the
+  sandbox stops, about 30 seconds on.
+- The boot id (`/proc/sys/kernel/random/boot_id`) changes when a local
+  sandbox stops and starts, and after a move.
+- `sbx exec` on a stopped local sandbox starts it first.
+- The kit capability `com.docker.sandbox/long-running@1` (in
+  `kits/tailnet/tailnet.yaml`) is what keeps a local sandbox running
+  with nothing attached. A sandbox made without that kit has no such
+  thing. Not tested here.
+
+### C2: a process started through the API
+
+`sandbox.processes.start({ args, label: "ds9" })` returned in 879 ms
+with the process `running`. The Node process then exited. From a new
+process 84 seconds later, the file the command wrote after its
+`sleep 60` was there, and the API listed the process as `exited`, exit
+code 0. `effectiveFeatures.outputRetention` is
+`{"minBytes":"8388608","minDuration":"60s"}`.
+
+### C3: the Claude CLI's stream-json output
+
+Run in a cloud sandbox and in a local one, with the token in the one
+process's environment: `claude -p --output-format stream-json --verbose
+--permission-mode bypassPermissions [--model claude-haiku-5-5]
+[--effort low] -- "<prompt>"`.
+
+- Four lines each time, each a JSON object with `type` and
+  `session_id`: `system` (subtype `init`), `assistant`,
+  `rate_limit_event`, `result` (subtype `success`).
+- **The first line has a `model` field.** Its other fields include
+  `session_id`, `cwd`, `permissionMode`, `tools`, `claude_code_version`.
+- The `result` line has `result`, `session_id`, `is_error`, and also
+  `subtype`, `stop_reason`, `num_turns`, `duration_ms`, `total_cost_usd`,
+  `usage`, `modelUsage`, `api_error_status`, `permission_denials`.
+- **`--` before the prompt is accepted,** and a prompt of `- say pong`
+  after it is read as a prompt (the reply was "pong").
+- `--effort low` is accepted.
+- **With no `--model`, the run works.** The model was
+  `claude-sonnet-5-5` on both sides with the token in the environment.
+- With stdin not closed the CLI prints "no stdin data received in 3s"
+  on stderr and waits those three seconds. With `< /dev/null` it does
+  not.
+
+### C4: `sbx secret ls --service anthropic -q`
+
+With no Claude sign-in stored: exit code 0, nothing on stdout, nothing
+on stderr.
+
+### C5: an explicit "open" rule at a cloud create
+
+`network: { policies: [{ mode: "denyAll", allowNetworks: ["**"] }] }`
+on a create through the API:
+
+- accepted;
+- `curl https://example.org` in the sandbox gave 200;
+- `ds9 ls` showed it as open;
+- `ds9 net allow <box> example.com --cloud` succeeded, and example.org
+  and example.com both gave 200 afterwards.
+
+After that allow, `ds9 ls` shows the network as blank, as it does for
+any cloud sandbox whose rules `sbx` has changed (see "Cloud network mode
+as `list` reads it"). `sbx --cloud policy ls` still lists `**`.
+
+### C6: a round trip with `sbx move`
+
+An open local sandbox made with `ds9 create --name ds9-live-c6`.
+
+To the cloud (`sbx move ds9-live-c6 --to cloud --ttl 1h --on-timeout
+stop -f --name ds9-live-c6`, stdin closed): 44 seconds.
+
+- **The local copy stays, `stopped`.** `sbx` says "Network rules you
+  added locally are not copied to the cloud sandbox" and "The sandbox's
+  kit network rules will be applied".
+- **The open sandbox arrived restricted.** `curl https://example.org`
+  and `https://github.com` both failed. It did not take the account's
+  Open default.
+- `sbx --cloud policy ls ds9-live-c6 --format json` prints one object:
+  `{"mode": "deny-all", "allow_networks": ["api.anthropic.com:443", …],
+  "deny_networks": []}`. The eight hosts are the `claude` kit's.
+- `sbx --cloud policy allow network --sandbox ds9-live-c6 '**'` was
+  accepted. example.org then gave 200, the listing gained `"**"`, and
+  `ds9 ls` showed the cloud copy as open.
+- The cloud row of `sbx --cloud ls --json`: `{name, id: "sbx_…", agent,
+  status: "running", cpus, memory_mib, template: "tmpl_…", created_at,
+  expires_at}`.
+- The move made a cloud template. A row of `sbx --cloud template ls
+  --json`: `{"id": "tmpl_…", "name": "moved-ds9-live-c6-576b9d4c",
+  "status": "completed", "source": "image", "total_size_bytes": 2361,
+  "created_at": "2026-11-28T21:00:10.674932Z"}`. It made no template on
+  the laptop.
+
+Back to the laptop (`sbx move ds9-live-c6 --to local -f --name
+ds9-live-c6`):
+
+- **With the stopped local copy still there, the move is refused at
+  once:** `local sandbox "ds9-live-c6" already exists; choose a
+  different --name`. Nothing changed.
+- With that copy removed: 36 seconds. The cloud copy was `stopping`
+  for about 45 seconds and then `stopped`. It is not removed.
+- **The arrival was restricted again,** and `stopped` by the time it
+  was listed: example.org gave 403, and github.com, which `sbx` allows
+  everywhere, gave 200. Its only rule on the laptop is the kit's row
+  (`name: "kit:ds9-live-c6"`, `applies_to: "sandbox:ds9-live-c6"`,
+  `decision: "allow"`, `editable: false`). The `**` allowed in the
+  cloud did not come back.
+- On the laptop `sbx policy ls --format json` is `{"rules": [...]}`.
+  An open sandbox made by `ds9 create` has four rows: the kit's allow
+  row, an allow row with `resources: ["**"]`, and two deny rows
+  (`localhost`, `host.docker.internal`).
+- The move made a template on the laptop:
+  `{"id": "sha256:…", "repository":
+  "docker.io/library/moved-ds9-live-c6-551ae821", "tag": "latest",
+  "digest": "sha256:…", "flavor": "claude", "created_at": …, "size": …}`.
+- A marker file in `/home/agent` survived both moves.
+- Claude ran in the sandbox after the round trip (the C3 command, all
+  four ways).
+
+Removing templates whose sandbox is gone:
+
+- `sbx --cloud template rm --force tmpl_…` removed the cloud one.
+- `sbx template rm --force docker.io/library/moved-…:latest` removed a
+  local one.
+
+### C7: a sandbox the API made, moved to the laptop
+
+`ds9 create --cloud --name ds9-live-c7` (arm64, base `claude`), then
+`sbx move ds9-live-c7 --to local -f --name ds9-live-c7`: 40 seconds.
+
+- `sbx ls --json` shows the arrival with `agent: "shell"`.
+- **Claude ran in it:** the C3 command gave "pong" with the token in
+  the environment.
+- `sbx` did not stop the cloud copy: "cloud source sandbox … has no
+  agent, so it can't currently be resumed once hibernated; leaving it
+  running until its TTL expires". It has to be removed.
+
+### C8: renewing a cloud sandbox's time limit
+
+A cloud sandbox made with a 10 minute limit and `onTimeout: "stop"`.
+Its `effectiveFeatures.timeouts` is `{"autoResume": true, "expiresAt":
+…, "initialTimeout": "600s", "onTimeout": "stop", "resumeTimeout":
+"600s"}`.
+
+- **A renewal is counted from now.** `renewTimeout({ timeoutMs: 30
+  minutes })` moved `expiresAt` to 30 minutes from the call, not 40.
+- **A renewal can't shorten the limit.** 5 minutes, with 30 left, was
+  refused: HTTP 409, `failedPrecondition`.
+- 23 hours, a minute after the create, was accepted.
+- 24 hours and 25 hours were refused. The SDK's error message is only
+  `failedPrecondition`. The server's words are in
+  `error.decoded.raw.message`: `timeout must not exceed 86400 seconds`.
+- The API gives no account-wide default or maximum limit to read.
+- **A stopped cloud sandbox does not start by itself for a run.**
+  `processes.run` on it failed with `ResourceWaitError: The endpoint is
+  not ready`, whatever `autoResume` says.
+- `onTimeout: "keep"` and `"restart"` are refused with a 2 minute or 5
+  minute limit (`features.timeouts: timeouts.keep_initial_minimum`).
+  Both are accepted with 60 minutes, and a sandbox asked for with
+  `"keep"` reads back as `onTimeout: "restart"`. `sbx`'s help says
+  restart "keeps it running by stopping and immediately starting it"
+  and needs a limit of at least an hour. What they do at the limit is
+  in the last part of this section.
+
+### Decisions for the plan
+
+| Id | Measured | What the plan does |
+|---|---|---|
+| C1 | **No.** `sbx exec` returns at once, but the sandbox stops about 30 seconds later and the process dies. A detached `sbx exec` on the laptop keeps the sandbox running until the command ends. | Task 2 uses its fallback: `SbxBackend.spawn` starts `sbx exec … -- <argv>` without the `nohup` wrapper as a detached process on the laptop (`spawnDetached` in `src/proc.ts`). A local run ends if that process is killed and the sandbox then stops. Because a stopped sandbox is the idle state of every local sandbox, the "start it first" refusal of `box.start`, `box.process`, `box.processes`, `box.agent` and `box.agentRun` applies to cloud sandboxes only; on the laptop `sbx exec` starts the sandbox, as `ds9 exec` already does. |
+| C2 | Yes. | `sdkApi.spawn` is as Task 2 writes it. |
+| C3 | The parser's assumptions hold. `--` is accepted. The first line has `model`. No `--model` works. | Task 3 as written. `AgentStatus.model` is the first line's `model`, and Task 4 prints `ds9: model <model>`. |
+| C4 | Exit 0 and nothing printed with no sign-in. | Task 3's check as written: exit 0 with a non-empty output means a sign-in is stored. |
+| C5 | All four yes. | Steps 4 to 7 of Task 1 are done: an open cloud sandbox asks for `**` by rule. |
+| C6 | An open sandbox arrives restricted to its kits' hosts, on both sides. `'**'` is accepted in the cloud. The far side must have no sandbox of that name. The listings and template rows are above. | Task 5 parses `{"rules": [...]}` on the laptop and `{mode, allow_networks, deny_networks}` in the cloud. Task 5's cloud `restore` sends `**` for an open sandbox. Task 7 uses the statuses (`stopped` local source at once; `stopping` for about 45 seconds for an `sbx`-made cloud source; an API-made cloud source left `running`), an arrival that may be `stopped`, and the two removal commands. A restricted sandbox arriving open was not seen; the check for it stays. |
+| C7 | Works. | Nothing more: Task 7 adds no warning for a `shell` arrival. |
+| C8 | Counted from now, never shorter, at most 86400 seconds, and not past 24 hours from the create. The refusal's words are in `decoded.raw.message`. | Tasks 3 and 8 renew as written, and only when the limit is sooner than what they want. `sdkApi.renew`'s error carries the server's message. `keep` and `restart` are recorded and used by no task. |
