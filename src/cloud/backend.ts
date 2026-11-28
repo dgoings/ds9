@@ -45,6 +45,7 @@ export class CloudBackend implements Backend {
     else if (spec.base.startsWith("images/")) input.image = spec.base;
     else input.imageRef = spec.base;
     if (spec.network === "restricted") input.allowNetworks = spec.allow;
+    else input.open = true;
 
     const created = await call("create", `creating ${spec.name}`, () => this.api.create(input));
     let made: CloudSandbox;

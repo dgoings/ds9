@@ -24,7 +24,10 @@ const running = (s: Sandbox): Sandbox => {
 };
 
 // The cloud refuses an empty secrets list (repeated.min_items), so the storage block is left out when there are none.
+// An open sandbox asks for "**" by rule: it is then open whatever the account's default policy is, and it has
+// rules of its own for a later allow to add to (docs/spikes.md, check C5 of 2026-11-27).
 export function launchOptions(input: CloudCreate): KitLaunchOptions {
+  const allowNetworks = input.open === true ? ["**"] : input.allowNetworks;
   return {
     displayName: input.displayName,
     resources: { cpus: input.cpus, memoryMib: input.memoryMib },
@@ -32,7 +35,7 @@ export function launchOptions(input: CloudCreate): KitLaunchOptions {
     lifecycle: { timeoutMs: input.timeoutMs, onTimeout: input.onTimeout },
     ...(input.secretIds.length === 0 ? {} : { storage: { secrets: input.secretIds } }),
     labels: input.labels,
-    ...(input.allowNetworks === undefined ? {} : { network: { policies: [{ mode: "denyAll" as const, allowNetworks: input.allowNetworks }] } }),
+    ...(allowNetworks === undefined ? {} : { network: { policies: [{ mode: "denyAll" as const, allowNetworks }] } }),
   };
 }
 

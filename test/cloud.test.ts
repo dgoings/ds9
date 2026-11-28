@@ -21,10 +21,10 @@ beforeEach(() => {
   backend = new CloudBackend(api);
 });
 
-test("create launches the named kit as arm64 with a time limit and no policy", async () => {
+test("create launches the named kit as arm64 with a time limit, open by rule", async () => {
   api.sandboxes = [];
   const box = await backend.create(spec({ cpus: 2, memoryGb: 4, ttlMs: 28_800_000, labels: { purpose: "tests" } }));
-  assert.deepEqual(api.calls[0], ["create", { displayName: "ds9-a", kit: "claude", cpus: 2, memoryMib: 4096, timeoutMs: 28_800_000, onTimeout: "stop", arch: "arm64", secretIds: [], labels: { purpose: "tests", ds9: "1" } }]);
+  assert.deepEqual(api.calls[0], ["create", { displayName: "ds9-a", kit: "claude", cpus: 2, memoryMib: 4096, timeoutMs: 28_800_000, onTimeout: "stop", arch: "arm64", secretIds: [], labels: { purpose: "tests", ds9: "1" }, open: true }]);
   assert.equal(box.where, "cloud"); assert.equal(box.name, "ds9-a"); assert.equal(box.network, "open");
   assert.equal(api.calls.some(c => c[0] === "list" || c[0] === "secrets"), false);
 });
@@ -141,12 +141,23 @@ test("allow with no hosts calls neither sbx nor the API", async () => {
   await b.allow("ds9-a", []); await backend.allow("ds9-a", [], { restart: true });
   assert.deepEqual(seen, []); assert.deepEqual(api.calls, []);
 });
+test("create sends open for an open sandbox and the hosts for a restricted one", async () => {
+  await backend.create(spec({ network: "open" })); assert.equal((api.calls.at(-1)![1] as CloudCreate).open, true);
+  assert.equal("allowNetworks" in (api.calls.at(-1)![1] as CloudCreate), false);
+  await backend.create(spec({ name: "ds9-b", network: "restricted", allow: ["a.io:443"] }));
+  const sent = api.calls.findLast(c => c[0] === "create")![1] as CloudCreate; assert.equal("open" in sent, false); assert.deepEqual(sent.allowNetworks, ["a.io:443"]);
+});
 test("allow on a sandbox with no policy of its own says why", async () => { api.policy = undefined; await assert.rejects(backend.allow("ds9-a", ["x.io:443"], { restart: true }), /no rules of its own/); });
 
 test("launchOptions sends no storage block without secrets, because the cloud refuses an empty list", () => {
   const input: CloudCreate = { displayName: "ds9-a", kit: "claude", cpus: 2, memoryMib: 4096, timeoutMs: 1000, onTimeout: "stop", arch: "arm64", secretIds: [], labels: {} };
   assert.equal("storage" in launchOptions(input), false);
   assert.deepEqual(launchOptions({ ...input, secretIds: ["secrets/s1"] }).storage, { secrets: ["secrets/s1"] });
+});
+test("an open cloud sandbox asks for every host by rule", () => {
+  const input: CloudCreate = { displayName: "ds9-a", kit: "claude", cpus: 2, memoryMib: 4096, timeoutMs: 1000, onTimeout: "stop", arch: "arm64", secretIds: [], labels: {} };
+  assert.deepEqual(launchOptions({ ...input, open: true }).network, { policies: [{ mode: "denyAll", allowNetworks: ["**"] }] });
+  assert.equal("network" in launchOptions(input), false);
 });
 
 test("effectiveMode calls a sandbox open when a ** rule is among the allowed networks, whatever its mode says", () => {

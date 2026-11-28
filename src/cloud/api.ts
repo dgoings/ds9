@@ -4,6 +4,7 @@ export interface CloudSandbox { id: string; displayName: string; status: string;
 export interface CloudCreate {
   displayName: string; kit?: string; image?: string; imageRef?: string; cpus: number; memoryMib: number;
   timeoutMs: number; onTimeout: "stop" | "delete"; arch: "arm64" | "amd64"; secretIds: string[]; allowNetworks?: string[]; labels: Record<string, string>;
+  open?: true; // ask for every host by rule ("**"), not by the account's default policy
 }
 export interface CloudApi {
   create(input: CloudCreate): Promise<CloudSandbox>; // resolves when the sandbox exists, not when it runs
