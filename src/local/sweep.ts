@@ -32,6 +32,13 @@ function since(time: string | undefined, now: Date): number | undefined {
   const t = time === undefined ? NaN : Date.parse(time);
   return Number.isNaN(t) ? undefined : now.getTime() - t;
 }
+const at = (where: Where): string => (where === "cloud" ? "in the cloud" : "on the laptop");
+// True when a was made before b. A copy that arrives by a move is made then, so of two copies the older one is the source.
+// Undefined when either time is missing.
+function olderThan(a: BoxInfo, b: BoxInfo): boolean | undefined {
+  const [x, y] = [a.createdAt, b.createdAt].map(t => (t === undefined ? NaN : Date.parse(t)));
+  return Number.isNaN(x!) || Number.isNaN(y!) ? undefined : x! < y!;
+}
 // A stopped sandbox has the one clock its side gives: sbx's last use on the laptop, the creation time in the cloud.
 const stoppedClock = (b: BoxInfo): string | undefined => (b.where === "local" ? b.lastUsedAt : b.createdAt);
 
@@ -84,9 +91,14 @@ export function planSweep(state: SweepState, now: Date, limits: typeof LIMITS = 
           else if (age >= limits.stoppedMaxAgeHours * HOUR) {
             removes.push({ kind: "remove", name: b.name, where, reason: `stopped ${hours(age)}h (limit ${limits.stoppedMaxAgeHours}h)` });
           }
-        } else if (twin.status === "running" && age !== undefined && age >= limits.leftoverMinAgeHours * HOUR && (since(twin.createdAt, now) ?? -1) >= limits.leftoverMinAgeHours * HOUR) {
-          // the running copy is itself an hour old: a move still going has a young one
-          sources.push({ kind: "remove-source", name: b.name, where, reason: "left by a move" });
+        } else if (twin.status === "running" && age !== undefined && age >= limits.leftoverMinAgeHours * HOUR && (since(twin.createdAt, now) ?? Infinity) >= limits.leftoverMinAgeHours * HOUR) {
+          // the running copy is itself an hour old: a move still going has a young one. Only the older copy is a move's source:
+          // a laptop copy reads stopped whenever it is idle, so the stopped one may be the arrival.
+          const older = olderThan(b, twin);
+          const both = `Remove the one you don't want: ds9 rm ${b.name} --local, or ds9 rm ${b.name} --cloud`;
+          if (older === true) sources.push({ kind: "remove-source", name: b.name, where, reason: "left by a move" });
+          else if (older === false) warnings.push(`${b.name} is on both sides, and the stopped copy ${at(where)} is the newer one; leaving both. ${both}`);
+          else warnings.push(`${b.name} is on both sides, and ds9 can't tell which copy is newer; leaving both. ${both}`);
         }
       }
     }
@@ -185,9 +197,9 @@ export function makeSweeper(deps: { ds9: Ds9; runner: Runner; home: string; now?
       if (info.status !== planned) return skip(`${a.name} is now ${info.status}, not ${planned}`);
       if (a.kind === "remove-source") {
         const there = other(a.where);
-        if (!(there === "local" ? now.local : now.cloud)?.some(b => b.name === a.name && b.status === "running")) {
-          return skip(`${a.name} is no longer running ${there === "cloud" ? "in the cloud" : "on the laptop"}`);
-        }
+        const twin = (there === "local" ? now.local : now.cloud)?.find(b => b.name === a.name && b.status === "running");
+        if (twin === undefined) return skip(`${a.name} is no longer running ${at(there)}`);
+        if (olderThan(info, twin) !== true) return skip(`${a.name} ${at(a.where)} is no longer the older copy`);
       }
       const box = await deps.ds9.get(a.name, a.where);
       if (a.kind === "renew") await box.renew(`${LIMITS.renewToHours}h`);

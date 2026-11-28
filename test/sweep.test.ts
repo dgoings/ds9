@@ -84,25 +84,44 @@ test("a running sandbox is never removed, however old", () => {
   const s = state({ local: [local("ds9-a-aaaaa", "running", 500)], cloud: [cloudBox("ds9-c-ccccc", "running", { made: 500, expires: 5 })] });
   assert.deepEqual(planSweep(s, now), { actions: [], warnings: [] });
 });
-test("a stopped copy of a sandbox that runs on the other side is a move source after an hour", () => {
+test("a stopped copy of a sandbox that runs on the other side is a move source after an hour, when it is the older copy", () => {
   const name = "ds9-a-aaaaa";
   const running = cloudBox(name, "running", { made: 1, expires: 5 });
-  assert.deepEqual(plan({ local: [local(name, "stopped", 1)], cloud: [running] }).actions, [{ kind: "remove-source", name, where: "local", reason: "left by a move" }]);
-  assert.deepEqual(plan({ local: [local(name, "stopped", 100)], cloud: [running] }).actions.map(a => a.kind), ["remove-source"]);
-  assert.deepEqual(plan({ local: [local(name, "stopped", 0.9)], cloud: [running] }), { actions: [], warnings: [] });
+  assert.deepEqual(plan({ local: [local(name, "stopped", 1, 2)], cloud: [running] }).actions, [{ kind: "remove-source", name, where: "local", reason: "left by a move" }]);
+  assert.deepEqual(plan({ local: [local(name, "stopped", 100, 101)], cloud: [running] }).actions.map(a => a.kind), ["remove-source"]);
+  assert.deepEqual(plan({ local: [local(name, "stopped", 0.9, 2)], cloud: [running] }), { actions: [], warnings: [] });
   // the other way: a stopped cloud copy, a running local one
-  assert.deepEqual(plan({ local: [local(name, "running", 0.5, 2)], cloud: [cloudBox(name, "stopped", { made: 2 })] }).actions,
+  assert.deepEqual(plan({ local: [local(name, "running", 0.5, 2)], cloud: [cloudBox(name, "stopped", { made: 3 })] }).actions,
     [{ kind: "remove-source", name, where: "cloud", reason: "left by a move" }]);
   // the other copy is not running: nothing is removed
-  assert.deepEqual(plan({ local: [local(name, "stopped", 100)], cloud: [cloudBox(name, "stopped", { made: 100 })] }), { actions: [], warnings: [] });
+  assert.deepEqual(plan({ local: [local(name, "stopped", 100, 100)], cloud: [cloudBox(name, "stopped", { made: 100 })] }), { actions: [], warnings: [] });
 });
-test("a move source is kept while the running copy is under an hour old or has no creation time", () => {
+test("a move source is kept while the running copy is under an hour old", () => {
   const name = "ds9-a-aaaaa";
-  const stopped = local(name, "stopped", 100);
+  const stopped = local(name, "stopped", 100, 101);
   assert.deepEqual(plan({ local: [stopped], cloud: [cloudBox(name, "running", { made: 0.5, expires: 5 })] }), { actions: [], warnings: [] });
   assert.deepEqual(plan({ local: [stopped], cloud: [cloudBox(name, "running", { made: 1, expires: 5 })] }).actions.map(a => a.kind), ["remove-source"]);
-  assert.deepEqual(plan({ local: [stopped], cloud: [cloudBox(name, "running", { expires: 5 })] }), { actions: [], warnings: [] });
   assert.deepEqual(plan({ local: [local(name, "running", 0, 0.5)], cloud: [cloudBox(name, "stopped", { made: 100 })] }), { actions: [], warnings: [] });
+});
+// After a move to the laptop that left its cloud source running (C6, C7), the laptop arrival reads stopped as soon as it is
+// idle. It is the newer copy, and is never taken for the source.
+test("a stopped copy that is the newer one is kept, with a warning naming both copies", () => {
+  const name = "ds9-a-aaaaa";
+  const both = `Remove the one you don't want: ds9 rm ${name} --local, or ds9 rm ${name} --cloud`;
+  assert.deepEqual(plan({ local: [local(name, "stopped", 2, 3)], cloud: [cloudBox(name, "running", { made: 5, expires: 5 })] }), {
+    actions: [], warnings: [`${name} is on both sides, and the stopped copy on the laptop is the newer one; leaving both. ${both}`],
+  });
+  assert.deepEqual(plan({ local: [local(name, "running", 0.5, 5)], cloud: [cloudBox(name, "stopped", { made: 3 })] }), {
+    actions: [], warnings: [`${name} is on both sides, and the stopped copy in the cloud is the newer one; leaving both. ${both}`],
+  });
+  // copies made at the same time: neither is older
+  assert.deepEqual(plan({ local: [local(name, "stopped", 2, 3)], cloud: [cloudBox(name, "running", { made: 3, expires: 5 })] }).actions, []);
+});
+test("a stopped copy is kept, with a warning, when either copy has no creation time", () => {
+  const name = "ds9-a-aaaaa";
+  const cantTell = `${name} is on both sides, and ds9 can't tell which copy is newer; leaving both. Remove the one you don't want: ds9 rm ${name} --local, or ds9 rm ${name} --cloud`;
+  assert.deepEqual(plan({ local: [local(name, "stopped", 2)], cloud: [cloudBox(name, "running", { made: 1, expires: 5 })] }), { actions: [], warnings: [cantTell] });
+  assert.deepEqual(plan({ local: [local(name, "stopped", 100, 101)], cloud: [cloudBox(name, "running", { expires: 5 })] }), { actions: [], warnings: [cantTell] });
 });
 test("the same name running on both sides is left alone with a warning", () => {
   const name = "ds9-a-aaaaa";
@@ -137,7 +156,7 @@ test("names in the Python worker shape, and names that are not ds9's, get no act
 });
 test("the order is renewals, stops, removes, sources, templates", () => {
   const s = state({
-    local: [local("ds9-e-eeeee", "stopped", 2), local("ds9-d-ddddd", "stopped", 100), local("ds9-b-bbbbb", "running", 5)],
+    local: [local("ds9-e-eeeee", "stopped", 2, 4), local("ds9-d-ddddd", "stopped", 100), local("ds9-b-bbbbb", "running", 5)],
     cloud: [cloudBox("ds9-e-eeeee", "running", { made: 3, expires: 5 }), cloudBox("ds9-a-aaaaa", "running", { expires: 1 })],
     activity: { "ds9-a-aaaaa": { running: true }, "ds9-b-bbbbb": { running: false } },
     templates: [template("local", "moved-ds9-f-fffff-1a2b", 3)],
@@ -302,7 +321,7 @@ test("with no cloud set up the sweep is local only, and says so", async () => {
   assert.deepEqual(calls("templates"), ["templates local"]);
 });
 test("removal goes through the backup, and a failed backup skips only that sandbox", async () => {
-  w.local = [local("ds9-a-aaaaa", "stopped", 100), local("ds9-b-bbbbb", "stopped", 100), local("ds9-s-sssss", "stopped", 5)];
+  w.local = [local("ds9-a-aaaaa", "stopped", 100), local("ds9-b-bbbbb", "stopped", 100), local("ds9-s-sssss", "stopped", 5, 6)];
   w.cloud = [cloudBox("ds9-s-sssss", "running", { made: 3, expires: 5 })];
   w.removeFails["ds9-a-aaaaa"] = new Ds9Error("backup", "ds9-a-aaaaa has unsaved work in /w and it could not be pushed");
   const r = await sweeper()();
@@ -329,7 +348,7 @@ test("a sandbox that started again between the plan and the action is not stoppe
   assert.deepEqual(calls("stop", "remove"), []);
 });
 test("a move source is kept when the running copy stopped or was removed between the plan and the action", async () => {
-  w.local = [local("ds9-s-sssss", "stopped", 5), local("ds9-t-ttttt", "stopped", 5), local("ds9-u-uuuuu", "stopped", 5), local("ds9-z-zzzzz", "stopped", 100)];
+  w.local = [local("ds9-s-sssss", "stopped", 5, 6), local("ds9-t-ttttt", "stopped", 5, 6), local("ds9-u-uuuuu", "stopped", 5, 6), local("ds9-z-zzzzz", "stopped", 100)];
   w.cloud = [cloudBox("ds9-s-sssss", "running", { made: 3, expires: 5 }), cloudBox("ds9-t-ttttt", "running", { made: 3, expires: 5 }), cloudBox("ds9-u-uuuuu", "running", { made: 3, expires: 5 })];
   w.afterPlan = () => {
     w.cloud!.find(b => b.name === "ds9-s-sssss")!.status = "stopped";
@@ -340,6 +359,20 @@ test("a move source is kept when the running copy stopped or was removed between
   assert.equal(r.actions[1]!.error, "ds9-s-sssss is no longer running in the cloud");
   assert.equal(r.actions[2]!.error, "ds9-t-ttttt is no longer running in the cloud");
   assert.deepEqual(calls("remove"), ["remove ds9-z-zzzzz local", "remove ds9-u-uuuuu local force"]);
+});
+test("a move source is kept when, listed again before the removal, it is no longer the older copy", async () => {
+  w.local = [local("ds9-s-sssss", "stopped", 5, 6), local("ds9-t-ttttt", "stopped", 5, 6)];
+  w.cloud = [cloudBox("ds9-s-sssss", "running", { made: 3, expires: 5 }), cloudBox("ds9-t-ttttt", "running", { made: 3, expires: 5 })];
+  w.afterPlan = () => {
+    w.cloud!.find(b => b.name === "ds9-s-sssss")!.createdAt = at(7);
+    delete w.local.find(b => b.name === "ds9-t-ttttt")!.createdAt;
+  };
+  const r = await sweeper()();
+  assert.deepEqual(r.actions.map(a => [a.kind, a.name, a.done, a.error]), [
+    ["remove-source", "ds9-s-sssss", false, "ds9-s-sssss on the laptop is no longer the older copy"],
+    ["remove-source", "ds9-t-ttttt", false, "ds9-t-ttttt on the laptop is no longer the older copy"],
+  ]);
+  assert.deepEqual(calls("remove"), []);
 });
 test("an activity read that exits non-zero is unknown, not no runs", async () => {
   w.local = [local(NAME, "running", 5)];

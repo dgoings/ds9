@@ -578,7 +578,15 @@ rounded down, and a sandbox exactly at a limit counts.
   time keeps it, with a warning.
 - **remove move source:** a stopped sandbox whose name is running on the
   other side, stopped for an hour, while the running copy is itself an hour
-  old. It is removed without a backup: the running copy has the work.
+  old, and only when the stopped copy was made before the running one. A
+  sandbox that arrives by a move is made then, so the older copy is the one
+  the move left. It is removed without a backup: the newer copy has the work.
+  A laptop sandbox reads `stopped` whenever it is idle, so a stopped copy
+  that is the newer one, or a pair whose times can't be read, gets no action
+  and a warning: `ds9-demo is on both sides, and the stopped copy on the
+  laptop is the newer one; leaving both. Remove the one you don't want: ds9
+  rm ds9-demo --local, or ds9 rm ds9-demo --cloud`. Just before the removal
+  it lists both sides again and checks the times again.
 - **remove move template:** a `moved-` template an hour old whose sandbox is
   not on its side.
 
