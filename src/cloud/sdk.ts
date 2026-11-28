@@ -109,7 +109,7 @@ export function sdkApi(docker: { username: string; token: string }): CloudApi {
         args: argv,
         ...(opts.env === undefined ? {} : { env: opts.env }),
         ...(opts.cwd === undefined ? {} : { workingDir: opts.cwd }),
-        label: "ds9",
+        ...(opts.label === undefined ? {} : { label: opts.label }), // a label is single-use per sandbox, so each run brings its own
       });
     },
 

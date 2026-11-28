@@ -172,6 +172,8 @@ test("effectiveMode calls a sandbox open when a ** rule is among the allowed net
 test("spawn finds the sandbox by name and starts the process without waiting", async () => {
   await backend.spawn("ds9-a", ["sleep", "9"], { cwd: "/w" });
   assert.deepEqual(api.calls, [["list"], ["spawn", "sandboxes/ds9-a", ["sleep", "9"], { cwd: "/w" }]]);
+  api.calls.length = 0; await backend.spawn("ds9-a", ["sleep", "9"], { label: "ds9-run1" });
+  assert.deepEqual(api.calls[1], ["spawn", "sandboxes/ds9-a", ["sleep", "9"], { label: "ds9-run1" }]);
   api.fail.spawn = new Error("gone"); await assert.rejects(backend.spawn("ds9-a", ["x"]), (e: Ds9Error) => e.step === "start" && /gone/.test(e.message));
 });
 

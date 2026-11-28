@@ -189,7 +189,7 @@ test("start on a stopped local sandbox goes ahead", async () => {
   assert.equal(local.calls.some(c => c[0] === "exec"), true);
   const spawned = local.calls.find(c => c[0] === "spawn")!;
   assert.equal(spawned[1], "ds9-a"); assert.deepEqual((spawned[2] as string[]).slice(-3), [`/home/agent/.ds9/runs/${p.id}`, "sleep", "9"]);
-  assert.deepEqual(spawned[3], { cwd: "/home/agent/workspace", env: { A: "b" } });
+  assert.deepEqual(spawned[3], { cwd: "/home/agent/workspace", label: `ds9-${p.id}`, env: { A: "b" } });
   const written = local.calls.find(c => c[0] === "writeFile")!;
   assert.deepEqual(written.slice(1, 3), ["ds9-a", `/home/agent/.ds9/runs/${p.id}/meta.json`]);
   assert.deepEqual(JSON.parse(new TextDecoder().decode(written[3] as Uint8Array)), p.info);

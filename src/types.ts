@@ -18,7 +18,7 @@ export interface CreateSpec {
   network: Network; allow: string[]; labels: Record<string, string>;
 }
 export interface ExecOptions { cwd?: string; env?: Record<string, string>; timeoutMs?: number; input?: string | Uint8Array }
-export interface SpawnOptions { cwd?: string; env?: Record<string, string> }
+export interface SpawnOptions { cwd?: string; env?: Record<string, string>; label?: string } // label: cloud only (a process label is single-use per sandbox); the laptop ignores it
 export interface ExecResult { exitCode: number; stdout: string; stderr: string; truncated?: true } // truncated: the output was cut at a size limit
 export interface NetworkEntry { host: string; count: number; reason?: string }
 export interface NetworkLog { reached: NetworkEntry[]; blocked: NetworkEntry[] }

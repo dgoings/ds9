@@ -92,6 +92,13 @@ test("getProc finds a run by id, refuses an id that is not one, and listProcs is
   assert.ok(ids.indexOf(a.id) >= 0 && ids.indexOf(a.id) < ids.indexOf(b.id));
   assert.deepEqual(ids, [...ids].sort());
 });
+test("each start hands its target a label of its own, ds9-<run id>", async () => {
+  const seen: { dir: string | undefined; label: string | undefined }[] = [];
+  const own: Target = { ...hostTarget(), runs: join(root, "runs-label"), spawn: async (argv, o) => { seen.push({ dir: argv[4], label: o?.label }); } };
+  for (let i = 0; i < 2; i++) await startProc(own, ["true"], { startWaitMs: 0 }).catch(() => undefined); // the fake never runs it: the start gives up, after the spawn
+  assert.equal(seen.length, 2); assert.notEqual(seen[0]!.label, seen[1]!.label);
+  for (const x of seen) assert.equal(x.label, `ds9-${x.dir!.split("/").pop()}`);
+});
 test("newRunId sorts by time", () => { assert.equal(newRunId(new Date("2026-11-27T15:30:00Z"), () => "ab12"), "20261127t153000z-ab12"); });
 
 test("a start whose spawn fails leaves no run behind", async () => {

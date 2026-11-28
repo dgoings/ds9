@@ -158,7 +158,7 @@ export async function startProc(target: Target, argv: string[], opts: StartOptio
     return giveUp(new Ds9Error("start", `could not write the run's record in ${target.name}: ${e instanceof Error ? e.message : String(e)}`, { cause: e }));
   }
   try {
-    await target.spawn(["sh", "-c", RUNNER, "ds9-run", dir, ...argv], { cwd: info.cwd, ...(opts.env === undefined ? {} : { env: opts.env }) });
+    await target.spawn(["sh", "-c", RUNNER, "ds9-run", dir, ...argv], { cwd: info.cwd, label: `ds9-${id}`, ...(opts.env === undefined ? {} : { env: opts.env }) });
   } catch (e) {
     return giveUp(e instanceof Ds9Error ? e : new Ds9Error("start", `could not start the process in ${target.name}`, { cause: e }));
   }

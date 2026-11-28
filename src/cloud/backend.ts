@@ -131,6 +131,7 @@ export class CloudBackend implements Backend {
     const run: SpawnOptions = {};
     if (opts.cwd !== undefined) run.cwd = opts.cwd;
     if (opts.env !== undefined) run.env = opts.env;
+    if (opts.label !== undefined) run.label = opts.label;
     await call("start", `starting ${argv[0] ?? "the process"} in ${name}`, () => this.api.spawn(s.id, argv, run));
   }
 
