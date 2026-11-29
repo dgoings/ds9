@@ -1,6 +1,6 @@
 import { pat, Sandboxes, type KitLaunchOptions, type Sandbox } from "@docker/sandboxes";
 import type { ExecResult } from "../types.ts";
-import type { CloudApi, CloudCreate, CloudSandbox } from "./api.ts";
+import type { CloudApi, CloudCreate, CloudSandbox, CloudSecret } from "./api.ts";
 
 const MIB = 1024 * 1024;
 const RETRY = /precondition|conflict|hibernat|stopping/i;
@@ -44,6 +44,13 @@ export function launchOptions(input: CloudCreate): KitLaunchOptions {
     labels: input.labels,
     ...(allowNetworks === undefined ? {} : { network: { policies: [{ mode: "denyAll" as const, allowNetworks }] } }),
   };
+}
+
+// A stored secret as DS9 reads it. The service type is what `--secret github` matches when no display name does.
+export function secretRow(s: { name: string; displayName?: unknown; serviceType?: unknown }): CloudSecret {
+  const row: CloudSecret = { id: s.name, displayName: String(s.displayName ?? "") };
+  if (typeof s.serviceType === "string" && s.serviceType !== "") row.serviceType = s.serviceType;
+  return row;
 }
 
 // The API reports the effective mode as "denyAll" even for an open sandbox: the account's Open default shows up
@@ -183,8 +190,8 @@ export function sdkApi(docker: { username: string; token: string }): CloudApi {
     },
 
     async secrets() {
-      const out: { id: string; displayName: string }[] = [];
-      for await (const s of client.secrets.all()) out.push({ id: s.name, displayName: String(s.displayName ?? "") });
+      const out: CloudSecret[] = [];
+      for await (const s of client.secrets.all()) out.push(secretRow(s));
       return out;
     },
 
