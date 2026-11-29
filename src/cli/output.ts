@@ -18,6 +18,7 @@ export const USAGE = `Usage: ds9 <command> [flags]
   ds9 net allow <box> <host>... [--cloud|--local] [--restart]
   ds9 net save <box> [--cloud|--local] [--dir DIR]
   ds9 agent <box> "<prompt>" [--model M] [--effort E] [--resume ID] [--permission-mode P] [--cwd DIR] [--ttl 8h] [--detach] [--cloud|--local]
+  ds9 agent <box> [flags] -- "<prompt>"
   ds9 agent status <box> [run] [--cloud|--local]
   ds9 agent attach <box> [run] [--cloud|--local]
   ds9 move <box> --to cloud|local [--ttl 8h] [--no-backup]

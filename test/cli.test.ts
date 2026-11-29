@@ -395,10 +395,14 @@ test("credentials come from the environment first, then the keychain, then nothi
     [["security", "find-generic-password", "-s", "ds9-docker-pat"], { stdout: "t\n" }],
   ]);
   assert.deepEqual(await dockerCredentials({}, keychain.run, "darwin"), { username: "u", token: "t" });
-  assert.deepEqual(keychain.calls.map(c => c.argv), [
-    ["security", "find-generic-password", "-s", "ds9-docker-username", "-w"],
-    ["security", "find-generic-password", "-s", "ds9-docker-pat", "-w"],
+  assert.deepEqual(keychain.calls, [
+    { argv: ["security", "find-generic-password", "-s", "ds9-docker-username", "-w"], opts: { timeoutMs: 15_000 } },
+    { argv: ["security", "find-generic-password", "-s", "ds9-docker-pat", "-w"], opts: { timeoutMs: 15_000 } },
   ]);
+  // A read that times out, or can't be run, is a missing item.
+  const slow = new FakeRunner([[["security"], { code: 124, stderr: "timed out after 15s" }]]);
+  assert.equal(await dockerCredentials({}, slow.run, "darwin"), undefined);
+  assert.equal(await dockerCredentials({}, async () => { throw new Error("no security"); }, "darwin"), undefined);
   const missing = new FakeRunner([[["security"], { code: 44 }], [["security"], { code: 44 }]]);
   assert.equal(await dockerCredentials({}, missing.run, "darwin"), undefined);
   const linux = new FakeRunner();
@@ -666,6 +670,33 @@ for (const bad of [
     assert.equal(await main(bad, t), 2);
     assert.deepEqual([t.ds9.agents, t.ds9.got, t.ds9.agentRunIds], [[], [], []]);
   });
+test("a prompt that starts with - goes after --", async () => {
+  withToken();
+  assert.equal(await main(["agent", "ds9-a", "--model", "m", "--local", "--", "- fix it"], t), 0);
+  assert.deepEqual(t.ds9.agents[0], { prompt: "- fix it", model: "m", token: "tok" });
+  assert.deepEqual(t.ds9.got[0], ["ds9-a", "local"]);
+  assert.equal(await main(["agent", "ds9-a", "--detach", "--json", "--", "--json"], t), 0);
+  assert.equal(t.ds9.agents[1]!.prompt, "--json");
+});
+for (const [bad, why] of [
+  [["agent", "ds9-a", "go", "--", "x"], /^ds9: give the prompt before -- or after it, not both\n/],
+  [["agent", "ds9-a", "--", "fix", "it"], /^ds9: give one prompt after --, in quotes: ds9 agent <box> \[flags\] -- "<prompt>"\n/],
+  [["agent", "ds9-a", "--"], /^ds9: give one prompt after --, in quotes/],
+  [["agent", "status", "ds9-a", "--", "x"], /^ds9: agent status takes no --\n/],
+  [["agent", "attach", "ds9-a", "--", "x"], /^ds9: agent attach takes no --\n/],
+  [["agent", "ds9-a", "- fix it"], /^ds9: Unknown option '- '\. A prompt that starts with "-" goes after --: ds9 agent <box> \[flags\] -- "<prompt>"\n/],
+] as [string[], RegExp][])
+  test(`usage error: ds9 ${bad.join(" ")}`, async () => {
+    withToken();
+    assert.equal(await main(bad, t), 2);
+    assert.match(t.err, why);
+    assert.deepEqual([t.ds9.agents, t.ds9.got], [[], []]);
+  });
+test("an unknown flag elsewhere keeps the parser's own words", async () => {
+  assert.equal(await main(["exec", "ds9-a", "-x", "--", "ls"], t), 2);
+  assert.match(t.err, /^ds9: Unknown option '-x'\. To specify a positional argument/);
+});
+test("the usage names a prompt after --", () => { assert.match(USAGE, /\n {2}ds9 agent <box> \[flags\] -- "<prompt>"\n/); });
 test("the Claude token comes from the environment, then the keychain, then nothing", async () => {
   const none = new FakeRunner();
   assert.equal(await claudeToken({ CLAUDE_CODE_OAUTH_TOKEN: "t" }, none.run), "t");

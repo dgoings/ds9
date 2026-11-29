@@ -5,7 +5,7 @@ import { createDs9 } from "../index.ts";
 import { spawnRunner, type Runner } from "../proc.ts";
 import type { TailscaleCredentials } from "../tailnet/api.ts";
 import { tailscaleCredentials } from "../tailnet/credentials.ts";
-import { commands, UsageError, type Values } from "./commands.ts";
+import { commands, PROMPT_AFTER, UsageError, type Values } from "./commands.ts";
 import { dockerCredentials } from "./credentials.ts";
 import { errorJson, USAGE } from "./output.ts";
 
@@ -47,7 +47,8 @@ export async function main(argv: string[], io: Io): Promise<number> {
     return await job(ds9);
   } catch (e) {
     if (e instanceof UsageError) return usage(e.message);
-    if (e instanceof TypeError && /^ERR_PARSE_ARGS/.test((e as { code?: string }).code ?? "")) return usage(e.message);
+    const code = (e as { code?: string }).code ?? "";
+    if (e instanceof TypeError && /^ERR_PARSE_ARGS/.test(code)) return usage(name === "agent" && code === "ERR_PARSE_ARGS_UNKNOWN_OPTION" ? promptHint(e.message) : e.message);
     const message = e instanceof Error ? e.message : String(e);
     if (e instanceof Ds9Error && e.step === "interrupted") {
       if (values.json === true) io.stdout(errorJson(e));
@@ -62,6 +63,13 @@ export async function main(argv: string[], io: Io): Promise<number> {
     }
     return 1;
   }
+}
+
+// An unknown flag to agent may be a prompt that starts with "-". The parser's own advice quotes only part of such a prompt, so
+// its first sentence is kept and the advice is ours.
+function promptHint(message: string): string {
+  const unknown = /^(Unknown option '.*?')\. To specify/s.exec(message);
+  return `${unknown === null ? message.replace(/[.\s]+$/, "") : unknown[1]}. A prompt that starts with "-" goes after --: ${PROMPT_AFTER}`;
 }
 
 // Commands that make a sandbox, and the one that follows a run: an interrupt between the create and the end can leave

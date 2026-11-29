@@ -284,6 +284,7 @@ const net: Command = {
   },
 };
 
+export const PROMPT_AFTER = 'ds9 agent <box> [flags] -- "<prompt>"';
 const NO_TOKEN = "no Claude token. Run `claude setup-token`, then set CLAUDE_CODE_OAUTH_TOKEN or store it in the keychain item ds9-claude-token";
 // Flags only the form that starts a run takes.
 const STARTING = ["model", "effort", "resume", "permission-mode", "cwd", "ttl", "detach"] as const;
@@ -375,10 +376,10 @@ const agent: Command = {
   },
   plan: p => {
     const [first, ...args] = p.positionals;
-    if (p.rest !== undefined) throw new UsageError("agent takes no --: give the prompt as one argument");
     for (const k of STRING_FLAGS) if (str(p.values, k) === "") throw new UsageError(`--${k} is empty: give it a value or leave it out`);
     const w = where(p.values);
     if (first === "status" || first === "attach") {
+      if (p.rest !== undefined) throw new UsageError(`agent ${first} takes no --`);
       const used = STARTING.find(k => p.values[k] !== undefined);
       if (used !== undefined) throw new UsageError(`--${used} is for starting a run, not for ${first}`);
       const [name, id, ...extra] = args;
@@ -398,7 +399,10 @@ const agent: Command = {
         return 0;
       };
     }
-    const prompt = args[0];
+    // A prompt that starts with "-" goes after --, since the parser would take it for a flag.
+    if (p.rest !== undefined && args.length > 0) throw new UsageError("give the prompt before -- or after it, not both");
+    if (p.rest !== undefined && p.rest.length !== 1) throw new UsageError(`give one prompt after --, in quotes: ${PROMPT_AFTER}`);
+    const prompt = p.rest === undefined ? args[0] : p.rest[0];
     if (first === undefined || prompt === undefined || args.length > 1) throw new UsageError(`give a sandbox name and one prompt: ds9 agent <box> "<prompt>"`);
     const options = agentOptions(p, prompt);
     const detach = flag(p.values, "detach");
