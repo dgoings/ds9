@@ -1148,6 +1148,7 @@ detail.
 | The sweep removes a stopped copy whose name runs on the other side. | Only when the stopped copy was made before the running one, and both are an hour old; checked again just before the removal. A stopped copy that is newer, or a pair with a missing time, gets no action and a warning. | Whole-branch review: after a move to the laptop that left its cloud source running, the idle laptop arrival reads `stopped` and was taken for the source. |
 | Nothing about input to a cloud sandbox. | A command given stdin in a cloud sandbox runs through `sbx --cloud exec -i` on the laptop. `createCloud` alone refuses it. | The API's run takes no stdin. The tailnet login after a move to the cloud needs it. |
 | A move stops running processes. | The move lists the runs that were going, with each agent run's session id, and `ds9 move` prints the command that resumes each. A ttl is refused on a move to the laptop. | The caller needs the session id to go on. |
+| Nothing about secrets after a move. | `--secret NAME` on a cloud create matches a stored secret by its name, or else by the service it is for, so `--secret github` finds `docker-sbx:github`. A move to the cloud reads the cloud account's stored secrets once the arrival runs, and warns when none is for GitHub. | Measured on 2026-11-29: the arrival takes the cloud store's secrets, so a moved sandbox can push once the store has a GitHub secret. See `docs/spikes.md`. |
 
 **Answered by Dylan on 2026-11-29,** after the agent and move build:
 
