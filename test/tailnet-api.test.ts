@@ -66,16 +66,21 @@ test("an answer with no key is an error that does not repeat the body", async ()
   await assert.rejects(api.mintKey(), (e: Ds9Error) => e instanceof Ds9Error && e.step === "tailnet" && !e.message.includes("SOMETHING-UNIQUE") && !e.message.includes("k1"));
 });
 
-test("nodes match the host and its numbered clashes, and nothing that only looks like it", async () => {
+test("a node is a tag:sbx device whose hostname is the host, whatever its name", async () => {
   const devices = [
     device("1", "ds9-a"), device("2", "ds9-a", { name: "ds9-a-1.tail1234.ts.net" }), device("3", "ds9-a-1"),
     device("4", "ds9-ab"), device("5", "ds9-a-b"), device("6", "ds9-a", { tags: [] }),
-    device("7", "ds9-x", { name: "ds9-ab.tail1234.ts.net" }), device("8", "other"),
+    device("7", "ds9-x", { name: "ds9-ab.tail1234.ts.net" }), device("8", "other"), device("9", "DS9-A", { name: "ds9-a-2.tail1234.ts.net." }),
   ];
   const { api } = setup({ "POST /api/v2/oauth/token": tokenReply(), "GET /api/v2/tailnet/-/devices": { body: { devices } } });
   const found = await api.nodes("ds9-a");
-  assert.deepEqual(found.map(n => n.id), ["1", "2", "3"]);
+  assert.deepEqual(found.map(n => n.id), ["1", "2", "9"]);
   assert.deepEqual(found[1], { id: "2", hostname: "ds9-a", name: "ds9-a-1.tail1234.ts.net" });
+  assert.deepEqual(found[2], { id: "9", hostname: "DS9-A", name: "ds9-a-2.tail1234.ts.net" });
+
+  // The node of the sandbox ds9-a-1 is not ds9-a's, though its name has the shape of a clash.
+  const sibling = setup({ "POST /api/v2/oauth/token": tokenReply(), "GET /api/v2/tailnet/-/devices": { body: { devices: [device("1", "ds9-a-1", { name: "ds9-a-1.tail1234.ts.net" })] } } });
+  assert.deepEqual(await sibling.api.nodes("ds9-a"), []);
 
   const dots = setup({ "POST /api/v2/oauth/token": tokenReply(), "GET /api/v2/tailnet/-/devices": { body: { devices: [device("1", "a.b"), device("2", "axb")] } } });
   assert.deepEqual((await dots.api.nodes("a.b")).map(n => n.id), ["1"]);
@@ -83,12 +88,13 @@ test("nodes match the host and its numbered clashes, and nothing that only looks
   const untagged = setup({ "POST /api/v2/oauth/token": tokenReply(), "GET /api/v2/tailnet/-/devices": { body: { devices: [{ id: "1", hostname: "ds9-a", name: "ds9-a.t.ts.net" }] } } });
   assert.deepEqual(await untagged.api.nodes("ds9-a"), []);
 
-  const dotted = setup({ "POST /api/v2/oauth/token": tokenReply(), "GET /api/v2/tailnet/-/devices": { body: { devices: [device("1", "x", { name: "ds9-a.tail1234.ts.net." })] } } });
-  assert.deepEqual(await dotted.api.nodes("ds9-a"), [{ id: "1", hostname: "x", name: "ds9-a.tail1234.ts.net" }]);
+  // A name alone does not make a node.
+  const named = setup({ "POST /api/v2/oauth/token": tokenReply(), "GET /api/v2/tailnet/-/devices": { body: { devices: [device("1", "x", { name: "ds9-a.tail1234.ts.net." })] } } });
+  assert.deepEqual(await named.api.nodes("ds9-a"), []);
 });
 
-test("free deletes every match, and a 404 is success", async () => {
-  const devices = [device("1", "ds9-a"), device("2", "ds9-a-1"), device("3", "ds9-ab"), device("a/b", "ds9-a-2")];
+test("free deletes every node of the host, and a 404 is success", async () => {
+  const devices = [device("1", "ds9-a"), device("2", "ds9-a", { name: "ds9-a-1.tail1234.ts.net" }), device("3", "ds9-ab"), device("a/b", "ds9-a", { name: "ds9-a-2.tail1234.ts.net" }), device("4", "ds9-a-2")];
   const { api, sent } = setup({
     "POST /api/v2/oauth/token": tokenReply(),
     "GET /api/v2/tailnet/-/devices": { body: { devices } },

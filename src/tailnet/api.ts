@@ -35,18 +35,19 @@ export class TailscaleApi {
     return key;
   }
 
-  // The tag:sbx devices that are this host: its hostname, or its name with a "-<n>" clash suffix.
+  // The tag:sbx devices whose hostname is this host, in any case. The name is not matched: a second node of the host gets a
+  // numbered name and keeps its hostname, while a sandbox named <host>-2 has a hostname of its own.
   async nodes(host: string): Promise<TailnetNode[]> {
     const path = "/api/v2/tailnet/-/devices";
     const answer = await this.call("GET", path, undefined, [200]);
     const devices = (await this.json(answer, "GET", path))["devices"];
-    const numbered = new RegExp(`^${host.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(-[0-9]+)?$`);
+    const wanted = host.toLowerCase();
     const found: TailnetNode[] = [];
     for (const device of Array.isArray(devices) ? devices as Device[] : []) {
       if (!Array.isArray(device.tags) || !device.tags.includes(TAG)) continue;
       if (typeof device.id !== "string" || typeof device.hostname !== "string") continue;
       const name = typeof device.name === "string" ? device.name.replace(/\.$/, "") : "";
-      if (device.hostname === host || numbered.test(name.split(".")[0]!)) found.push({ id: device.id, hostname: device.hostname, name });
+      if (device.hostname.toLowerCase() === wanted) found.push({ id: device.id, hostname: device.hostname, name });
     }
     return found;
   }
