@@ -1914,3 +1914,17 @@ laptop from a sandbox started from a snapshot.
 Left behind and removed: every `ds9-live-s11*` sandbox, both snapshots, and
 the cloud templates `moved-ds9-live-s11cd-e82c4534` and
 `moved-ds9-live-s11ef-ee0eea36`.
+
+### The live suite with the two GitHub checks (2026-11-29, 507f5ae)
+
+`npm run test:live` on `ds9/secret-after-move`: 20 tests, 20 pass, 12.6
+minutes. Two of them are new:
+
+- After a move to the cloud, `gh auth status` in the arrival exits 0, and the
+  move gives no warning about a GitHub secret. The test holds the two
+  together: signed in exactly when the move did not warn.
+- `ds9 create --cloud --secret github` finds the stored secret
+  (`docker-sbx:github`) by its service type, and `gh auth status` in the new
+  sandbox exits 0. With no GitHub secret in the account the test is skipped.
+
+Only exit codes are read. No `ds9-live-` sandbox was left on either side.
