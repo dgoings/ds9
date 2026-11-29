@@ -74,10 +74,11 @@ export function makeMover(deps: {
     }
     // 4. A sandbox of that name there. Only a stopped copy made before this one is what an earlier move left, and may be
     // cleared: a laptop sandbox reads stopped whenever it is idle, so "not running" alone says nothing.
+    const pick = `Remove the one you don't want first: ds9 rm ${name} --local, or ds9 rm ${name} --cloud`;
     const clearable = (far: BoxInfo): boolean => far.status === "stopped" && olderThan(far, box.info);
     const refusal = (far: BoxInfo): string => far.status === "running"
-      ? `${name} also exists ${at(to)} and is running. Remove one of them first: ds9 rm ${name} ${flag(to)}`
-      : `${name} also exists ${at(to)} (${far.status}), and ds9 can't tell that it is an older copy, so it is not removed. Remove the one you don't want first: ds9 rm ${name} --local, or ds9 rm ${name} --cloud`;
+      ? `${name} also exists ${at(to)} and is running. ${pick}`
+      : `${name} also exists ${at(to)} (${far.status}), and ds9 can't tell that it is an older copy, so it is not removed. ${pick}`;
     if (twin !== undefined && !clearable(twin)) throw new Ds9Error("move", refusal(twin));
 
     // 5. Runs. They are only noted: the move is what stops them.
@@ -88,8 +89,16 @@ export function makeMover(deps: {
       }
     }
 
-    // 6. Back up, unless asked not to. A stopped sandbox is started for it.
-    if (opts.backup === false) warnings.push("not backed up before the move, as asked");
+    // 6. Back up, unless asked not to. A stopped sandbox is started for it, by the backup or, without one, here: the session
+    // steps run commands in it, and the cloud runs none in a stopped sandbox. This copy is chosen, so a twin is no refusal.
+    if (opts.backup === false) {
+      warnings.push("not backed up before the move, as asked");
+      if (box.info.status !== "running") {
+        try { await box.resume({ chosen: true }); } catch (e) {
+          throw new Ds9Error("move", `could not start ${name} to move it: ${trim(reason(e))}. Nothing was moved.`, { cause: e });
+        }
+      }
+    }
     const { backedUp, skipped } = opts.backup === false ? { backedUp: [], skipped: [] } : await parts.backUp(box, { move: to });
 
     // 7. Rules, read from outside.
@@ -147,25 +156,34 @@ export function makeMover(deps: {
         { command, leftBehind: both });
     }
 
-    // After the move a failure removes nothing, names both copies, and says how to try again.
-    const again = `To try again: ds9 rm ${name} --force ${flag(to)}, then run the move again.`;
+    // After the move a failure removes nothing and names both copies. The arrival is stopped, so the sweep, which removes a
+    // stopped copy whose twin runs, leaves the source. The advice to remove the arrival asks for a look at the source first.
+    const again = `To try again: check with ds9 ls that the copy ${at(from)} is still there, then ds9 rm ${name} --force ${flag(to)}, and run the move again.`;
+    const stopArrival = async (): Promise<string> => {
+      try { await there.stop(name); return "The new copy was stopped"; } catch (e) { return `The new copy could not be stopped (${trim(reason(e))})`; }
+    };
     const after = async <T>(step: string, fn: () => Promise<T>): Promise<T> => {
       try { return await fn(); } catch (e) {
-        throw fail(`${name} is now ${at(to)}, but ${step} failed: ${trim(reason(e))}. The copy ${at(from)} was not removed, and it is whole. ${again}`,
+        const stopped = await stopArrival();
+        throw fail(`${name} is now ${at(to)}, but ${step} failed: ${trim(reason(e))}. ${stopped}, and the copy ${at(from)} was not removed. ${again}`,
           { leftBehind: both, cause: e });
       }
     };
     const listed = async (): Promise<BoxInfo | undefined> => (await there.list()).find(b => b.name === name);
 
-    // 11. Find it, and start it if it is not running.
-    let found = await after("finding it", async () => {
+    // 11. Find it, and start it if it is not running. Not found, there is nothing to stop, and DS9 has not seen a copy to remove.
+    let found: BoxInfo;
+    try {
       for (let waited = 0; ; waited += FIND_EVERY_MS) {
         const row = await listed();
-        if (row !== undefined) return row;
+        if (row !== undefined) { found = row; break; }
         if (waited >= FIND_FOR_MS) throw new Error(`it was not listed after ${FIND_FOR_MS / 1000} seconds`);
         await sleep(FIND_EVERY_MS);
       }
-    });
+    } catch (e) {
+      throw fail(`${name} may now be ${at(to)}, but finding it failed: ${trim(reason(e))}. The copy ${at(from)} was not removed. Check: ds9 ls`,
+        { leftBehind: both, cause: e });
+    }
     if (found.status !== "running") {
       await after("starting it", () => there.start(name));
       found = { ...found, status: "running" };
