@@ -1821,3 +1821,55 @@ review rests on these.
   exit 1 and 4. So a sandbox that reached the cloud by a move can't push,
   and neither can the backup that `ds9 rm --cloud` and `ds9 move --to local`
   run in it.
+
+## A secret for a sandbox already in the cloud (2026-11-29)
+
+Dylan asked for a way to give a sandbox that was moved to the cloud a GitHub
+token. Script: `spikes/ts/s11-secret-after-move.mjs`. One throwaway sandbox,
+`ds9-live-s11ab`, made on the laptop and moved with
+`ds9 move --to cloud --ttl 1h --no-backup` (70 seconds).
+
+Read from the API's types (`@docker/sandboxes` 0.53.0):
+
+- **The API's update of a sandbox takes a display name and nothing else.** A
+  secret can't be added to a sandbox that exists.
+- **A snapshot can be taken of a cloud sandbox, and a new sandbox started
+  from it with overrides:** environment, network policies, labels, time limit
+  and stored secrets.
+
+Measured:
+
+- **The Docker cloud account has one stored secret, `docker`.** There is no
+  `github` secret. So `ds9 create --cloud --secret github` is refused today
+  (`no secret named github in the Docker account`), and no cloud sandbox can
+  push, moved or not. `docs/setup.md` has the command that stores one:
+  `gh auth token | sbx --cloud secret set github`. That is Dylan's to run.
+- **A snapshot of the moved sandbox was ready after 25 seconds.** Capture
+  mode `disk`, 3.9 MB. The source stayed `running`.
+- **A new sandbox from that snapshot, with a stored secret, was running after
+  4 seconds.** The secret given was `docker`, the only one there is. The new
+  sandbox's features list it under `storedSecrets`. The moved sandbox's
+  features have no `storedSecrets` at all.
+- **The files are kept.** A marker file written in the moved sandbox was read
+  in the new one. The home folder listed the same, `.claude` and `.ds9`
+  included.
+- **The new sandbox gets its own time limit,** one hour from its start, the
+  same length as its source's.
+- **`gh` in the new sandbox was still signed out** (`gh auth status` 1,
+  `gh api user` 4), as it must be: the secret attached was not a GitHub one.
+
+Not tested:
+
+- `gh` and `git push` in a sandbox started from a snapshot with a `github`
+  secret. There is none to attach.
+- `gh` in a cloud sandbox made with `--secret github`, for the same reason.
+- The network rules of a sandbox started from a snapshot, and whether the API
+  can change them (it made the sandbox, so it should have its own policy).
+- Giving the new sandbox its source's name. Two cloud sandboxes can't share
+  one, so the new one is renamed after the first is removed, or made after
+  it. Whether a snapshot outlives its sandbox was not checked.
+- A Claude session across the snapshot. The files are there, so it should
+  resume as it does after a move.
+
+Left behind and removed: both sandboxes, the snapshot, and the cloud template
+`moved-ds9-live-s11ab-efa4edeb`.
