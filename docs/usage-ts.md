@@ -54,6 +54,10 @@ What waits for the next plan, and what to know until then:
   process is killed, or the laptop sleeps, the sandbox stops about 30 seconds
   later and the run reads `lost`. A cloud run goes on with the laptop closed.
   See "Runs".
+- **A sandbox moved to the cloud can't push.** No secret travels with a
+  move, so it has no GitHub secret there. Bring it back with
+  `ds9 move <box> --to local --no-backup`, or make a sandbox that must push
+  from the cloud with `ds9 create --cloud --secret github`. See `ds9 move`.
 - **The tailnet layer is for a sandbox made on the laptop.** A cloud create
   can't take its kit yet. Make the sandbox on the laptop and move it.
 - **No command starts a long process.** `ds9 agent` starts an agent run.
@@ -162,11 +166,18 @@ That holds for a failure too: `{"ok":false,"error":{...}}` with the step and
 the message. A usage error (an unknown command, a bad or missing flag value)
 exits 2 with the usage on stderr, and with `--json` also prints that line,
 with step `usage`. Warnings go to stderr. There is no progress output: `ds9 run` and `ds9 exec`
-print nothing until the command ends. `--cloud` picks the cloud for commands
-that name an existing sandbox; without it DS9 looks on the laptop first, then
-in the cloud. `create` and `run` are on the laptop unless you give `--cloud`.
-`ds9 move` and `ds9 sweep` take no `--cloud`: a move finds the sandbox on the
-other side from `--to`, and a sweep looks at both sides.
+print nothing until the command ends. In the commands that name an existing
+sandbox (`exec`, `stop`, `start`, `rm`, `net`, `agent`, `serve`), `--cloud`
+picks the copy in the cloud and `--local` the copy on the laptop. Giving both
+is a usage error: `give --cloud or --local, not both`. With neither, DS9
+takes the laptop copy when it is not stopped, else a cloud copy of that name,
+else the stopped laptop copy. A laptop sandbox reads `stopped` whenever it is
+idle, so when both sides may have the name, as after a move that did not
+finish cleanly, give the flag. Every command DS9 prints that names a copy
+gives its flag. `create` and `run` are on the laptop unless you give
+`--cloud`. `ds9 move`, `ds9 ls` and `ds9 sweep` take neither: a move finds
+the sandbox on the other side from `--to`, and the other two look at both
+sides.
 
 ### `ds9 create`
 
@@ -225,7 +236,7 @@ a backup.
 **Ctrl-C** (or SIGTERM) during `ds9 run` or `ds9 create` removes the sandbox,
 without a backup, and exits 130 with `ds9: interrupted. Removed <name>`. With
 `--keep` the sandbox is left, and the line names it with the command that
-removes it (`ds9 rm <name> --force`); so does the line when the removal
+removes it (`ds9 rm <name> --force --local`, or `--cloud`); so does the line when the removal
 fails. A Ctrl-C before the sandbox is made, or one that stops `sbx create`
 before it made anything, says `ds9: interrupted before a sandbox was made`.
 A `--name` you gave is never removed when the create itself failed and a
@@ -301,6 +312,9 @@ ds9 rm ds9-demo --force
 ```
 
 Removes the sandbox after a backup (below). `--force` skips the backup.
+`--local` or `--cloud` picks the copy when both sides have the name. A
+stopped laptop copy is started for its backup even when the cloud has a copy
+of its name: `rm --local` chose it. (`ds9 start` on it is still refused.)
 
 ```json
 {"name":"ds9-demo","removed":true,"backedUp":["/home/agent/workspace"],"skipped":[]}
@@ -363,7 +377,15 @@ ds9 agent ds9-demo --resume 4f1c2a9e-... "Now open a pull request"
 
 Runs the Claude CLI headless in an existing sandbox, as a run (see "Runs"),
 and follows it. It needs the Claude token (see "The Claude token"). The
-prompt is one argument; `--` after `agent` is a usage error.
+prompt is one argument. A prompt that starts with `-` goes after `--`, the
+only argument there, since otherwise it reads as a flag:
+
+```fish
+ds9 agent ds9-demo --detach -- "- fix the date test"
+```
+
+A prompt both before and after `--`, or more than one argument after it, is
+a usage error. So is `--` with `agent status` or `agent attach`.
 
 **The model** is, in order:
 
@@ -386,11 +408,12 @@ The other flags:
   run starts (see "The time limit of a cloud run"). On a laptop sandbox it is
   refused: `a local sandbox has no time limit: --ttl is for a cloud sandbox`.
 - `--detach`: start the run and return.
-- `--cloud`: the sandbox is in the cloud.
+- `--cloud` or `--local`: the copy in the cloud, or on the laptop.
 
 A flag given with an empty value is a usage error. A `--model`, `--effort`,
 `--resume` or `--permission-mode` that starts with `-` is refused. A prompt
-may start with `-`. A prompt over 100,000 bytes is refused, because a
+may start with `-` when it comes after `--`; before it, the usage error says
+to put it there. A prompt over 100,000 bytes is refused, because a
 command line takes about 128 KB: write the task to a file in the sandbox and
 name the file in the prompt.
 
@@ -408,7 +431,7 @@ line. With `--json` nothing is printed until the end, then one line:
 `error` and `warnings` appear when there are any.
 
 **Ctrl-C while following** stops the following, not the run. It exits 130
-with `ds9: detached. <run> is still running in <box>: ds9 agent attach <box> <run>`.
+with `ds9: detached. <run> is still running in <box>: ds9 agent attach <box> <run> --local` (or `--cloud`).
 With `--json` that line is the error object, with step `interrupted`.
 
 **`--detach`** prints
@@ -466,13 +489,14 @@ does not come back. Its session is kept: start a new run with
 ```fish
 ds9 move ds9-demo --to cloud
 ds9 move ds9-demo --to cloud --ttl 12h
-ds9 move ds9-demo --to local --json
+ds9 move ds9-demo --to local --no-backup --json
 ```
 
 Moves a sandbox to the other side with `sbx move`. The sandbox is found on
 the other side from `--to`. `--ttl` is the cloud time limit, `8h` unless
 given, and the sandbox stops when it runs out. `--ttl` with `--to local` is
-a usage error.
+a usage error. `--no-backup` skips the backup before the move (below), and
+the report warns `not backed up before the move, as asked`.
 
 **What travels.** The files in the sandbox, its home folder included. The
 Claude session records: DS9 lists the transcripts first and packs the
@@ -484,6 +508,16 @@ them from outside before the move and puts them back after it, because no
 rule travels on its own. An open sandbox arrives restricted, and DS9 opens
 it again. A sandbox made with `--tailnet` logs in to the tailnet again and
 serves its saved port again.
+
+**What does not travel: the secrets.** `sbx move` carries no secret and has
+no flag to attach one. A sandbox on the laptop has the laptop's GitHub
+sign-in; one that reached the cloud by a move has no GitHub secret, so
+`gh` and `git push` fail there. So the agent there can commit but can't push
+or open a pull request, `ds9 rm --cloud` can't back it up, and neither can
+the backup before `ds9 move --to local`. To bring such a sandbox back, run
+`ds9 move <box> --to local --no-backup`: the files travel with the sandbox,
+and the laptop copy can push. A sandbox that must push from the cloud is
+made there with `ds9 create --cloud --secret github`.
 
 **What stops.** Every run in the sandbox. The move lists the runs that were
 going under `interrupted`, and they read `lost` after the move. For each
@@ -508,17 +542,27 @@ The JSON has no resume lines: build them from `interrupted`.
 
 **The steps, in order.** It backs up first, as `ds9 rm` does, with the
 commit message `ds9: WIP before moving to the cloud` (or `to the laptop`). A
-stopped sandbox is started for that. Files outside a checkout are no refusal
-here: they travel. A failed backup moves nothing. Then the rules are read,
+stopped sandbox is started for that, even when the far side has a copy of
+its name. Files outside a checkout are no refusal here: they travel. A
+failed backup moves nothing, and says `Nothing was moved. Fix that and
+retry, or run the move with --no-backup: the files travel with the
+sandbox.`; from the cloud it first says that a sandbox moved there has no
+GitHub secret. Then the rules are read,
 the sessions packed, `sbx move` run (with a 30 minute limit), the arrival
 found and started, the sessions checked, the rules put back. Last, the copy
 it left is removed, and so are the templates `moved-<name>-<hash>` that
 earlier moves of this sandbox left on that side.
 
-**A stopped older copy on the far side** is what an earlier move left, and
-`sbx move` refuses while one is there. DS9 removes it, without a backup,
-and warns: `removed an older copy of ds9-demo in the cloud, left by an
-earlier move`.
+**A copy on the far side.** `sbx move` refuses while a sandbox of that name
+is on the far side. DS9 removes it, without a backup, only when it is
+`stopped` and was made before the sandbox being moved (an arrival gets a new
+creation time, so that copy is what an earlier move left). This is decided
+before anything changes, and checked again from a new listing just before
+the removal. The move warns: `removed an older copy of ds9-demo in the
+cloud, left by an earlier move`. Every error the move gives after that
+removal ends with `An older copy of ds9-demo in the cloud, left by an
+earlier move, was removed first.` A far copy that is running, starting,
+stopping, stopped but newer, or without a creation time, is refused (below).
 
 A sandbox that is already on the `--to` side is not found, since `ds9 move`
 looks on the other side: `ds9 move ds9-demo --to cloud` for a cloud sandbox
@@ -531,6 +575,12 @@ fails with `no local sandbox named ds9-demo`.
 - the far side can't be listed;
 - a sandbox of that name is running on the far side:
   `ds9-demo also exists in the cloud and is running. Remove one of them first: ds9 rm ds9-demo --cloud`;
+- a sandbox of that name on the far side that DS9 can't tell is the older
+  copy: `ds9-demo also exists on the laptop (stopped), and ds9 can't tell
+  that it is an older copy, so it is not removed. Remove the one you don't
+  want first: ds9 rm ds9-demo --local, or ds9 rm ds9-demo --cloud`. A laptop
+  arrival reads `stopped` as soon as it is idle, so this is the usual case
+  after a move to the laptop that left its cloud copy;
 - a `--ttl` that is not a duration.
 
 If `sbx move` fails and nothing arrived, the error says `Nothing was
@@ -538,21 +588,23 @@ moved.` If it fails in another way, or hits its limit, the error says `The
 move may have happened. Check: ds9 ls`.
 
 **A failure after the move** removes nothing. Both copies are kept, and the
-error names the new one and the step that failed:
+error names the new one, the step that failed, and how to try again:
 
 ```
-ds9 move: ds9-demo is now in the cloud, but putting its network rules back failed: <why>. The copy on the laptop was not removed.
+ds9 move: ds9-demo is now in the cloud, but putting its network rules back failed: <why>. The copy on the laptop was not removed, and it is whole. To try again: ds9 rm ds9-demo --force --cloud, then run the move again.
 Left behind: local sandbox ds9-demo, cloud sandbox ds9-demo
 ```
 
 A restricted sandbox that arrives open is stopped there, and the move fails:
 `ds9-demo was restricted and arrived open in the cloud. It was stopped, and
-the copy on the laptop was not removed.` A source that can't be removed at
-the end is a warning that names the command to remove it.
+the copy on the laptop was not removed. To try again: ds9 rm ds9-demo
+--force --cloud, then run the move again.` A source that can't be removed at
+the end is a warning that names the command to remove it, with its flag:
+`Remove it: ds9 rm ds9-demo --force --local`.
 
-One case can't be moved yet: a stopped laptop sandbox whose stopped cloud
-copy is still there. The backup can't start the laptop copy (`ds9-demo was
-moved to the cloud. Start that one`). Remove the copy you don't want first.
+A stopped laptop sandbox with a stopped, older cloud copy, as a failed move
+to the cloud leaves once the arrival is removed, moves: the backup starts
+the laptop copy, and the cloud copy is cleared at its step.
 
 ### `ds9 sweep`
 
@@ -700,6 +752,9 @@ warning, since the move worked.
 
 `ds9 rm` deletes the sandbox's node from the tailnet, unless a sandbox of
 that name is still on the other side, or the other side can't be listed. A
+node is a `tag:sbx` device whose hostname is the sandbox's name; its
+Tailscale name is not matched, so removing `ds9-web` leaves the node of
+`ds9-web-2` alone. A
 node that can't be deleted is a warning, and `rm --json` then has
 `warnings`.
 
@@ -946,8 +1001,9 @@ for (const r of report.interrupted) {
 }
 ```
 
-`box.move({ to, ttl })` resolves with the arrival and the report that
-`ds9 move --json` prints. `ttl` is for a move to the cloud only. A box already
+`box.move({ to, ttl, backup })` resolves with the arrival and the report that
+`ds9 move --json` prints. `ttl` is for a move to the cloud only. `backup:
+false` is `--no-backup`. A box already
 on the `to` side is refused: `ds9-demo is already in the cloud`.
 
 ### The sweep

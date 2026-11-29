@@ -1797,3 +1797,24 @@ was left on either side.
   the session id.
 - A run that reaches the 24-hour ceiling, and whether a sandbox started
   after it gets a new limit.
+
+## After the whole-branch review (2026-11-28)
+
+Measured live while checking the review's findings. Each fix after the
+review rests on these.
+
+- **An arrival gets a new creation time.** A sandbox made on the laptop at
+  23:44:42Z read `createdAt` 23:45:50Z in the cloud after `ds9 move --to
+  cloud`, and 23:46:38Z on the laptop after `ds9 move --to local`. So of two
+  copies, the one with the later `createdAt` is the one a move made last.
+- **A laptop sandbox reads `stopped` whenever nothing is attached to it.**
+  After the move back, the laptop arrival read `stopped` within seconds. On
+  the laptop `stopped` means idle, not left behind.
+- **`sbx move --to local` leaves a cloud source that the API made running**
+  (C6, C7). `sbx move --to cloud` stops the laptop source at once.
+- **Secrets do not travel with a move.** `sbx move --help` says so, and it
+  has no flag to attach one. In a sandbox on the laptop `gh auth status` and
+  `gh api user` exit 0. In the same sandbox after a move to the cloud they
+  exit 1 and 4. So a sandbox that reached the cloud by a move can't push,
+  and neither can the backup that `ds9 rm --cloud` and `ds9 move --to local`
+  run in it.

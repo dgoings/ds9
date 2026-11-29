@@ -1105,8 +1105,13 @@ wrong. Items marked "for Dylan" are calls he has not yet seen.
   (`--ttl is for a move to the cloud`; a usage error in the CLI). A ttl that
   is not a duration is refused there too. Why: the plan says ttl is only for
   a move to the cloud. Cost: a harmless flag is refused.
-- **Step 5 only records the runs.** Nothing signals them; `sbx move` stops
-  the sandbox. Cost: none seen.
+- **Step 5 only records the runs.** Nothing signals them. `sbx move --to
+  cloud` stops the laptop source at once. `sbx move --to local` does not
+  stop a cloud source the API made (C6, C7): its runs go on until step 15
+  removes it. (Corrected after the whole-branch review; this entry first
+  said `sbx move` stops the sandbox in both directions.) Cost: a run in a
+  cloud source works on for the minutes the move takes, in a copy that is
+  then removed.
 - **Step 17 was not built.** C7 passed.
 - **A restricted arrival whose network the listing can't tell.** The plan:
   fail when the listing reads `open`. Built: when the source was restricted
@@ -1120,10 +1125,9 @@ wrong. Items marked "for Dylan" are calls he has not yet seen.
 - **Step 9 says when it removes an older copy.** The plan removed a stopped
   far-side copy silently. Built: the same removal, with no backup, and the
   warning `removed an older copy of <name> <in the cloud|on the laptop>,
-  left by an earlier move`. Why: the spec's move step 3 asks for the
-  removal, and the loss should be seen. Cost: work done in a stale copy
-  after a failed earlier move is deleted by the next move. For Dylan: the
-  other way is to refuse and have him run `ds9 rm`.
+  left by an earlier move`. Replaced after the whole-branch review (F3
+  below): it removed any far copy that was not `running`, and a laptop copy
+  reads `stopped` whenever it is idle.
 - Removing a cloud source that is still `stopping` relies on `sdkApi.remove`
   retrying for up to 90 seconds (measured: about 45). Not proven live until
   the live suite's move test runs.
@@ -1139,7 +1143,9 @@ wrong. Items marked "for Dylan" are calls he has not yet seen.
   hour, is removed with `force`. Built: the same, and the running copy must
   itself be at least an hour old by `createdAt` (an unknown age keeps the
   source); just before the removal the sweeper checks again that the other
-  copy is running. Why: a move still going has a young arrival, and the
+  copy is running. Replaced after the whole-branch review (F2 below): the
+  stopped copy must also be the older one, since after a move to the laptop
+  that left its cloud source the stopped copy was the idle arrival. Why: a move still going has a young arrival, and the
   forced removal stays because the work is in the arrival (the home folder,
   the carry archive and the pushed branch travel). Cost: after a move that
   failed in steps 11 to 14, the sweep removes the source an hour later, and
@@ -1248,6 +1254,72 @@ wrong. Items marked "for Dylan" are calls he has not yet seen.
   a cloud run started detached is picked up by a new process, and a cloud
   process started by one client is followed by another.
 
+### After the whole-branch review
+
+The review of the whole branch found that two copies of a sandbox, one on
+each side after a move that did not finish cleanly, were handled wrongly in
+several places. These rest on four facts measured on 2026-11-28 (see
+`docs/spikes.md`): an arrival gets a new creation time; a laptop sandbox
+reads `stopped` whenever it is idle; `sbx move --to local` leaves a cloud
+source the API made running; a secret does not travel with a move.
+
+- **F1. `--local`.** Before: a command could say `--cloud` or nothing, and
+  with nothing a stopped laptop copy gave way to a cloud one, so `ds9 rm
+  <name> --force`, the advice after a move whose source would not go,
+  removed the cloud arrival. Now: `exec`, `start`, `stop`, `rm`, `net`,
+  `agent` (and `status`, `attach`) and `serve` take `--local`; both flags is
+  a usage error; every command DS9 prints that names a copy gives its flag.
+  Why: the advice must remove the copy it names. Cost if wrong: one more
+  flag, and longer advice lines.
+- **F2. The sweep's move source is the older copy.** Before: a stopped copy
+  with a running copy on the other side, both an hour old, was removed with
+  `force`. Now: only when the stopped copy was made before the running one;
+  a newer stopped copy, or a missing time, gets a warning that names both
+  `ds9 rm` lines, and the check is made again just before the removal. Why:
+  the idle laptop arrival of a move to the laptop reads `stopped`. Cost if
+  wrong: a real source whose times can't be read is left for Dylan.
+- **F3. A move clears only an older, stopped far copy.** Before: steps 4 and
+  9 removed any far copy not `running`, minutes after listing it, and the
+  notice was lost when the move then failed. Now: step 4 refuses unless the
+  far copy is `stopped` and older, both times known; step 9 lists again and
+  refuses if that changed; once it removed a copy, every later error says
+  so. Why: "not running" did not mean "left behind". Cost if wrong: a move
+  refuses where the old one went ahead, and Dylan removes a copy by hand.
+- **F4. After a failed move, the errors say what to run, and a retry gets
+  through.** Before: a failure after the move said only that the source was
+  kept, and the backup's start refused a stopped laptop copy when the cloud
+  had the name, so neither `rm --local` nor a second move could get past
+  it. Now: the error names `ds9 rm <name> --force <flag of the new copy>`
+  and to run the move again, and the backup starts the copy it was given
+  (`resume({ chosen: true })`; `ds9 start` keeps its refusal). Cost if
+  wrong: the backup starts a laptop copy whose cloud twin holds newer work;
+  only the person's own `rm --local` or move asks for that.
+- **F5. `ds9 move --no-backup`.** Before: none. A sandbox moved to the cloud
+  has no GitHub secret, so the backup before the move back failed and the
+  sandbox was stuck there. Now: `--no-backup` (`backup: false`) skips step 6
+  with a warning; a failed backup names the flag, and from the cloud says why
+  it can't push. The backup stays the default. Cost if wrong: unpushed work
+  travels only inside the sandbox.
+- **F6. A tailnet node is matched by its hostname alone.** Before: a device
+  whose name's first label was `<host>-<digits>` matched too, so removing
+  `ds9-web` freed the node of `ds9-web-2`. Now: the hostname, in lower case.
+  Cost if wrong: a node whose hostname Tailscale changed is not freed.
+- **F7. A prompt after `--`.** Before: `agent` refused `--`, and a prompt
+  that starts with `-` failed in the parser, though the docs said it may.
+  Now: `ds9 agent <box> [flags] -- "<prompt>"`, exactly one argument after
+  `--`; the parser's error for an unknown flag to `agent` says to put the
+  prompt there. Cost if wrong: none seen.
+- **F8. The Docker keychain read has a 15 second limit,** as the Claude
+  token's has; a read that times out is a missing item. Before: no limit,
+  so a keychain that asks would hang the hourly sweep. Cost if wrong: a slow
+  keychain reads as no cloud, and the sweep is laptop-only that hour.
+- **F9. The skill.** The name rule now has the whole shape and warns off
+  the four-character ending the sweep skips; it says `--local` names the
+  laptop copy; and it says a sandbox moved to the cloud can't push, so its
+  resumed agent commits only, and the push happens after `ds9t move --to
+  local --no-backup`. Its example now tells that story. Cost if wrong: an
+  assistant follows a longer path when the laptop closes.
+
 ### Left for later
 
 The smaller findings of each review, kept as they are.
@@ -1284,7 +1356,7 @@ Task 4:
   run ds9 ls", which is false for `agent` (`interruptHandler`).
 - `claudeToken` swallows a keychain failure (a timeout, `security` that
   won't start) and reports "no Claude token"; `dockerCredentials` does not
-  catch one.
+  catch one. (`dockerCredentials` now does, with a time limit: F8 below.)
 - If the "before" read of the network log fails and the "after" read
   works, every host refused in the past is reported as new.
 
@@ -1306,7 +1378,8 @@ Task 6:
 Task 7:
 - A stopped laptop source with a stopped cloud copy can't be moved: the
   backup's start refuses ("was moved to the cloud. Start that one"). It fails
-  safe, and the advice points at the cloud copy.
+  safe, and the advice points at the cloud copy. (Fixed after the
+  whole-branch review, F4.)
 - Step 16 (templates) runs even when step 15 (removing the source) failed,
   and the template may back the source that is still there.
 - A `transcripts` or `pack` failure stops the move without the "nothing was
@@ -1314,7 +1387,8 @@ Task 7:
 - One failed listing inside the step 11 poll ends the move at once instead of
   polling on (safe: both copies kept).
 - Step 4 refuses only a far-side copy that is `running`; one that reads
-  `other` (starting) reaches step 9 and is removed.
+  `other` (starting) reaches step 9 and is removed. (Fixed after the
+  whole-branch review, F3.)
 
 Task 8:
 - The lock can be deleted by a reader that sees it before its holder wrote
@@ -1348,7 +1422,8 @@ Task 11:
 Task 12:
 - The skill's name rule leaves out "a letter or digit right after `ds9-`, no
   `-` at the end", and a chosen name ending in `-` and four letters or digits
-  matches the Python sweep's shape, so the `ds9t` sweep skips it.
+  matches the Python sweep's shape, so the `ds9t` sweep skips it. (Fixed
+  after the whole-branch review, F9.)
 
 Checked live on 2026-11-28, and all three held: a cloud `box.start` writes
 `meta.json` into the run folder, whose mode is 0700; `sbx --cloud exec -i`
