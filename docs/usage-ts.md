@@ -302,7 +302,10 @@ ds9 start ds9-demo
 {"name":"ds9-demo","where":"local","status":"stopped"}
 ```
 
-`start` on a laptop sandbox first checks that it wasn't moved to the cloud.
+`start` on a laptop sandbox first checks that it wasn't moved to the cloud:
+with a cloud copy of its name it refuses, `ds9-demo was moved to the cloud.
+Start that one: ds9 start ds9-demo --cloud`. `start ds9-demo --local` names
+the laptop copy, and starts it all the same.
 
 ### `ds9 rm <box>`
 
@@ -496,7 +499,9 @@ Moves a sandbox to the other side with `sbx move`. The sandbox is found on
 the other side from `--to`. `--ttl` is the cloud time limit, `8h` unless
 given, and the sandbox stops when it runs out. `--ttl` with `--to local` is
 a usage error. `--no-backup` skips the backup before the move (below), and
-the report warns `not backed up before the move, as asked`.
+the report warns `not backed up before the move, as asked`. A stopped
+sandbox is still started first, as the backup would have done (the cloud
+runs no command in a stopped sandbox); if it won't start, nothing is moved.
 
 **What travels.** The files in the sandbox, its home folder included. The
 Claude session records: DS9 lists the transcripts first and packs the
@@ -574,7 +579,7 @@ fails with `no local sandbox named ds9-demo`.
   Docker token`);
 - the far side can't be listed;
 - a sandbox of that name is running on the far side:
-  `ds9-demo also exists in the cloud and is running. Remove one of them first: ds9 rm ds9-demo --cloud`;
+  `ds9-demo also exists in the cloud and is running. Remove the one you don't want first: ds9 rm ds9-demo --local, or ds9 rm ds9-demo --cloud`;
 - a sandbox of that name on the far side that DS9 can't tell is the older
   copy: `ds9-demo also exists on the laptop (stopped), and ds9 can't tell
   that it is an older copy, so it is not removed. Remove the one you don't
@@ -588,23 +593,34 @@ moved.` If it fails in another way, or hits its limit, the error says `The
 move may have happened. Check: ds9 ls`.
 
 **A failure after the move** removes nothing. Both copies are kept, and the
-error names the new one, the step that failed, and how to try again:
+new copy is stopped, so the sweep, which removes a stopped copy whose twin
+is running, leaves both. The error names the new copy, the step that failed,
+and how to try again:
 
 ```
-ds9 move: ds9-demo is now in the cloud, but putting its network rules back failed: <why>. The copy on the laptop was not removed, and it is whole. To try again: ds9 rm ds9-demo --force --cloud, then run the move again.
+ds9 move: ds9-demo is now in the cloud, but putting its network rules back failed: <why>. The new copy was stopped, and the copy on the laptop was not removed. To try again: check with ds9 ls that the copy on the laptop is still there, then ds9 rm ds9-demo --force --cloud, and run the move again.
 Left behind: local sandbox ds9-demo, cloud sandbox ds9-demo
 ```
 
+If the new copy can't be stopped, the error says `The new copy could not be
+stopped (<why>)` in place of `The new copy was stopped`, and the step's
+failure is still the error. If the new copy was never found, there is
+nothing to stop and no copy DS9 has seen to remove: `ds9-demo may now be in
+the cloud, but finding it failed: <why>. The copy on the laptop was not
+removed. Check: ds9 ls`.
+
 A restricted sandbox that arrives open is stopped there, and the move fails:
 `ds9-demo was restricted and arrived open in the cloud. It was stopped, and
-the copy on the laptop was not removed. To try again: ds9 rm ds9-demo
---force --cloud, then run the move again.` A source that can't be removed at
-the end is a warning that names the command to remove it, with its flag:
-`Remove it: ds9 rm ds9-demo --force --local`.
+the copy on the laptop was not removed. To try again: check with ds9 ls that
+the copy on the laptop is still there, then ds9 rm ds9-demo --force --cloud,
+and run the move again.` A source that can't be removed at the end is a
+warning that names the command to remove it, with its flag: `Remove it: ds9
+rm ds9-demo --force --local`.
 
-A stopped laptop sandbox with a stopped, older cloud copy, as a failed move
-to the cloud leaves once the arrival is removed, moves: the backup starts
-the laptop copy, and the cloud copy is cleared at its step.
+A stopped laptop sandbox with a stopped, older cloud copy moves: the backup
+(or, with `--no-backup`, the move itself) starts the laptop copy, and the
+cloud copy is cleared at its step. That state comes from a move to the
+laptop whose cloud source stayed, or from a copy left earlier.
 
 ### `ds9 sweep`
 

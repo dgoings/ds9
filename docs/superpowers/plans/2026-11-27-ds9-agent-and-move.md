@@ -1320,6 +1320,29 @@ source the API made running; a secret does not travel with a move.
   local --no-backup`. Its example now tells that story. Cost if wrong: an
   assistant follows a longer path when the laptop closes.
 
+Then the re-review of that fix found four things in the mover:
+
+- **R1. A failed move stops the new copy, and its advice looks first.**
+  Before: an error after the move said the source "is whole" and gave
+  `ds9 rm <name> --force <new copy>`, while the sweep would remove the
+  stopped source an hour later because its twin ran. Now: every step after
+  "finding it" stops the arrival before it throws (a failed stop is said,
+  and the step's failure stays the error), so the sweep leaves both; the
+  advice says to check with `ds9 ls` that the source is still there first.
+  A failure to find the arrival stops nothing and gives no `--force`, only
+  `Check: ds9 ls`. Cost if wrong: an arrival that had nothing wrong with it
+  but a failed layer is stopped, and is started again by hand.
+- **R2. `--no-backup` starts a stopped source.** Before: only the backup
+  started one, so with `--no-backup` a stopped cloud source, the usual state
+  of the sandbox the flag is for, failed at the session steps. Now: the move
+  starts it as the backup would (`resume({ chosen: true })`); a failed start
+  moves nothing. Cost if wrong: none seen.
+- **R3. `ds9 start <name> --local` starts the laptop copy** though the cloud
+  has one of its name. With no flag nothing changed. Cost if wrong: Dylan
+  can start a laptop copy whose cloud twin holds newer work, by naming it.
+- **R4. Step 4's running refusal names both copies,** since on a retry the
+  far copy is the newer one. Cost if wrong: none.
+
 ### Left for later
 
 The smaller findings of each review, kept as they are.

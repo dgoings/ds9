@@ -118,8 +118,9 @@ A secret does not travel with a move, so a sandbox moved to the cloud has no Git
 5. When the laptop is back and the run has exited, move it back: `ds9t move <box> --to local --no-backup --json`.
    The backup before that move would have to push from the cloud, and can't. `--no-backup` skips it: the files travel with the sandbox.
    Then push from the laptop with a short follow-up run, using the `sessionId` from the last `agent status`:
-   `ds9t agent <box> --resume <sessionId> "Push your branch and open a pull request with gh. End with the pull request link." --detach --json`.
-   Or, if the work only needs saving, `ds9t rm <box> --json`, which pushes it to a branch first.
+   `ds9t agent <box> --local --resume <sessionId> "Push your branch and open a pull request with gh. End with the pull request link." --detach --json`.
+   Or, if the work only needs saving, `ds9t rm <box> --local --json`, which pushes it to a branch first.
+   Give `--local` after a move back: if the move could not remove the cloud copy, a bare name would pick that one.
 
 Move before the laptop closes. If it closed first, the run reads `lost`: move the sandbox, then resume the session the same way.
 A laptop run that reads `lost`, when the laptop will close again before the run ends: move the sandbox to the cloud first, and resume there.
@@ -182,9 +183,9 @@ When Dylan is back, the sandbox moves back to the laptop, and a short run pushes
 ```
 ds9t move ds9-shop-p2m7d --to local --no-backup --json
   -> {"name":"ds9-shop-p2m7d","to":"local","warnings":["not backed up before the move, as asked"],...}
-ds9t agent ds9-shop-p2m7d --resume 9a1e... "Push the branch ds9/fix-date-test and open a pull request with gh. End with the pull request link." --detach --json
+ds9t agent ds9-shop-p2m7d --local --resume 9a1e... "Push the branch ds9/fix-date-test and open a pull request with gh. End with the pull request link." --detach --json
   -> {"run":"20261128t180200z-e5f6","box":"ds9-shop-p2m7d","where":"local"}
 ```
 
-When `ds9t agent status ds9-shop-p2m7d 20261128t180200z-e5f6 --json` reads `exited`, its `result` has the pull request link.
-Report it to Dylan, then `ds9t rm ds9-shop-p2m7d --json`.
+When `ds9t agent status ds9-shop-p2m7d 20261128t180200z-e5f6 --local --json` reads `exited`, its `result` has the pull request link.
+Report it to Dylan, then `ds9t rm ds9-shop-p2m7d --local --json`.
