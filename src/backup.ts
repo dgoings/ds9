@@ -37,7 +37,7 @@ export async function backUp(box: Box, why?: { move: Where }): Promise<BackupRep
     const what = e instanceof Ds9Error && e.step === "backup" ? e.message : `could not back up ${name}: ${reason(e)}`;
     const next = why === undefined
       ? `Nothing was removed. Fix that and retry, or run \`ds9 rm ${name} --force ${box.info.where === "cloud" ? "--cloud" : "--local"}\`, which loses unsaved work.`
-      : (box.info.where === "cloud" ? "A sandbox that was moved to the cloud has no GitHub secret, so it can't push from there. " : "")
+      : (box.info.where === "cloud" ? "A cloud sandbox can push only when the Docker cloud account has a GitHub secret (gh auth token | sbx --cloud secret set github). " : "")
         + "Nothing was moved. Fix that and retry, or run the move with --no-backup: the files travel with the sandbox.";
     throw new Ds9Error("backup", `${what.replace(/[.\s]+$/, "")}. ${next}`, { ...commandOf(e), cause: e });
   }
