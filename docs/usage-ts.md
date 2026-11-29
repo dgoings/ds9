@@ -149,7 +149,7 @@ cloud account. One command stores it:
 gh auth token | sbx --cloud secret set github
 ```
 
-You run it once. DS9 never sees the value and never runs `sbx secret`. The
+You run it once. DS9 never stores a secret and never reads its value. The
 secret shows in the account as `docker-sbx:github`. The token is the one
 `gh` holds, so it reaches every repo you can reach.
 
@@ -158,8 +158,8 @@ the cloud takes it only with `ds9 create --cloud --secret github`. With no
 GitHub secret in the account, no cloud sandbox can push.
 
 **Do not store a Claude sign-in the same way.** Do not run `sbx secret set
-anthropic`. A stored Claude sign-in is sent in place of the token (see "The
-Claude token").
+anthropic` or `sbx --cloud secret set anthropic`. A stored Claude sign-in is
+sent in place of the token (see "The Claude token").
 
 ## The Tailscale client
 
@@ -554,7 +554,7 @@ local`.
 With none, the move warns:
 
 ```
-the Docker cloud account has no GitHub secret, so ds9-demo can't push from the cloud. Store one, then move it again: gh auth token | sbx --cloud secret set github
+the Docker cloud account has no GitHub secret, so ds9-demo can't push from the cloud. Store one for the next move: gh auth token | sbx --cloud secret set github
 ```
 
 The agent there can then commit but can't push or open a pull request, and
@@ -562,6 +562,10 @@ neither backup can push. The way back is `ds9 move <box> --to local
 --no-backup`: the files travel with the sandbox, and the laptop copy can
 push. If the list of secrets can't be read, the move goes on and says
 nothing about it.
+
+Storing the secret after the move may not help that sandbox. Whether a
+sandbox already in the cloud takes a secret stored later was not tested. To
+be sure, move it back with `--no-backup` and move it to the cloud again.
 
 **What stops.** Every run in the sandbox. The move lists the runs that were
 going under `interrupted`, and they read `lost` after the move. For each

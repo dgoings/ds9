@@ -123,7 +123,9 @@ A sandbox moved to the cloud takes the Docker cloud account's GitHub secret. So 
    Give `--local` after a move back: if the move could not remove the cloud copy, a bare name would pick that one.
 
 **No GitHub secret in the cloud.** Only when a warning from the move says so. The sandbox then can't push from the cloud.
-Tell Dylan what the warning says. In step 3, end the resume text with:
+Tell Dylan what the warning says, and that the pull request can't be opened until the laptop is back.
+A secret stored now may not reach a sandbox already in the cloud (not tested), so follow this path anyway.
+In step 3, end the resume text with:
 "Commit your work on your branch, and do not push: this sandbox can't push."
 When the laptop is back and the run has exited, move it back: `ds9t move <box> --to local --no-backup --json`.
 The backup before that move would have to push from the cloud, and can't. `--no-backup` skips it: the files travel with the sandbox.

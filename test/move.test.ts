@@ -438,7 +438,7 @@ test("the after hook runs on the arrival, after the rules and before the source 
   assert.equal(order.includes("local.remove"), false);
 });
 
-const NO_GITHUB = "the Docker cloud account has no GitHub secret, so ds9-a can't push from the cloud. Store one, then move it again: gh auth token | sbx --cloud secret set github";
+const NO_GITHUB = "the Docker cloud account has no GitHub secret, so ds9-a can't push from the cloud. Store one for the next move: gh auth token | sbx --cloud secret set github";
 test("a move to the cloud reads the account's secrets once the arrival runs, and warns when none is for GitHub", async () => {
   cloud.secretNames = async () => ["docker", "github", "docker-sbx:github"];
   let moved = await setUp("local").move({ to: "cloud" });

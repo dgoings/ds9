@@ -196,7 +196,7 @@ export function makeMover(deps: {
       try {
         const names = await deps.cloud.secretNames();
         if (!names.includes("github") && !names.includes("docker-sbx:github")) {
-          warnings.push(`the Docker cloud account has no GitHub secret, so ${name} can't push from the cloud. Store one, then move it again: gh auth token | sbx --cloud secret set github`);
+          warnings.push(`the Docker cloud account has no GitHub secret, so ${name} can't push from the cloud. Store one for the next move: gh auth token | sbx --cloud secret set github`);
         }
       } catch { /* no warning */ }
     }
