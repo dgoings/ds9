@@ -149,7 +149,7 @@ test("run passes the command after --, and exits with its code", async () => {
 test("run says how to allow a host while the sandbox is kept", async () => {
   t.ds9.runOutcome = { exitCode: 0, stdout: "", stderr: "", box: "ds9-x", kept: true, blocked: [{ host: "b.io:443", count: 1 }], warnings: [], truncated: true };
   await main(["run", "--no-upload", "--keep", "--cwd", "/w", "--timeout", "1m", "--", "true"], t);
-  assert.equal(t.err, "ds9: refused b.io:443 (1). Allow it: ds9 net allow ds9-x b.io:443\nds9: warning: the output was cut at the size limit\n");
+  assert.equal(t.err, "ds9: refused b.io:443 (1). Allow it: ds9 net allow ds9-x b.io:443 --local\nds9: warning: the output was cut at the size limit\n");
   assert.equal(t.ds9.ran[0]!.keep, true);
   assert.equal(t.ds9.ran[0]!.cwd, "/w");
   assert.equal(t.ds9.ran[0]!.timeoutMs, 60_000);
@@ -196,7 +196,7 @@ test("exec lets get decide without --cloud, copies output and exits with the cod
 test("exec prints only the hosts refused during this command", async () => {
   t.ds9.blockedAnswers = [[{ host: "old.io:443", count: 3 }], [{ host: "old.io:443", count: 3 }, { host: "b.io:443", count: 1 }]];
   await main(["exec", "ds9-a", "--", "true"], t);
-  assert.equal(t.err, "ds9: refused b.io:443 (1). Allow it: ds9 net allow ds9-a b.io:443\n");
+  assert.equal(t.err, "ds9: refused b.io:443 (1). Allow it: ds9 net allow ds9-a b.io:443 --local\n");
 });
 test("exec --json prints the result and the newly refused hosts", async () => {
   t.ds9.blockedAnswers = [[], [{ host: "b.io:443", count: 1 }]];
@@ -263,6 +263,31 @@ test("rm passes --force", async () => {
   await main(["rm", "ds9-a"], t);
   assert.deepEqual(t.ds9.removed[1], { force: false });
   assert.match(t.out, /Removed ds9-a/);
+});
+test("a refused host's allow line names the copy the command ran in", async () => {
+  t.ds9.blockedAnswers = [[], [{ host: "b.io:443", count: 1 }]];
+  await main(["exec", "ds9-a", "--cloud", "--", "true"], t);
+  assert.equal(t.err, "ds9: refused b.io:443 (1). Allow it: ds9 net allow ds9-a b.io:443 --cloud\n");
+  t.err = "";
+  t.ds9.runOutcome = { exitCode: 0, stdout: "", stderr: "", box: "ds9-x", kept: true, blocked: [{ host: "b.io:443", count: 1 }], warnings: [] };
+  await main(["run", "--cloud", "--keep", "--no-upload", "--", "true"], t);
+  assert.equal(t.err, "ds9: refused b.io:443 (1). Allow it: ds9 net allow ds9-x b.io:443 --cloud\n");
+});
+// The state the fakes never built: a stopped laptop copy and a cloud copy of one name. --local names the laptop one, so it starts.
+test("start --local starts the laptop copy though the cloud has one of its name; with no flag nothing changes", async () => {
+  const local = new FakeBackend("local");
+  const cloud = new FakeBackend("cloud");
+  local.boxes = [{ name: "ds9-a", where: "local", id: "ds9-a", status: "stopped", createdAt: "2026-11-28T12:00:00Z" }];
+  cloud.boxes = [{ name: "ds9-a", where: "cloud", id: "sandboxes/ds9-a", status: "stopped", createdAt: "2026-11-28T10:00:00Z" }];
+  const io = { ...t, ds9: makeDs9({ local, cloud }) } as unknown as Io;
+  assert.equal(await main(["start", "ds9-a", "--local"], io), 0);
+  assert.deepEqual(local.calls.filter(c => c[0] === "start"), [["start", "ds9-a"]]);
+  assert.equal(cloud.calls.some(c => c[0] === "start"), false);
+  // With no flag, get takes the cloud copy, as before.
+  local.boxes[0]!.status = "stopped"; local.calls = [];
+  assert.equal(await main(["start", "ds9-a"], io), 0);
+  assert.deepEqual(cloud.calls.filter(c => c[0] === "start"), [["start", "ds9-a"]]);
+  assert.equal(local.calls.some(c => c[0] === "start"), false);
 });
 test("rm --force --local asks for the laptop copy", async () => {
   await main(["rm", "ds9-a", "--force", "--local"], t);
@@ -561,7 +586,7 @@ test("following prints the text, the tools, the session and the refused hosts", 
   t.ds9.blockedAnswers = [[], [{ host: "b.io:443", count: 1 }]];
   assert.equal(await main(["agent", "ds9-a", "go", "--model", "m"], t), 0);
   assert.equal(t.out, "Looking.\nDone.\n");
-  assert.equal(t.err, "ds9: tool Bash\nds9: session s-1\nds9: refused b.io:443 (1). Allow it: ds9 net allow ds9-a b.io:443\n");
+  assert.equal(t.err, "ds9: tool Bash\nds9: session s-1\nds9: refused b.io:443 (1). Allow it: ds9 net allow ds9-a b.io:443 --local\n");
 });
 test("--json prints one line at the end and no token", async () => {
   withToken();

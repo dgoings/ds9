@@ -1,7 +1,7 @@
 import type { Ds9Error } from "../errors.ts";
 import type { Job } from "../local/launchd.ts";
 import type { MoveReport, RemoveReport } from "../box.ts";
-import type { BoxInfo, NetworkEntry, SweepAction, SweepResult } from "../types.ts";
+import type { BoxInfo, NetworkEntry, SweepAction, SweepResult, Where } from "../types.ts";
 
 export const USAGE = `Usage: ds9 <command> [flags]
 
@@ -38,9 +38,10 @@ export function lineBreak(text: string): string {
 
 export const warningLine = (text: string): string => `ds9: warning: ${text}\n`;
 
-export function refusedLine(entry: NetworkEntry, box: string, kept: boolean): string {
+// `where`: the side of the copy the command ran in, for the flag of the allow line.
+export function refusedLine(entry: NetworkEntry, box: string, kept: boolean, where: Where): string {
   return `ds9: refused ${entry.host} (${entry.count}). ` +
-    (kept ? `Allow it: ds9 net allow ${box} ${entry.host}` : `Allow it next time: --allow ${entry.host}`) + "\n";
+    (kept ? `Allow it: ds9 net allow ${box} ${entry.host} ${where === "cloud" ? "--cloud" : "--local"}` : `Allow it next time: --allow ${entry.host}`) + "\n";
 }
 
 export const TRUNCATED = "the output was cut at the size limit";

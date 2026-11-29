@@ -150,7 +150,7 @@ const run: Command = {
       if (flag(p.values, "json")) { p.io.stdout(JSON.stringify(o) + "\n"); return o.exitCode; }
       p.io.stdout(o.stdout);
       report(p.io, p.values, o.stderr, [
-        ...o.blocked.map(e => refusedLine(e, o.box, o.kept)),
+        ...o.blocked.map(e => refusedLine(e, o.box, o.kept, options.where)),
         ...(o.truncated === true ? [warningLine(TRUNCATED)] : []),
         ...o.warnings.map(warningLine),
       ]);
@@ -185,7 +185,7 @@ const exec: Command = {
       }
       p.io.stdout(r.stdout);
       report(p.io, p.values, r.stderr, [
-        ...blocked.map(e => refusedLine(e, name, true)),
+        ...blocked.map(e => refusedLine(e, name, true, b.info.where)),
         ...(r.truncated === true ? [warningLine(TRUNCATED)] : []),
       ]);
       warn(p.io, p.values, warnings);
@@ -207,7 +207,8 @@ const ls: Command = {
   },
 };
 
-function lifecycle(act: (b: Box) => Promise<void>): Command {
+// `w` is the flag given: undefined when ds9.get chose the copy.
+function lifecycle(act: (b: Box, w: Where | undefined) => Promise<void>): Command {
   return {
     options: { ...side, ...json },
     plan: p => {
@@ -215,7 +216,7 @@ function lifecycle(act: (b: Box) => Promise<void>): Command {
       const w = where(p.values);
       return async ds9 => {
         const b = await ds9.get(name, w);
-        await act(b);
+        await act(b, w);
         // The box's own record is from before the change, so the status is what the change makes it.
         const status = act === stopIt ? "stopped" : "running";
         out(p.io, p.values, { name, where: b.info.where, status }, `${name}  ${status}\n`);
@@ -227,7 +228,8 @@ function lifecycle(act: (b: Box) => Promise<void>): Command {
 }
 const stopIt = (b: Box): Promise<void> => b.stop();
 const stop = lifecycle(stopIt);
-const start = lifecycle(b => b.resume());
+// With --local the person named the laptop copy, so a cloud copy of its name is no refusal.
+const start = lifecycle((b, w) => b.resume(w === "local" ? { chosen: true } : {}));
 
 const rm: Command = {
   options: { ...side, force: { type: "boolean" }, ...json },
@@ -348,7 +350,7 @@ async function follow(p: Parsed, b: Box, run: AgentRun, before: NetworkEntry[], 
     return isError ? 1 : 0;
   }
   if (status.sessionId !== undefined) p.io.stderr(`ds9: session ${status.sessionId}\n`);
-  for (const e of blocked) p.io.stderr(refusedLine(e, name, true));
+  for (const e of blocked) p.io.stderr(refusedLine(e, name, true, b.info.where));
   for (const w of warnings) p.io.stderr(warningLine(w));
   if (isError && status.error !== undefined) p.io.stderr(`ds9 agent: ${status.error}\n`);
   return isError ? 1 : 0;
