@@ -1,7 +1,7 @@
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { SbxBackend } from "../src/local/sbx.ts";
+import { SbxBackend, parseCloudRules } from "../src/local/sbx.ts";
 import { spawnRunner } from "../src/proc.ts";
 import { Ds9Error } from "../src/errors.ts";
 import type { CreateSpec } from "../src/types.ts";
@@ -60,6 +60,12 @@ test("when the removal also fails, the error names what is left", async () => {
 test("list keeps ds9- names and marks open and restricted", async () => {
   setup([[["sbx", "ls"], { stdout: fixture("sbx-ls-local.json") }], [["sbx", "policy", "ls"], { stdout: fixture("sbx-policy-ls.json") }]]);
   assert.deepEqual((await backend.list()).map(b => [b.name, b.status, b.network]), [["ds9-open-aaaa", "running", "open"], ["ds9-closed-bbbb", "stopped", "restricted"]]);
+});
+test("list carries last_used_at as lastUsedAt, and leaves it out when sbx gives none", async () => {
+  setup([[["sbx", "ls"], { stdout: fixture("sbx-ls-local.json") }], [["sbx", "policy", "ls"], { stdout: fixture("sbx-policy-ls.json") }]]);
+  assert.deepEqual((await backend.list()).map(b => b.lastUsedAt), ["2026-11-01T22:38:48.146535Z", "2026-10-30T18:25:34.05401Z"]);
+  setup([[["sbx", "ls"], { stdout: '[{"name":"ds9-x-aaaaa","id":"1","status":"running"}]' }]]);
+  assert.equal("lastUsedAt" in (await backend.list())[0]!, false);
 });
 test("list survives a failing policy listing", async () => {
   setup([[["sbx", "ls"], { stdout: fixture("sbx-ls-local.json") }], [["sbx", "policy", "ls"], { code: 1 }]]);
@@ -132,4 +138,56 @@ test("allow, stop, remove and renew", async () => {
   await backend.allow("ds9-a", ["pypi.org:443", "x.io:443"]); await backend.stop("ds9-a"); await backend.remove("ds9-a");
   assert.deepEqual(argvs(fake), ["sbx policy allow network --sandbox ds9-a pypi.org:443,x.io:443", "sbx stop ds9-a", "sbx rm --force ds9-a"]);
   await assert.rejects(backend.renew("ds9-a", 1), (e: Ds9Error) => e.step === "renew");
+});
+test("spawn starts a detached sbx exec on the laptop and passes env by name", async () => {
+  const calls: { argv: string[]; opts?: { env?: Record<string, string> } }[] = [];
+  const b = new SbxBackend(fake.run, { detach: async (argv, opts) => { calls.push(opts === undefined ? { argv } : { argv, opts }); } });
+  await b.spawn("ds9-a", ["sleep", "9"], { cwd: "/w", env: { TOKEN: "s3cret" } });
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0]!.argv, ["sbx", "exec", "-w", "/w", "-e", "TOKEN", "ds9-a", "--", "sleep", "9"]);
+  assert.deepEqual(calls[0]!.opts, { env: { TOKEN: "s3cret" } });
+  assert.equal(fake.calls.length, 0);
+});
+test("a failed spawn names the sandbox and not the env value", async () => {
+  const b = new SbxBackend(fake.run, { detach: async () => { throw new Ds9Error("spawn", "could not start sbx: ENOENT", { command: "sbx exec -e TOKEN ds9-a -- sleep" }); } });
+  await assert.rejects(b.spawn("ds9-a", ["sleep", "9"], { env: { TOKEN: "s3cret" } }), (e: Ds9Error) =>
+    e.step === "start" && e.message.includes("ds9-a") && !e.message.includes("s3cret") && !e.command!.includes("s3cret"));
+});
+
+test("local rules are the sandbox's own allow rows, open when one is **", async () => {
+  const policy = [["sbx", "policy", "ls"], { stdout: fixture("sbx-policy-ls.json") }] as [string[], FakeAnswer];
+  setup([policy]);
+  assert.deepEqual(await backend.rules("ds9-open-aaaa"), { open: true, hosts: [] });
+  setup([policy]);
+  assert.deepEqual(await backend.rules("ds9-closed-bbbb"), { open: false, hosts: ["example.org:443"] });
+  setup([policy]);
+  assert.deepEqual(await backend.rules("ds9-kit-cccc"), { open: false, hosts: ["api.anthropic.com:443", "example.org:443", "registry.npmjs.org:443"] });
+  assert.deepEqual(argvs(fake), ["sbx policy ls --format json"]);
+});
+test("a policy listing that fails rejects, and is never read as no rules", async () => {
+  setup([[["sbx", "policy", "ls"], { code: 1, stderr: "daemon down" }]]);
+  await assert.rejects(backend.rules("ds9-a"), (e: Ds9Error) => e.step === "rules");
+  setup([[["sbx", "policy", "ls"], { stdout: "not json" }]]);
+  await assert.rejects(backend.rules("ds9-a"), (e: Ds9Error) => e.step === "rules");
+});
+test("restore on the laptop opens with the two rules create uses, then allows the hosts in one argument", async () => {
+  await backend.restore("ds9-a", { open: true, hosts: ["a.io:443", "b.io:443"] });
+  assert.deepEqual(fake.calls.map(c => c.argv.slice(2)), [["allow", "network", "--sandbox", "ds9-a", "**"], ["deny", "network", "--sandbox", "ds9-a", "localhost,host.docker.internal"], ["allow", "network", "--sandbox", "ds9-a", "a.io:443,b.io:443"]]);
+});
+test("restore of a restricted sandbox with no hosts runs nothing", async () => {
+  await backend.restore("ds9-a", { open: false, hosts: [] });
+  assert.equal(fake.calls.length, 0);
+});
+test("restore of a restricted sandbox allows its hosts only", async () => {
+  await backend.restore("ds9-a", { open: false, hosts: ["a.io:443"] });
+  assert.deepEqual(argvs(fake), ["sbx policy allow network --sandbox ds9-a a.io:443"]);
+});
+test("restore fails with step restore", async () => {
+  setup([[["sbx", "policy", "allow"], { code: 1, stderr: "no" }]]);
+  await assert.rejects(backend.restore("ds9-a", { open: false, hosts: ["a.io:443"] }), (e: Ds9Error) => e.step === "restore");
+});
+test("the cloud listing of sbx is read as rules", () => {
+  assert.deepEqual(parseCloudRules(fixture("sbx-cloud-policy-ls.json")), { open: false, hosts: ["api.anthropic.com:443", "example.org:443", "registry.npmjs.org:443"] });
+  assert.deepEqual(parseCloudRules('{"mode":"allow-all","allow_networks":["**","a.io:443","a.io:443"],"deny_networks":[]}'), { open: true, hosts: ["a.io:443"] });
+  assert.throws(() => parseCloudRules("nope"), (e: Ds9Error) => e.step === "rules");
 });

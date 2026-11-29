@@ -1,6 +1,6 @@
 import type { ProcOptions, RunResult, Runner } from "../src/proc.ts";
 import type { CloudApi, CloudCreate, CloudSandbox } from "../src/cloud/api.ts";
-import type { Backend, BoxInfo, CreateSpec, ExecOptions, ExecResult, Network, NetworkLog, Where } from "../src/types.ts";
+import type { Backend, BoxInfo, CreateSpec, ExecOptions, ExecResult, Network, NetworkLog, Rules, SpawnOptions, Where } from "../src/types.ts";
 
 export type FakeAnswer = Partial<RunResult> | ((argv: string[], opts?: ProcOptions) => Partial<RunResult>);
 
@@ -60,6 +60,7 @@ export class FakeCloudApi implements CloudApi {
     this.note("run", id, argv, opts);
     return { exitCode: 0, stdout: "", stderr: "", ...this.runAnswer };
   }
+  async spawn(id: string, argv: string[], opts: SpawnOptions): Promise<void> { this.note("spawn", id, argv, opts); }
   async allowed(id: string): Promise<string[] | undefined> { this.note("allowed", id); return this.allowedHosts === undefined ? undefined : [...this.allowedHosts]; }
   async read(id: string, path: string): Promise<Uint8Array> { this.note("read", id, path); return new Uint8Array(); }
   async write(id: string, path: string, data: Uint8Array): Promise<void> { this.note("write", id, path, data); }
@@ -92,6 +93,7 @@ export class FakeBackend implements Backend {
   files: Map<string, Uint8Array> = new Map();
   createNetwork: Network | undefined = undefined;
   execAnswers: (ExecResult | Error)[] = [];
+  ruleSet: Rules | undefined = undefined;
 
   private holds: { method: keyof Backend; when: (args: unknown[]) => boolean; arrived: () => void; gate: Promise<Error | undefined> }[] = [];
 
@@ -138,6 +140,13 @@ export class FakeBackend implements Backend {
     if (answer instanceof Error) throw answer;
     return answer ?? { exitCode: 0, stdout: "", stderr: "" };
   }
+  async rules(name: string): Promise<Rules | undefined> { this.note("rules", name); return this.ruleSet; }
+  // Like sbx's allow, putting rules back only ever opens a sandbox: it never closes one.
+  async restore(name: string, rules: Rules): Promise<void> {
+    this.note("restore", name, rules);
+    if (rules.open) for (const b of this.boxes) if (b.name === name) b.network = "open";
+  }
+  async spawn(name: string, argv: string[], opts?: SpawnOptions): Promise<void> { this.note("spawn", name, argv, opts); }
   async readFile(name: string, path: string): Promise<Uint8Array> {
     this.note("readFile", name, path);
     const data = this.files.get(path);

@@ -10,5 +10,7 @@ export function createCloud(options: { docker: { username: string; token: string
 
 export { Ds9Error } from "../errors.ts";
 export type { Ds9, CreateOptions, RunOptions, RunOutcome, GitIdentity } from "../core.ts";
-export type { Box, RemoveReport } from "../box.ts";
+export type { Box, BoxTools, RemoveReport } from "../box.ts";
+export type { AgentRun, AgentOptions, AgentStatus, AgentMessage } from "../agent.ts";
+export type { Proc, ProcState, ProcInfo, OutputPage, Signal, StartOptions } from "../runs.ts";
 export type { BoxInfo, ExecOptions, ExecResult, NetworkEntry, NetworkLog, Network, Where, Project } from "../types.ts";

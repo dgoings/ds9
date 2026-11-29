@@ -42,6 +42,23 @@ export const spawnRunner: Runner = (argv, opts = {}) =>
     else child.stdin.end();
   });
 
+export type Detacher = (argv: string[], opts?: { env?: Record<string, string> }) => Promise<void>;
+
+// Starts argv as a host process that outlives this one, and resolves once it has started.
+export const spawnDetached: Detacher = (argv, opts = {}) =>
+  new Promise((resolve, reject) => {
+    const [program, ...args] = argv;
+    const child = spawn(program!, args, {
+      detached: true,
+      stdio: "ignore",
+      env: opts.env ? { ...process.env, ...opts.env } : process.env,
+    });
+    child.on("error", (e) => {
+      reject(new Ds9Error("spawn", `could not start ${program}: ${e.message}`, { command: argv.join(" "), cause: e }));
+    });
+    child.on("spawn", () => { child.unref(); resolve(); });
+  });
+
 export async function check(runner: Runner, step: string, argv: string[], opts?: ProcOptions): Promise<RunResult> {
   const r = await runner(argv, opts);
   if (r.code !== 0) {

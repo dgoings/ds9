@@ -2,15 +2,21 @@ import { parseArgs } from "node:util";
 import type { Ds9 } from "../core.ts";
 import { Ds9Error } from "../errors.ts";
 import { createDs9 } from "../index.ts";
-import { spawnRunner } from "../proc.ts";
-import { commands, UsageError, type Values } from "./commands.ts";
+import { spawnRunner, type Runner } from "../proc.ts";
+import type { TailscaleCredentials } from "../tailnet/api.ts";
+import { tailscaleCredentials } from "../tailnet/credentials.ts";
+import { commands, PROMPT_AFTER, UsageError, type Values } from "./commands.ts";
 import { dockerCredentials } from "./credentials.ts";
 import { errorJson, USAGE } from "./output.ts";
 
 export interface Io {
   stdout: (text: string) => void; stderr: (text: string) => void; cwd: string; env: Record<string, string | undefined>; ds9?: Ds9; now?: () => Date;
-  // Aborted by the first SIGINT or SIGTERM during run or create.
+  // Aborted by the first SIGINT or SIGTERM during run, create or agent.
   signal?: AbortSignal;
+  // For the keychain; spawnRunner unless given.
+  runner?: Runner;
+  // For ds9 sweep install and uninstall; the user's home folder, user id, `bin/ds9t` of this checkout and platform unless given.
+  home?: string; uid?: number; program?: string; platform?: string;
 }
 
 export async function main(argv: string[], io: Io): Promise<number> {
@@ -35,11 +41,14 @@ export async function main(argv: string[], io: Io): Promise<number> {
     const parsed = parseArgs({ args: flags.slice(1), options: command.options, allowPositionals: true, strict: true });
     values = parsed.values as Values;
     const job = command.plan({ positionals: parsed.positionals, values, rest, io });
-    const ds9 = io.ds9 ?? createDs9(await dockerOptions(io));
+    // A command that needs no sandboxes (the sweep job) builds no Ds9 and reads no Docker credentials.
+    if ("standalone" in job) return await job.standalone();
+    const ds9 = io.ds9 ?? createDs9({ ...await dockerOptions(io), tailnet: tailnetOptions(io) });
     return await job(ds9);
   } catch (e) {
     if (e instanceof UsageError) return usage(e.message);
-    if (e instanceof TypeError && /^ERR_PARSE_ARGS/.test((e as { code?: string }).code ?? "")) return usage(e.message);
+    const code = (e as { code?: string }).code ?? "";
+    if (e instanceof TypeError && /^ERR_PARSE_ARGS/.test(code)) return usage(name === "agent" && code === "ERR_PARSE_ARGS_UNKNOWN_OPTION" ? promptHint(e.message) : e.message);
     const message = e instanceof Error ? e.message : String(e);
     if (e instanceof Ds9Error && e.step === "interrupted") {
       if (values.json === true) io.stdout(errorJson(e));
@@ -56,14 +65,22 @@ export async function main(argv: string[], io: Io): Promise<number> {
   }
 }
 
-// Commands that make a sandbox: an interrupt between the create and the end can leave one behind under a name never printed.
-export const interruptible = (command: string | undefined): boolean => command === "run" || command === "create";
+// An unknown flag to agent may be a prompt that starts with "-". The parser's own advice quotes only part of such a prompt, so
+// its first sentence is kept and the advice is ours.
+function promptHint(message: string): string {
+  const unknown = /^(Unknown option '.*?')\. To specify/s.exec(message);
+  return `${unknown === null ? message.replace(/[.\s]+$/, "") : unknown[1]}. A prompt that starts with "-" goes after --: ${PROMPT_AFTER}`;
+}
+
+// Commands that make a sandbox, and the one that follows a run: an interrupt between the create and the end can leave
+// a sandbox behind under a name never printed, and an interrupt of agent stops the following and not the run.
+export const interruptible = (command: string | undefined): boolean => command === "run" || command === "create" || command === "agent";
 
 // The one line an interrupted run or create ends with.
 // Any other interrupt (one whose create failed) is its message, and what it left behind.
 function interruptedLine(e: Ds9Error, cloud: boolean): string {
   const there = /^interrupted: (\S+) is still there$/.exec(e.message);
-  if (there !== null) return `ds9: interrupted. ${there[1]} is still there: remove it with ds9 rm ${there[1]} --force${cloud ? " --cloud" : ""}\n`;
+  if (there !== null) return `ds9: interrupted. ${there[1]} is still there: remove it with ds9 rm ${there[1]} --force ${cloud ? "--cloud" : "--local"}\n`;
   const gone = /^interrupted: (\S+) was removed$/.exec(e.message);
   if (gone !== null) return `ds9: interrupted. Removed ${gone[1]}\n`;
   return `ds9: ${e.message}\n` + (e.leftBehind.length > 0 ? `Left behind: ${e.leftBehind.join(", ")}\n` : "");
@@ -84,8 +101,13 @@ export function interruptHandler(controller: AbortController, stderr: (text: str
   };
 }
 
+// Read only when a layer needs them.
+function tailnetOptions(io: Io): { credentials: () => Promise<TailscaleCredentials | undefined> } {
+  return { credentials: () => tailscaleCredentials(io.env, io.runner ?? spawnRunner) };
+}
+
 async function dockerOptions(io: Io): Promise<{ docker?: { username: string; token: string } }> {
-  const docker = await dockerCredentials(io.env, spawnRunner);
+  const docker = await dockerCredentials(io.env, io.runner ?? spawnRunner);
   return docker === undefined ? {} : { docker };
 }
 

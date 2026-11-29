@@ -1,24 +1,54 @@
 import { Ds9Error } from "../errors.ts";
-import { check, type Runner } from "../proc.ts";
+import { check, spawnDetached, type Detacher, type RunResult, type Runner } from "../proc.ts";
 import { mergeEntries } from "../netlog.ts";
-import type { Backend, BoxInfo, CreateSpec, ExecOptions, ExecResult, Network, NetworkLog } from "../types.ts";
+import type { Backend, BoxInfo, CreateSpec, ExecOptions, ExecResult, Network, NetworkLog, Rules, SpawnOptions } from "../types.ts";
 
 const BUILDER = "ds9-builder";
 const MINUTE = 60_000;
 
-interface SbxRow { name: string; id: string; status: string; created_at?: string }
+interface SbxRow { name: string; id: string; status: string; created_at?: string; last_used_at?: string }
 interface PolicyRule { applies_to?: string; decision?: string; resources?: string[] }
 interface LogRow { host: string; count: number; reason?: string }
 
+const rulesOf = (open: boolean, hosts: Iterable<string>): Rules => ({ open, hosts: [...new Set(hosts)].filter(h => h !== "**").sort() });
+
+// What `sbx --cloud policy ls <box> --format json` prints: {mode, allow_networks, deny_networks}.
+export function parseCloudRules(stdout: string): Rules {
+  let allow: unknown;
+  try { allow = (JSON.parse(stdout) as { allow_networks?: unknown }).allow_networks; } catch (e) {
+    throw new Ds9Error("rules", "the cloud rule listing is not JSON", { cause: e });
+  }
+  if (!Array.isArray(allow)) throw new Ds9Error("rules", "the cloud rule listing has no allow_networks");
+  const hosts = allow.filter((h): h is string => typeof h === "string");
+  return rulesOf(hosts.includes("**"), hosts);
+}
+
 const status = (s: string): BoxInfo["status"] => (s === "running" || s === "stopped" || s === "stopping" ? s : "other");
+
+// What an `sbx exec` (local, or `sbx --cloud exec`) gave, as an ExecResult.
+export function execResult(r: RunResult, name: string, argv: string[], timeoutMs: number | undefined, command = `sbx exec ${name} -- ${argv[0]}`): ExecResult {
+  // 124 is a timeout only when DS9 set one and the runner marked it; otherwise it is the command's own exit code.
+  if (r.code === 124 && timeoutMs !== undefined && r.stderr.endsWith(`timed out after ${timeoutMs / 1000}s`)) {
+    throw new Ds9Error("exec", `the command timed out after ${timeoutMs / 1000}s in ${name}`, { command });
+  }
+  // 125 may be sbx's or the command's: DS9 can't tell, so it is an error that keeps the tail of both outputs.
+  if (r.code === 125) {
+    const tail = (text: string): string => text.trim().slice(-2000);
+    const output = [r.stderr.trim() === "" ? "" : tail(r.stderr), r.stdout.trim() === "" ? "" : `stdout: ${tail(r.stdout)}`].filter(s => s !== "").join("\n");
+    throw new Ds9Error("exec", `sbx could not run the command in ${name}: ${output || "exit 125"}`, { command });
+  }
+  return { exitCode: r.code, stdout: r.stdout, stderr: r.stderr };
+}
 
 export class SbxBackend implements Backend {
   readonly where = "local" as const;
   private runner: Runner;
   private sleep: (ms: number) => Promise<void>;
+  private detach: Detacher;
 
-  constructor(runner: Runner, opts: { sleep?: (ms: number) => Promise<void> } = {}) {
+  constructor(runner: Runner, opts: { sleep?: (ms: number) => Promise<void>; detach?: Detacher } = {}) {
     this.runner = runner;
+    this.detach = opts.detach ?? spawnDetached;
     this.sleep = opts.sleep ?? ((ms) => new Promise(r => setTimeout(r, ms)));
   }
 
@@ -32,8 +62,7 @@ export class SbxBackend implements Backend {
     await check(this.runner, "create", argv, { env: { BUILDX_BUILDER: BUILDER }, input: "", timeoutMs: 30 * MINUTE });
     try {
       if (spec.network === "open") {
-        await check(this.runner, "network", ["sbx", "policy", "allow", "network", "--sandbox", spec.name, "**"]);
-        await check(this.runner, "network", ["sbx", "policy", "deny", "network", "--sandbox", spec.name, "localhost,host.docker.internal"]);
+        await this.openUp("network", spec.name);
       } else if (spec.allow.length > 0) {
         await check(this.runner, "network", ["sbx", "policy", "allow", "network", "--sandbox", spec.name, spec.allow.join(",")]);
       }
@@ -54,6 +83,11 @@ export class SbxBackend implements Backend {
     return r.stdout.trim() === "" ? [] : (JSON.parse(r.stdout) as SbxRow[]);
   }
 
+  private async openUp(step: string, name: string): Promise<void> {
+    await check(this.runner, step, ["sbx", "policy", "allow", "network", "--sandbox", name, "**"]);
+    await check(this.runner, step, ["sbx", "policy", "deny", "network", "--sandbox", name, "localhost,host.docker.internal"]);
+  }
+
   async list(): Promise<BoxInfo[]> {
     const rows = (await this.rows("list")).filter(r => r.name.startsWith("ds9-"));
     let rules: PolicyRule[] | undefined;
@@ -66,6 +100,7 @@ export class SbxBackend implements Backend {
     return rows.map((r): BoxInfo => {
       const box: BoxInfo = { name: r.name, where: "local", id: r.id, status: status(r.status) };
       if (r.created_at !== undefined) box.createdAt = r.created_at;
+      if (r.last_used_at !== undefined) box.lastUsedAt = r.last_used_at;
       if (rules !== undefined) {
         const open = rules.some(x => x.applies_to === `sandbox:${r.name}` && x.decision === "allow" && (x.resources ?? []).includes("**"));
         box.network = (open ? "open" : "restricted") satisfies Network;
@@ -85,18 +120,22 @@ export class SbxBackend implements Backend {
       ...(opts.timeoutMs === undefined ? {} : { timeoutMs: opts.timeoutMs }),
       ...(opts.input === undefined ? {} : { input: opts.input }),
     });
-    const command = `sbx exec ${name} -- ${argv[0]}`;
-    // 124 is a timeout only when DS9 set one and the runner marked it; otherwise it is the command's own exit code.
-    if (r.code === 124 && opts.timeoutMs !== undefined && r.stderr.endsWith(`timed out after ${opts.timeoutMs / 1000}s`)) {
-      throw new Ds9Error("exec", `the command timed out after ${opts.timeoutMs / 1000}s in ${name}`, { command });
+    return execResult(r, name, argv, opts.timeoutMs);
+  }
+
+  // A local sandbox stops about 30 seconds after its last `sbx exec` ends, so the exec that runs the command
+  // stays attached, as a host process DS9 does not wait for. If that process is killed, the command ends with it.
+  async spawn(name: string, argv: string[], opts: SpawnOptions = {}): Promise<void> {
+    const cmd = ["sbx", "exec"];
+    if (opts.cwd !== undefined) cmd.push("-w", opts.cwd);
+    for (const key of Object.keys(opts.env ?? {})) cmd.push("-e", key);
+    cmd.push(name, "--", ...argv);
+    try {
+      await this.detach(cmd, opts.env === undefined ? undefined : { env: opts.env });
+    } catch (e) {
+      const detail = e instanceof Error ? e.message : String(e);
+      throw new Ds9Error("start", `sbx could not start the process in ${name}: ${detail}`, { command: `sbx exec ${name} -- ${argv[0]}`, cause: e });
     }
-    // 125 may be sbx's or the command's: DS9 can't tell, so it is an error that keeps the tail of both outputs.
-    if (r.code === 125) {
-      const tail = (text: string): string => text.trim().slice(-2000);
-      const output = [r.stderr.trim() === "" ? "" : tail(r.stderr), r.stdout.trim() === "" ? "" : `stdout: ${tail(r.stdout)}`].filter(s => s !== "").join("\n");
-      throw new Ds9Error("exec", `sbx could not run the command in ${name}: ${output || "exit 125"}`, { command });
-    }
-    return { exitCode: r.code, stdout: r.stdout, stderr: r.stderr };
   }
 
   async readFile(name: string, path: string): Promise<Uint8Array> {
@@ -139,5 +178,21 @@ export class SbxBackend implements Backend {
   async allow(name: string, hosts: string[], _opts?: { restart?: boolean }): Promise<void> {
     if (hosts.length === 0) return;
     await check(this.runner, "allow", ["sbx", "policy", "allow", "network", "--sandbox", name, hosts.join(",")]);
+  }
+
+  async rules(name: string): Promise<Rules> {
+    const r = await check(this.runner, "rules", ["sbx", "policy", "ls", "--format", "json"]);
+    let rows: PolicyRule[];
+    try { rows = (JSON.parse(r.stdout) as { rules?: PolicyRule[] }).rules ?? []; } catch (e) {
+      throw new Ds9Error("rules", `the rule listing for ${name} is not JSON`, { command: "sbx policy ls --format json", cause: e });
+    }
+    const resources = rows.filter(x => x.applies_to === `sandbox:${name}` && x.decision === "allow").flatMap(x => x.resources ?? []);
+    return rulesOf(resources.includes("**"), resources);
+  }
+
+  async restore(name: string, rules: Rules): Promise<void> {
+    if (rules.open) await this.openUp("restore", name);
+    const hosts = rules.hosts.filter(h => h !== "**");
+    if (hosts.length > 0) await check(this.runner, "restore", ["sbx", "policy", "allow", "network", "--sandbox", name, hosts.join(",")]);
   }
 }

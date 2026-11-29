@@ -1,5 +1,6 @@
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
+import { backUp } from "../src/backup.ts";
 import { makeDs9 } from "../src/core.ts";
 import { Ds9Error } from "../src/errors.ts";
 import type { BoxInfo, ExecOptions, ExecResult } from "../src/types.ts";
@@ -23,7 +24,7 @@ const discover = (...repos: string[]): Step => ok(FIND, repos.map(r => r + "\n")
 // The same listing, with the names in the working folder (hidden ones too) after the repos.
 const discoverIn = (repos: string[], entries: string[]): Step => ok(FIND, [...repos, ...entries.map(e => `entry:${e}`)].map(l => l + "\n").join(""));
 const WORKDIR = "/home/agent/workspace";
-const LOOSE = (name: string): string => `${name}'s working folder has files that are not in a Git checkout (an uploaded folder is not one), so they can't be backed up. Copy out what you need. Nothing was removed. Fix that and retry, or run \`ds9 rm ${name} --force\`, which loses unsaved work.`;
+const LOOSE = (name: string): string => `${name}'s working folder has files that are not in a Git checkout (an uploaded folder is not one), so they can't be backed up. Copy out what you need. Nothing was removed. Fix that and retry, or run \`ds9 rm ${name} --force --local\`, which loses unsaved work.`;
 // `git worktree list --porcelain`; a null branch is a detached HEAD.
 const worktrees = (repo: string, ...entries: [path: string, branch: string | null][]): Step =>
   ok(git(repo, "worktree", "list", "--porcelain"),
@@ -217,7 +218,7 @@ test("a worktree outside /home/agent stops the removal, and says where it is", a
   const steps = [discover(REPO), worktrees(REPO, [REPO, "feature"], ["/tmp/scratch", "scratch"])];
   script(steps);
   await assert.rejects(box.remove(), (e: Ds9Error) => e.step === "backup" && e.message ===
-    "/tmp/scratch, a worktree of /home/agent/repo, is outside /home/agent, so it can't be backed up. Copy out what you need. Nothing was removed. Fix that and retry, or run `ds9 rm ds9-a --force`, which loses unsaved work.");
+    "/tmp/scratch, a worktree of /home/agent/repo, is outside /home/agent, so it can't be backed up. Copy out what you need. Nothing was removed. Fix that and retry, or run `ds9 rm ds9-a --force --local`, which loses unsaved work.");
   assertRan(steps);
   assert.equal(removed(), false);
 });
@@ -233,7 +234,7 @@ test("a stopped sandbox is started first, and one that won't start stops the rem
   const box = await sandbox("stopped");
   local.fail.start = new Error("no capacity");
   await assert.rejects(box.remove(), (e: Ds9Error) => e.step === "backup"
-    && e.message === "could not start stopped sandbox ds9-a to back it up: no capacity. Nothing was removed. Fix that and retry, or run `ds9 rm ds9-a --force`, which loses unsaved work.");
+    && e.message === "could not start stopped sandbox ds9-a to back it up: no capacity. Nothing was removed. Fix that and retry, or run `ds9 rm ds9-a --force --local`, which loses unsaved work.");
   assert.deepEqual(local.calls.map(c => c[0]), ["start"]);
 });
 
@@ -375,4 +376,57 @@ test("a working folder that is itself a checkout keeps its files to its own back
   script(steps);
   assert.deepEqual((await box.remove()).backedUp, [WORKDIR]);
   assertRan(steps);
+});
+
+test("a backup for a move names the move, takes loose files in its stride, and says nothing was moved when it fails", async () => {
+  const box = await sandbox();
+  const a = `${WORKDIR}/a`;
+  const steps = [
+    discoverIn([a], ["a", "notes.txt"]), worktrees(a, [a, "feature"]), defaultIsMain(a), dirty(a),
+    ok(git(a, "add", "-A")), ok(git(a, "commit", "-m", "ds9: WIP before moving to the cloud")), push(a, "feature"),
+  ];
+  script(steps);
+  assert.deepEqual(await backUp(box, { move: "cloud" }), { backedUp: [a], skipped: [] });
+  assertRan(steps);
+
+  local.calls = [];
+  script([discoverIn([], ["notes.txt"])]); // loose files alone: nothing to push, and no refusal
+  assert.deepEqual(await backUp(box, { move: "local" }), { backedUp: [], skipped: [] });
+
+  local.calls = [];
+  const pushFails = [
+    discover(REPO), worktrees(REPO, [REPO, "feature"]), defaultIsMain(REPO), dirty(REPO),
+    ok(git(REPO, "add", "-A")), ok(git(REPO, "commit", "-m", "ds9: WIP before moving to the cloud")),
+    fail(git(REPO, "push", "-u", "origin", "feature"), "remote: permission denied\n"),
+  ];
+  script(pushFails);
+  await assert.rejects(backUp(box, { move: "cloud" }), (e: Ds9Error) => e.step === "backup"
+    && e.message === `could not push ${REPO}: remote: permission denied. Nothing was moved. Fix that and retry, or run the move with --no-backup: the files travel with the sandbox.`);
+  assertRan(pushFails);
+  assert.equal(removed(), false);
+});
+
+test("a backup in the cloud for a move back says a moved sandbox can't push from there", async () => {
+  const cloud = new FakeBackend("cloud");
+  cloud.boxes = [{ name: "ds9-a", where: "cloud", id: "sandboxes/ds9-a", status: "running" }];
+  const box = await makeDs9({ cloud }).get("ds9-a", "cloud");
+  cloud.execAnswers = [{ exitCode: 0, stdout: `${REPO}\n`, stderr: "" }, { exitCode: 1, stdout: "", stderr: "fatal: not a git repository" }];
+  await assert.rejects(backUp(box, { move: "local" }), (e: Ds9Error) => e.step === "backup" && e.message ===
+    `git worktree failed in ${REPO}: fatal: not a git repository. A sandbox that was moved to the cloud has no GitHub secret, so it can't push from there. ` +
+    "Nothing was moved. Fix that and retry, or run the move with --no-backup: the files travel with the sandbox.");
+});
+// The state the fakes never built: a stopped laptop copy with a cloud copy of the same name. `ds9 rm --local` chose the laptop
+// copy, so the backup starts it, where `ds9 start` would refuse.
+test("a stopped laptop copy with a cloud copy of its name is started for its backup, and only it is removed", async () => {
+  local.boxes = [{ name: "ds9-a", where: "local", id: "ds9-a", status: "stopped", createdAt: "2026-11-28T12:00:00Z" }];
+  const cloud = new FakeBackend("cloud");
+  cloud.boxes = [{ name: "ds9-a", where: "cloud", id: "sandboxes/ds9-a", status: "running", createdAt: "2026-11-28T10:00:00Z" }];
+  const ds9 = makeDs9({ local, cloud });
+  const box = await ds9.get("ds9-a", "local");
+  await assert.rejects(box.resume(), /was moved to the cloud/);
+  script([discover()]);
+  assert.deepEqual(await box.remove(), { name: "ds9-a", removed: true, backedUp: [], skipped: [] });
+  assert.deepEqual(local.calls.filter(c => c[0] !== "list").map(c => c[0]), ["start", "exec", "remove"]);
+  assert.deepEqual(cloud.boxes.map(b => b.where), ["cloud"]);
+  assert.equal(cloud.calls.some(c => c[0] === "remove" || c[0] === "start"), false);
 });

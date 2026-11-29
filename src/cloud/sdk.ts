@@ -12,6 +12,13 @@ const errorText = (e: unknown) => `${(e as { name?: string } | undefined)?.name}
 // A Date from the SDK's Sandbox class becomes ISO text, like the raw rows list() reads.
 export const isoTime = (v: unknown): string => (v instanceof Date ? v.toISOString() : String(v));
 
+// The SDK's error carries the code as its message ("failedPrecondition"); the server's words are in decoded.raw.message.
+export function serverMessage(e: unknown): string {
+  const raw = (e as { decoded?: { raw?: { message?: unknown } } } | null | undefined)?.decoded?.raw?.message;
+  if (typeof raw === "string" && raw !== "") return raw;
+  return e instanceof Error ? e.message : typeof (e as { message?: unknown } | null | undefined)?.message === "string" ? (e as { message: string }).message : String(e);
+}
+
 const errorFull = (e: unknown): string => {
   const x = e as { code?: unknown; name?: unknown; message?: unknown } | undefined;
   return `${x?.code} ${x?.name} ${x?.message}`;
@@ -24,7 +31,10 @@ const running = (s: Sandbox): Sandbox => {
 };
 
 // The cloud refuses an empty secrets list (repeated.min_items), so the storage block is left out when there are none.
+// An open sandbox asks for "**" by rule: it is then open whatever the account's default policy is, and it has
+// rules of its own for a later allow to add to (docs/spikes.md, check C5 of 2026-11-27).
 export function launchOptions(input: CloudCreate): KitLaunchOptions {
+  const allowNetworks = input.open === true ? ["**"] : input.allowNetworks;
   return {
     displayName: input.displayName,
     resources: { cpus: input.cpus, memoryMib: input.memoryMib },
@@ -32,7 +42,7 @@ export function launchOptions(input: CloudCreate): KitLaunchOptions {
     lifecycle: { timeoutMs: input.timeoutMs, onTimeout: input.onTimeout },
     ...(input.secretIds.length === 0 ? {} : { storage: { secrets: input.secretIds } }),
     labels: input.labels,
-    ...(input.allowNetworks === undefined ? {} : { network: { policies: [{ mode: "denyAll" as const, allowNetworks: input.allowNetworks }] } }),
+    ...(allowNetworks === undefined ? {} : { network: { policies: [{ mode: "denyAll" as const, allowNetworks }] } }),
   };
 }
 
@@ -93,6 +103,16 @@ export function sdkApi(docker: { username: string; token: string }): CloudApi {
       return out;
     },
 
+    async spawn(id, argv, opts) {
+      const sandbox = await handle(id);
+      await sandbox.processes.start({
+        args: argv,
+        ...(opts.env === undefined ? {} : { env: opts.env }),
+        ...(opts.cwd === undefined ? {} : { workingDir: opts.cwd }),
+        ...(opts.label === undefined ? {} : { label: opts.label }), // a label is single-use per sandbox, so each run brings its own
+      });
+    },
+
     async allowed(id) {
       let policies;
       try { policies = await (await handle(id)).networkPolicies.get(); } catch (e) {
@@ -125,7 +145,9 @@ export function sdkApi(docker: { username: string; token: string }): CloudApi {
     },
 
     async renew(id, timeoutMs) {
-      await (await handle(id)).renewTimeout({ timeoutMs });
+      try { await (await handle(id)).renewTimeout({ timeoutMs }); } catch (e) {
+        throw new Error(serverMessage(e), { cause: e });
+      }
     },
 
     async remove(id) {

@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { makeDs9, type Ds9 } from "../src/core.ts";
 import { createDs9 } from "../src/index.ts";
 import { Ds9Error } from "../src/errors.ts";
+import { Box, type MoveOptions, type MoveReport } from "../src/box.ts";
 import type { BoxInfo, CreateSpec, ExecOptions, Where } from "../src/types.ts";
 import { FakeBackend, FakeRunner } from "./fakes.ts";
 
@@ -140,7 +141,7 @@ test("an open create that comes back restricted warns", async () => {
 });
 test("a local start is refused when the cloud can't be listed", async () => {
   local.boxes = [info("ds9-a", "local", "stopped")]; const box = await ds9.get("ds9-a", "local"); cloud.fail.list = new Error("401");
-  await assert.rejects(box.resume(), /can't list cloud sandboxes \(401\), so ds9 can't tell whether local ds9-a was moved to cloud\. It isn't started/);
+  await assert.rejects(box.resume(), /can't list cloud sandboxes \(401\), so ds9 can't tell whether local ds9-a was moved to cloud\. It isn't started: fix the cloud sign-in and run `ds9 start ds9-a --local` again\./);
   assert.equal(local.calls.some(c => c[0] === "start"), false);
 });
 test("a local start is refused when a cloud sandbox has the name", async () => {
@@ -170,4 +171,68 @@ test("files read what the backend holds, and network reads the log", async () =>
   local.files.set("/x", new Uint8Array([1])); assert.deepEqual(await box.files.read("/x"), new Uint8Array([1]));
   local.log = { reached: [{ host: "a.org:443", count: 1 }], blocked: [{ host: "b.org:443", count: 2 }] };
   assert.deepEqual(await box.network.reached(), [{ host: "a.org:443", count: 1 }]); assert.deepEqual(await box.network.blocked(), [{ host: "b.org:443", count: 2 }]);
+});
+test("start on a stopped cloud sandbox is refused and nothing is run", async () => {
+  cloud.boxes = [info("ds9-a", "cloud", "stopped")];
+  const box = await ds9.get("ds9-a");
+  await assert.rejects(box.start(["sleep", "9"]), (e: Ds9Error) => e.step === "process" && e.message.includes("ds9 start ds9-a --cloud"));
+  await assert.rejects(box.process("20260101t000000z-abcd"), (e: Ds9Error) => e.step === "process");
+  await assert.rejects(box.processes(), (e: Ds9Error) => e.step === "process");
+  assert.equal(cloud.calls.some(c => c[0] === "exec" || c[0] === "spawn"), false);
+});
+test("start on a stopped local sandbox goes ahead", async () => {
+  local.boxes = [info("ds9-a", "local", "stopped")];
+  const box = await ds9.get("ds9-a");
+  local.execAnswers = [{ exitCode: 0, stdout: "", stderr: "" }, { exitCode: 0, stdout: "running\n", stderr: "" }];
+  const p = await box.start(["sleep", "9"], { env: { A: "b" } });
+  assert.equal(p.info.cwd, "/home/agent/workspace");
+  assert.equal(local.calls.some(c => c[0] === "exec"), true);
+  const spawned = local.calls.find(c => c[0] === "spawn")!;
+  assert.equal(spawned[1], "ds9-a"); assert.deepEqual((spawned[2] as string[]).slice(-3), [`/home/agent/.ds9/runs/${p.id}`, "sleep", "9"]);
+  assert.deepEqual(spawned[3], { cwd: "/home/agent/workspace", label: `ds9-${p.id}`, env: { A: "b" } });
+  const written = local.calls.find(c => c[0] === "writeFile")!;
+  assert.deepEqual(written.slice(1, 3), ["ds9-a", `/home/agent/.ds9/runs/${p.id}/meta.json`]);
+  assert.deepEqual(JSON.parse(new TextDecoder().decode(written[3] as Uint8Array)), p.info);
+  assert.equal(local.calls.some(c => c[0] === "exec" && (c[3] as ExecOptions | undefined)?.input !== undefined), false);
+});
+test("createDs9 asks sbx for a stored Claude sign-in before a local agent run", async () => {
+  const fake = new FakeRunner([[["sbx", "secret", "ls"], { stdout: "anthropic\n" }]]);
+  const box = await createDs9({ runner: fake.run }).create({ where: "local", name: "ds9-a" });
+  await assert.rejects(box.agent({ prompt: "p", token: "tok-secret" }), (e: Ds9Error) => e.step === "agent" && /sbx secret rm anthropic/.test(e.message));
+  assert.deepEqual(fake.calls.filter(c => c.argv[1] === "secret").map(c => c.argv), [["sbx", "secret", "ls", "--service", "anthropic", "-q"]]);
+  assert.equal(JSON.stringify(fake.calls).includes("tok-secret"), false);
+});
+test("a Box gets the sign-in check from Deps", async () => {
+  local.boxes = [info("ds9-a", "local", "running")];
+  const box = await makeDs9({ local, claudeSignIn: async () => true }).get("ds9-a");
+  await assert.rejects(box.agent({ prompt: "p", token: "t" }), /sbx secret rm anthropic/);
+  assert.equal(local.calls.some(c => c[0] === "spawn"), false);
+});
+test("box.move without a mover is refused, and with one returns a Box on the other side", async () => {
+  local.boxes = [info("ds9-a", "local", "running")];
+  const box = await ds9.get("ds9-a");
+  await assert.rejects(box.move({ to: "cloud" }), (e: Ds9Error) => e.step === "move" && e.message === "a move runs on a laptop with sbx");
+
+  const report: MoveReport = { name: "ds9-a", from: "local", to: "cloud", backedUp: [], skipped: [], interrupted: [], warnings: [] };
+  const asked: [string, MoveOptions][] = [];
+  const mover = makeDs9({
+    local, cloud,
+    move: async (b, o) => { asked.push([b.info.name, o]); return { info: info("ds9-a", "cloud", "running"), report }; },
+  });
+  const moved = await (await mover.get("ds9-a")).move({ to: "cloud", ttl: "2h" });
+  assert.deepEqual(asked, [["ds9-a", { to: "cloud", ttl: "2h" }]]);
+  assert.equal(moved.report, report);
+  assert.ok(moved.box instanceof Box);
+  assert.equal(moved.box.info.where, "cloud");
+  // The new Box works on the cloud backend, and can move again.
+  await moved.box.exec(["true"]);
+  assert.deepEqual(cloud.calls.at(-1), ["exec", "ds9-a", ["true"], { cwd: "/home/agent/workspace" }]);
+  await moved.box.move({ to: "local" });
+  assert.deepEqual(asked[1], ["ds9-a", { to: "local" }]);
+});
+test("createDs9 gives a Box the mover, which needs the cloud", async () => {
+  const fake = new FakeRunner();
+  const box = await createDs9({ runner: fake.run }).create({ where: "local", name: "ds9-a" });
+  await assert.rejects(box.move({ to: "cloud" }), (e: Ds9Error) => e.step === "move" && e.message === "the cloud isn't set up, and a move needs the Docker token");
+  assert.equal(fake.calls.some(c => c.argv[1] === "move"), false);
 });

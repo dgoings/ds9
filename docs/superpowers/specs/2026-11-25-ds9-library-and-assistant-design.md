@@ -358,8 +358,12 @@ Two helpers are built on those:
 - **`box.agent(options)`** runs the Claude Code CLI headless in the
   sandbox with a prompt. The options name the model and the effort
   level, and both are passed to the CLI as given. The model is
-  required, because the CLI's own default changes with how the token
-  arrives. It closes the CLI's stdin. It can resume a session ID. It runs with the CLI's permission checks off, because the
+  optional (Dylan, 2026-11-27): `ds9 agent` uses `--model`, then the
+  environment variable `DS9_AGENT_MODEL`, and with neither the CLI
+  picks its own default, which changes with how the token arrives. The
+  run's status names the model that ran. On a cloud sandbox it first
+  makes sure the time limit is far enough away, and `ds9 sweep` renews
+  the limit while a run is going, up to the cloud's 24-hour ceiling. It closes the CLI's stdin. It can resume a session ID. It runs with the CLI's permission checks off, because the
   sandbox is the limit; an option sets another permission mode. This
   replaces handing a task to a T3 thread for the simple case, and it is
   what the `ds9-subagents` skill will call.
@@ -1121,3 +1125,46 @@ with what each costs if it is wrong.
 Docker account's default is Open. DS9 does not ask for it. The API may
 take an explicit rule that allows every host at create. Check that
 once, so that open means open on any account.
+
+**From the agent and move build (2026-11-28).** Step 3 of "Order of
+work". Each row is something the code does that the text above does not
+say. The plan's closing section, "Changes made while building", has the
+detail.
+
+| What the design or plan said | What the code does | Why |
+|---|---|---|
+| An open cloud sandbox is open because the account's default is Open (still open above). | A cloud create for an open sandbox asks for every host by rule (`**`). | Measured: the API takes that rule, and it holds whatever the account's default is. |
+| A run's state is the process and its retained output. | A run is a folder of files inside the sandbox, `/home/agent/.ds9/runs/<id>/`: `meta.json`, `boot`, `pid`, `stdout`, `stderr` and `exit`, written by a fixed shell runner. The same on both sides. `meta.json` is written as a file, never through stdin. | One record any machine can read, on either side and after a move, with no database. |
+| Nothing about a run whose sandbox went away. | A run reads `running`, `exited` or `lost`. `lost`: no exit code and the process is gone, or the sandbox's boot id has changed since it started. A lost agent run is an error, `the sandbox stopped or moved while this ran`, and its session is resumed by hand. | A stop, a move or the time limit ends the process, and its number may belong to another one later. `wait` and `ds9 agent attach` must end. |
+| A cloud run keeps going when the laptop sleeps. Nothing about a laptop run. | A laptop run is held by a process on the laptop: an `sbx exec` that stays attached, which DS9 doesn't wait for. If it is killed or the laptop sleeps, the sandbox stops about 30 seconds later and the run reads `lost`. | Measured: a laptop sandbox stops about 30 seconds after its last `sbx exec` ends, and a process started inside it dies with it. |
+| `box.start` and the agent calls work on a sandbox. | On a cloud sandbox that is not running they are refused: `Start it first: ds9 start <name> --cloud`. A laptop sandbox is started by the next `sbx exec`, as `ds9 exec` already does. | A stopped laptop sandbox is its idle state. A cloud sandbox is never started as a side effect. |
+| `box.agent` first makes sure the time limit is far enough away. | Far enough is `ttl`, 8 hours unless given. When the limit is sooner, the start renews it, counted from now. A refused renewal is a warning on the run, which starts anyway. | Measured: a renewal is counted from now and can't shorten the limit. |
+| `ds9 sweep` stops idle local sandboxes and removes finished ones, and renews a cloud limit while a run is going. | The rules (`LIMITS` in `src/local/sweep.ts`): renew a running cloud sandbox with under 2 hours left and a run going, to 8 hours; stop a laptop sandbox `sbx` last used 4 hours ago with no run going or changed in 4 hours; remove, after the backup, a sandbox stopped 72 hours with no copy on the other side; remove without a backup a stopped copy whose name runs on the other side, both an hour old; remove a `moved-` template an hour old whose sandbox is gone. It skips the Python sweep's names. It takes a lock, lists again before each action, and with no Docker credentials sweeps the laptop only. | The hourly job gives each cloud sandbox two tries at renewal before its limit. Each guard keeps work that a move in progress or a stale listing would otherwise lose. |
+| Optional layers are off unless asked for. | A layer is an entry in `layers` given to `createDs9`, asked for by name in `create({ layers })`: its kits are added, and it is told when a sandbox is created, moved and removed. DS9 keeps no record of which sandbox has which layer. A layer with a kit is refused on a cloud create. | The core does not import the tailnet code, and a kit can't reach a cloud create yet. |
+| Put the network rules back after a move. | An open sandbox arrives restricted, and is opened again. A restricted sandbox that arrives open is stopped, and the move fails with both copies kept. | Measured: an open sandbox arrives restricted on both sides. Dylan's answer: a restricted sandbox must not go on open. |
+| Remove any old copy with the same name on the far side. | Only a copy that is `stopped` and was made before the sandbox being moved is removed, before `sbx move`, without a backup, and the report warns that it did. It is decided before anything changes and checked again from a new listing just before the removal; every later error says it was removed. Any other copy there (running, starting, stopping, stopped but newer, or with no creation time) refuses the move and names both `ds9 rm --local` and `ds9 rm --cloud`. | `sbx move` refuses while one is there. Measured after the whole-branch review: an arrival gets a new creation time, and a laptop sandbox reads `stopped` whenever it is idle, so "not running" did not mean "left behind". |
+| A command that names an existing sandbox takes `--cloud` for the cloud. | It also takes `--local` for the laptop copy; both is a usage error. Every command DS9 prints that names a copy gives its flag. | Whole-branch review: `ds9 rm <name> --force`, the advice after a move, removed the cloud arrival, since with no flag a stopped laptop copy gives way to a cloud one. |
+| A move backs up first. | It still does by default. `ds9 move --no-backup` (`backup: false`) skips it, with a warning in the report. A backup that fails says so and names the flag. | Measured: a secret does not travel with a move, so a sandbox moved to the cloud can't push, and the backup before the move back fails. Without the flag it was stuck there. |
+| The sweep removes a stopped copy whose name runs on the other side. | Only when the stopped copy was made before the running one, and both are an hour old; checked again just before the removal. A stopped copy that is newer, or a pair with a missing time, gets no action and a warning. | Whole-branch review: after a move to the laptop that left its cloud source running, the idle laptop arrival reads `stopped` and was taken for the source. |
+| Nothing about input to a cloud sandbox. | A command given stdin in a cloud sandbox runs through `sbx --cloud exec -i` on the laptop. `createCloud` alone refuses it. | The API's run takes no stdin. The tailnet login after a move to the cloud needs it. |
+| A move stops running processes. | The move lists the runs that were going, with each agent run's session id, and `ds9 move` prints the command that resumes each. A ttl is refused on a move to the laptop. | The caller needs the session id to go on. |
+
+**Answered by Dylan on 2026-11-29,** after the agent and move build:
+
+1. **Step 3 is merged to `main` and pushed.**
+2. **Closing the laptop during a cloud run works.** Dylan checked it by
+   hand. See `docs/spikes.md`.
+3. **A sandbox moved to the cloud can't push. Look for a way to give it a
+   GitHub token.** This is the next piece of work. Until it is done,
+   `ds9 move --no-backup` and the skill's "commit, don't push" stand.
+4. **A run stays within 24 hours for now.** `--on-timeout restart` is not
+   used.
+5. **The sweep keeps its rule for a move's source:** it removes a stopped
+   copy that is older than its running twin, both an hour old.
+6. **A move removes a far copy only when it is stopped and older.** That
+   stays, with `--local` on every command that takes `--cloud`.
+7. **A command that starts a long process:** not decided. Dylan asked for
+   more information.
+8. **The hourly sweep job is not installed yet.** That is Dylan's to run.
+9. **The calls made while building stand,** and so does the list left for
+   later.

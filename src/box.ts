@@ -1,28 +1,97 @@
+import { AgentRun, checkAgent, getAgent, startAgent, type AgentOptions } from "./agent.ts";
 import { backUp } from "./backup.ts";
 import { Ds9Error } from "./errors.ts";
 import { allowHost, hostName, LAPTOP, parseDuration } from "./units.ts";
-import type { Backend, BoxInfo, ExecOptions, ExecResult, NetworkEntry } from "./types.ts";
+import { getProc, listProcs, RUNS, startProc, type Proc, type ProcInfo, type StartOptions, type Target } from "./runs.ts";
+import type { Backend, BoxInfo, ExecOptions, ExecResult, NetworkEntry, Where } from "./types.ts";
 
 export const WORKDIR = "/home/agent/workspace";
 
-export interface RemoveReport { name: string; removed: boolean; backedUp: string[]; skipped: string[] }
+// ttl: the cloud time limit, "8h" unless given. Only for a move to the cloud. backup: false skips the backup before the move.
+export interface MoveOptions { to: Where; ttl?: string; backup?: boolean }
+export interface MoveReport {
+  name: string; from: Where; to: Where;
+  backedUp: string[]; skipped: string[];
+  interrupted: { run: string; kind: "process" | "agent"; sessionId?: string }[]; // the runs the move stopped
+  warnings: string[];
+}
+
+// What a Box can ask of the laptop. Each is left out where the entry has no laptop to ask.
+export interface BoxTools {
+  claudeSignIn?: () => Promise<boolean>;
+  move?: (box: Box, opts: MoveOptions) => Promise<{ box: Box; report: MoveReport }>;
+  // Tells the layers a sandbox was removed; their warnings.
+  removed?: (info: BoxInfo) => Promise<string[]>;
+}
+
+const DEFAULT_TTL = "8h";
+
+export interface RemoveReport { name: string; removed: boolean; backedUp: string[]; skipped: string[]; warnings?: string[] } // warnings: left out when there are none
 
 export class Box {
   readonly info: BoxInfo;
   readonly warnings: string[];
   private backend: Backend;
   private cloud: Backend | undefined;
+  private tools: BoxTools;
 
-  constructor(info: BoxInfo, backend: Backend, cloud: Backend | undefined, warnings: string[] = []) {
+  constructor(info: BoxInfo, backend: Backend, cloud: Backend | undefined, warnings: string[] = [], tools: BoxTools = {}) {
     this.info = info;
     this.backend = backend;
     this.cloud = cloud;
     this.warnings = warnings;
+    this.tools = tools;
   }
 
   exec(argv: string[], opts: ExecOptions = {}): Promise<ExecResult> {
     return this.backend.exec(this.info.name, argv, { cwd: WORKDIR, ...opts });
   }
+
+  // A cloud sandbox that is not running is refused, so a run never starts one as a side effect.
+  // A local sandbox is stopped whenever it is idle, and sbx starts it on the next exec.
+  private target(): Target {
+    const { name, where, status } = this.info;
+    if (where === "cloud" && status !== "running") {
+      throw new Ds9Error("process", `${name} is ${status}. Start it first: ds9 start ${name} --cloud`);
+    }
+    return {
+      name, runs: RUNS,
+      exec: (argv, opts) => this.backend.exec(name, argv, opts),
+      spawn: (argv, opts) => this.backend.spawn(name, argv, opts),
+      write: (path, data) => this.backend.writeFile(name, path, data),
+    };
+  }
+
+  async start(argv: string[], opts: StartOptions = {}): Promise<Proc> { return startProc(this.target(), argv, opts); }
+  async process(id: string): Promise<Proc> { return getProc(this.target(), id); }
+  async processes(): Promise<ProcInfo[]> { return listProcs(this.target()); }
+
+  // A cloud sandbox stops at its time limit and every run in it stops too, so the limit is made at least `ttl`
+  // away first. A refused renewal is a warning on the run: it goes on until the sandbox stops.
+  async agent(o: AgentOptions): Promise<AgentRun> {
+    checkAgent(o);
+    const target = this.target();
+    const { name, where, expiresAt } = this.info;
+    const ttl = o.ttl ?? DEFAULT_TTL;
+    if (where === "local" && o.ttl !== undefined) throw new Ds9Error("agent", "a local sandbox has no time limit: --ttl is for a cloud sandbox");
+    if (where === "local" && this.tools.claudeSignIn !== undefined && await this.tools.claudeSignIn()) {
+      throw new Ds9Error("agent", "sbx has a stored Claude sign-in, and it would be sent in place of your token. Remove it: sbx secret rm anthropic");
+    }
+    const warnings: string[] = [];
+    if (where === "cloud") {
+      const ttlMs = parseDuration(ttl);
+      if (expiresAt === undefined || Date.parse(expiresAt) < Date.now() + ttlMs) {
+        try { await this.backend.renew(name, ttlMs); } catch (e) {
+          warnings.push(`could not make ${name}'s time limit ${ttl}: ${e instanceof Error ? e.message : String(e)}.`
+            + (expiresAt === undefined ? "" : ` The run stops when the sandbox does, at ${expiresAt}`));
+        }
+      }
+    }
+    const run = await startAgent(target, o);
+    run.warnings.push(...warnings);
+    return run;
+  }
+  async agentRun(id?: string): Promise<AgentRun> { return getAgent(this.target(), id); }
 
   readonly files = {
     read: (path: string): Promise<Uint8Array> => this.backend.readFile(this.info.name, path),
@@ -49,12 +118,14 @@ export class Box {
 
   stop(): Promise<void> { return this.backend.stop(this.info.name); }
 
-  async resume(): Promise<void> {
+  // A local sandbox with a cloud copy of its name is refused: that one is the copy to start. `chosen` is for a caller that has
+  // already chosen this copy (the backup before a removal or a move), and starts it all the same.
+  async resume(opts: { chosen?: boolean } = {}): Promise<void> {
     const name = this.info.name;
-    if (this.info.where === "local" && this.cloud !== undefined) {
+    if (this.info.where === "local" && this.cloud !== undefined && opts.chosen !== true) {
       let twins: BoxInfo[];
       try { twins = await this.cloud.list(); } catch (e) {
-        throw new Ds9Error("start", `can't list cloud sandboxes (${(e as Error).message}), so ds9 can't tell whether local ${name} was moved to cloud. It isn't started: fix the cloud sign-in and run \`ds9 start ${name}\` again.`, { cause: e });
+        throw new Ds9Error("start", `can't list cloud sandboxes (${(e as Error).message}), so ds9 can't tell whether local ${name} was moved to cloud. It isn't started: fix the cloud sign-in and run \`ds9 start ${name} --local\` again.`, { cause: e });
       }
       if (twins.some(b => b.name === name)) {
         throw new Ds9Error("start", `${name} was moved to the cloud. Start that one: ds9 start ${name} --cloud`);
@@ -63,12 +134,19 @@ export class Box {
     await this.backend.start(name);
   }
 
+  // The sandbox goes to the other side, with its work backed up, its sessions and its network rules. See src/local/move.ts.
+  async move(opts: MoveOptions): Promise<{ box: Box; report: MoveReport }> {
+    if (this.tools.move === undefined) throw new Ds9Error("move", "a move runs on a laptop with sbx");
+    return this.tools.move(this, opts);
+  }
+
   renew(ttl: string): Promise<void> { return this.backend.renew(this.info.name, parseDuration(ttl)); }
 
   // Unsaved Git work is pushed first, and a failed backup removes nothing. `force` skips the backup.
   async remove(opts: { force?: boolean } = {}): Promise<RemoveReport> {
     const saved = opts.force === true ? { backedUp: [], skipped: [] } : await backUp(this);
     await this.backend.remove(this.info.name);
-    return { name: this.info.name, removed: true, ...saved };
+    const warnings = this.tools.removed === undefined ? [] : await this.tools.removed(this.info);
+    return { name: this.info.name, removed: true, ...saved, ...(warnings.length > 0 ? { warnings } : {}) };
   }
 }

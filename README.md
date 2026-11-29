@@ -48,8 +48,12 @@ orchestrator uses it through the `ds9-subagents` skill in `skills/`.
 ## The TypeScript version
 
 A TypeScript library and command line (`src/`, `bin/ds9t`) makes sandboxes
-on the laptop and in Docker's cloud without the hub: `create`, `run`, `exec`,
-`ls`, `stop`, `start`, `rm` and `net`. See [docs/usage-ts.md](docs/usage-ts.md).
+on the laptop and in Docker's cloud without the hub: `create` (with
+`--tailnet`), `run`, `exec`, `ls`, `stop`, `start`, `rm`, `net` (with `allow`
+and `save`), `agent` (with `status` and `attach`), `move`, `sweep` (with
+`install` and `uninstall`) and `serve`. A command that names an existing
+sandbox takes `--cloud` or `--local` to pick the copy when both sides have
+the name, and `move` takes `--no-backup`. See [docs/usage-ts.md](docs/usage-ts.md).
 Tests: `npm test`; against the real services: `npm run test:live`.
 
 ## Layout

@@ -1,15 +1,17 @@
-import type { ExecResult } from "../types.ts";
+import type { ExecResult, SpawnOptions } from "../types.ts";
 
 export interface CloudSandbox { id: string; displayName: string; status: string; createdAt?: string; expiresAt?: string } // id is "sandboxes/sbx_..."
 export interface CloudCreate {
   displayName: string; kit?: string; image?: string; imageRef?: string; cpus: number; memoryMib: number;
   timeoutMs: number; onTimeout: "stop" | "delete"; arch: "arm64" | "amd64"; secretIds: string[]; allowNetworks?: string[]; labels: Record<string, string>;
+  open?: true; // ask for every host by rule ("**"), not by the account's default policy
 }
 export interface CloudApi {
   create(input: CloudCreate): Promise<CloudSandbox>; // resolves when the sandbox exists, not when it runs
   waitRunning(id: string): Promise<CloudSandbox>; // resolves when the sandbox is running, rejects if it fails to start
   list(): Promise<CloudSandbox[]>;
   run(id: string, argv: string[], opts: { cwd?: string; env?: Record<string, string>; timeoutMs?: number }): Promise<ExecResult>; // truncated when the API cut the output
+  spawn(id: string, argv: string[], opts: SpawnOptions): Promise<void>; // starts argv and returns without waiting
   allowed(id: string): Promise<string[] | undefined>; // the hosts in force now. undefined means the API can't read this sandbox's rules because sbx changed them, and nothing else. Any other failure rejects.
   read(id: string, path: string): Promise<Uint8Array>;
   write(id: string, path: string, data: Uint8Array): Promise<void>;

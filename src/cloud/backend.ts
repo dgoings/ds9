@@ -1,6 +1,6 @@
 import { Ds9Error } from "../errors.ts";
 import { mergeEntries } from "../netlog.ts";
-import type { Backend, BoxInfo, CreateSpec, ExecOptions, ExecResult, Network, NetworkLog } from "../types.ts";
+import type { Backend, BoxInfo, CreateSpec, ExecOptions, ExecResult, Network, NetworkLog, Rules, SpawnOptions } from "../types.ts";
 import type { CloudApi, CloudCreate, CloudSandbox } from "./api.ts";
 
 const status = (s: string): BoxInfo["status"] => (s === "running" || s === "stopped" || s === "stopping" ? s : "other");
@@ -13,14 +13,23 @@ async function call<T>(step: string, what: string, fn: () => Promise<T>): Promis
   }
 }
 
+// An exec with stdin, through sbx: the API's run takes none.
+export type CliExec = (name: string, argv: string[], opts: { cwd?: string; timeoutMs?: number; input: string | Uint8Array }) => Promise<ExecResult>;
+
 export class CloudBackend implements Backend {
   readonly where = "cloud" as const;
   private api: CloudApi;
   private cliAllow: ((name: string, hosts: string[]) => Promise<void>) | undefined;
 
-  constructor(api: CloudApi, opts: { cliAllow?: (name: string, hosts: string[]) => Promise<void> } = {}) {
+  private cliRules: ((name: string) => Promise<Rules | undefined>) | undefined;
+
+  private cliExec: CliExec | undefined;
+
+  constructor(api: CloudApi, opts: { cliAllow?: (name: string, hosts: string[]) => Promise<void>; cliRules?: (name: string) => Promise<Rules | undefined>; cliExec?: CliExec } = {}) {
     this.api = api;
     this.cliAllow = opts.cliAllow;
+    this.cliRules = opts.cliRules;
+    this.cliExec = opts.cliExec;
   }
 
   async create(spec: CreateSpec): Promise<BoxInfo> {
@@ -45,6 +54,7 @@ export class CloudBackend implements Backend {
     else if (spec.base.startsWith("images/")) input.image = spec.base;
     else input.imageRef = spec.base;
     if (spec.network === "restricted") input.allowNetworks = spec.allow;
+    else input.open = true;
 
     const created = await call("create", `creating ${spec.name}`, () => this.api.create(input));
     let made: CloudSandbox;
@@ -96,13 +106,33 @@ export class CloudBackend implements Backend {
     return hits[0]!;
   }
 
+  // Input is never dropped: without sbx it is refused. It never travels with env, so no value can reach an argv.
   async exec(name: string, argv: string[], opts: ExecOptions = {}): Promise<ExecResult> {
+    if (opts.input !== undefined) {
+      const cliExec = this.cliExec;
+      if (cliExec === undefined) throw new Ds9Error("exec", "passing input to a cloud sandbox needs sbx");
+      if (opts.env !== undefined) throw new Ds9Error("exec", "a cloud exec can't take both input and env");
+      await this.find("exec", name);
+      const piped: { cwd?: string; timeoutMs?: number; input: string | Uint8Array } = { input: opts.input };
+      if (opts.cwd !== undefined) piped.cwd = opts.cwd;
+      if (opts.timeoutMs !== undefined) piped.timeoutMs = opts.timeoutMs;
+      return call("exec", `running ${argv[0] ?? "the command"} in ${name}`, () => cliExec(name, argv, piped));
+    }
     const s = await this.find("exec", name);
     const run: { cwd?: string; env?: Record<string, string>; timeoutMs?: number } = {};
     if (opts.cwd !== undefined) run.cwd = opts.cwd;
     if (opts.env !== undefined) run.env = opts.env;
     if (opts.timeoutMs !== undefined) run.timeoutMs = opts.timeoutMs;
     return call("exec", `running ${argv[0] ?? "the command"} in ${name}`, () => this.api.run(s.id, argv, run));
+  }
+
+  async spawn(name: string, argv: string[], opts: SpawnOptions = {}): Promise<void> {
+    const s = await this.find("start", name);
+    const run: SpawnOptions = {};
+    if (opts.cwd !== undefined) run.cwd = opts.cwd;
+    if (opts.env !== undefined) run.env = opts.env;
+    if (opts.label !== undefined) run.label = opts.label;
+    await call("start", `starting ${argv[0] ?? "the process"} in ${name}`, () => this.api.spawn(s.id, argv, run));
   }
 
   async readFile(name: string, path: string): Promise<Uint8Array> {
@@ -176,5 +206,22 @@ export class CloudBackend implements Backend {
     await call("allow", `changing the rules of ${name}`, () => this.api.setPolicyHosts(policy.policyId, [...new Set([...policy.hosts, ...hosts])]));
     await call("allow", `stopping ${name}`, () => this.api.stop(s.id));
     await call("allow", `starting ${name}`, () => this.api.start(s.id));
+  }
+
+  async rules(name: string): Promise<Rules | undefined> {
+    const s = await this.find("rules", name);
+    const hosts = await call("rules", `reading the rules of ${name}`, () => this.api.allowed(s.id));
+    if (hosts === undefined) return this.cliRules === undefined ? undefined : call("rules", `reading the rules of ${name} with sbx`, () => this.cliRules!(name));
+    return { open: hosts.includes("**"), hosts: [...new Set(hosts)].filter(h => h !== "**").sort() };
+  }
+
+  async restore(name: string, rules: Rules): Promise<void> {
+    if (this.cliAllow === undefined) throw new Ds9Error("restore", "putting rules back on a cloud sandbox needs sbx");
+    if (!rules.open && rules.hosts.length === 0) return;
+    const s = await this.find("restore", name);
+    // sbx's allow replaces the rules a sandbox was created with, so the hosts in force go along.
+    const inForce = await call("restore", `reading the rules of ${name}`, () => this.api.allowed(s.id));
+    const send = [...new Set([...(inForce ?? []), ...(rules.open ? ["**"] : []), ...rules.hosts])];
+    await call("restore", `putting rules back on ${name}`, () => this.cliAllow!(name, send));
   }
 }

@@ -1,12 +1,20 @@
 import { existsSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { Ds9, CreateOptions, RunOptions } from "../core.ts";
+import type { AgentMessage, AgentOptions, AgentRun } from "../agent.ts";
 import type { Box } from "../box.ts";
+import { Ds9Error } from "../errors.ts";
 import { newlyBlocked } from "../netlog.ts";
 import type { ExecOptions, NetworkEntry, Where } from "../types.ts";
+import { spawnRunner } from "../proc.ts";
+import { installSweep, uninstallSweep } from "../local/launchd.ts";
+import { serve as serveIt } from "../tailnet/layer.ts";
 import { parseDuration } from "../units.ts";
+import { claudeToken } from "./credentials.ts";
 import type { Io } from "./main.ts";
-import { boxTable, entryList, lineBreak, refusedLine, removed, TRUNCATED, warningLine } from "./output.ts";
+import { boxTable, entryList, errorJson, lineBreak, moved, refusedLine, removed, stoppedLine, sweepJobText, sweepText, TRUNCATED, warningLine } from "./output.ts";
 
 export class UsageError extends Error {}
 
@@ -16,10 +24,13 @@ export type Values = Record<string, string | boolean | (string | boolean)[] | un
 export interface Parsed { positionals: string[]; values: Values; rest: string[] | undefined; io: Io }
 // A command is checked first (a UsageError means nothing is called), then run against the library.
 export type Job = (ds9: Ds9) => Promise<number>;
-export interface Command { options: Options; plan: (p: Parsed) => Job }
+export interface Standalone { standalone: () => Promise<number> }
+export interface Command { options: Options; plan: (p: Parsed) => Job | Standalone }
 
 const json = { json: { type: "boolean" } } as const satisfies Options;
 const cloud = { cloud: { type: "boolean" } } as const satisfies Options;
+// Picks the copy of an existing sandbox: the one in the cloud, or the one on the laptop.
+const side = { ...cloud, local: { type: "boolean" } } as const satisfies Options;
 const createFlags = {
   ...cloud, name: { type: "string" }, base: { type: "string" }, kit: { type: "string", multiple: true }, repo: { type: "string" },
   ref: { type: "string" }, upload: { type: "string" }, cpus: { type: "string" }, memory: { type: "string" }, ttl: { type: "string" },
@@ -30,7 +41,13 @@ const createFlags = {
 const str = (v: Values, k: string): string | undefined => (typeof v[k] === "string" ? (v[k] as string) : undefined);
 const flag = (v: Values, k: string): boolean => v[k] === true;
 const many = (v: Values, k: string): string[] | undefined => (Array.isArray(v[k]) ? (v[k] as string[]) : undefined);
-const where = (v: Values): Where | undefined => (flag(v, "cloud") ? "cloud" : undefined);
+// Neither flag leaves the choice to ds9.get.
+function where(v: Values): Where | undefined {
+  if (flag(v, "cloud") && flag(v, "local")) throw new UsageError("give --cloud or --local, not both");
+  return flag(v, "cloud") ? "cloud" : flag(v, "local") ? "local" : undefined;
+}
+// The flag that names a copy, for a command to print.
+export const sideFlag = (w: Where): string => (w === "cloud" ? "--cloud" : "--local");
 
 function number(v: Values, k: string): number | undefined {
   const text = str(v, k);
@@ -76,6 +93,7 @@ function createOptions(p: Parsed): CreateOptions {
   const onTimeout = oneOf(v, "on-timeout", ["stop", "delete"]); if (onTimeout !== undefined) o.onTimeout = onTimeout;
   const secrets = many(v, "secret"); if (secrets !== undefined) o.secrets = secrets;
   if (flag(v, "restricted")) o.network = "restricted";
+  if (flag(v, "tailnet")) o.layers = ["tailnet"];
   const allow = many(v, "allow"); if (allow !== undefined) o.allow = allow;
   const arch = oneOf(v, "arch", ["arm64", "amd64"]); if (arch !== undefined) o.arch = arch;
   if (p.io.signal !== undefined) o.signal = p.io.signal;
@@ -103,7 +121,7 @@ function report(io: Io, v: Values, stderr: string, lines: string[]): void {
 }
 
 const create: Command = {
-  options: { ...createFlags, ...json },
+  options: { ...createFlags, tailnet: { type: "boolean" }, ...json },
   plan: p => {
     if (p.positionals.length > 0) throw new UsageError("create takes no arguments: name the sandbox with --name");
     const options = createOptions(p);
@@ -132,7 +150,7 @@ const run: Command = {
       if (flag(p.values, "json")) { p.io.stdout(JSON.stringify(o) + "\n"); return o.exitCode; }
       p.io.stdout(o.stdout);
       report(p.io, p.values, o.stderr, [
-        ...o.blocked.map(e => refusedLine(e, o.box, o.kept)),
+        ...o.blocked.map(e => refusedLine(e, o.box, o.kept, options.where)),
         ...(o.truncated === true ? [warningLine(TRUNCATED)] : []),
         ...o.warnings.map(warningLine),
       ]);
@@ -142,15 +160,16 @@ const run: Command = {
 };
 
 const exec: Command = {
-  options: { ...cloud, cwd: { type: "string" }, timeout: { type: "string" }, ...json },
+  options: { ...side, cwd: { type: "string" }, timeout: { type: "string" }, ...json },
   plan: p => {
     const name = box(p);
     const cmd = command(p);
+    const w = where(p.values);
     const options: ExecOptions = {};
     const cwd = str(p.values, "cwd"); if (cwd !== undefined) options.cwd = cwd;
     const timeout = str(p.values, "timeout"); if (timeout !== undefined) options.timeoutMs = parseDuration(timeout);
     return async ds9 => {
-      const b = await ds9.get(name, where(p.values));
+      const b = await ds9.get(name, w);
       // As in ds9.run: a log that can't be read counts as empty, and says so once.
       let logFailed = false;
       const blockedNow = async (): Promise<NetworkEntry[]> => {
@@ -166,7 +185,7 @@ const exec: Command = {
       }
       p.io.stdout(r.stdout);
       report(p.io, p.values, r.stderr, [
-        ...blocked.map(e => refusedLine(e, name, true)),
+        ...blocked.map(e => refusedLine(e, name, true, b.info.where)),
         ...(r.truncated === true ? [warningLine(TRUNCATED)] : []),
       ]);
       warn(p.io, p.values, warnings);
@@ -188,14 +207,16 @@ const ls: Command = {
   },
 };
 
-function lifecycle(act: (b: Box) => Promise<void>): Command {
+// `w` is the flag given: undefined when ds9.get chose the copy.
+function lifecycle(act: (b: Box, w: Where | undefined) => Promise<void>): Command {
   return {
-    options: { ...cloud, ...json },
+    options: { ...side, ...json },
     plan: p => {
       const name = box(p);
+      const w = where(p.values);
       return async ds9 => {
-        const b = await ds9.get(name, where(p.values));
-        await act(b);
+        const b = await ds9.get(name, w);
+        await act(b, w);
         // The box's own record is from before the change, so the status is what the change makes it.
         const status = act === stopIt ? "stopped" : "running";
         out(p.io, p.values, { name, where: b.info.where, status }, `${name}  ${status}\n`);
@@ -207,31 +228,34 @@ function lifecycle(act: (b: Box) => Promise<void>): Command {
 }
 const stopIt = (b: Box): Promise<void> => b.stop();
 const stop = lifecycle(stopIt);
-const start = lifecycle(b => b.resume());
+// With --local the person named the laptop copy, so a cloud copy of its name is no refusal.
+const start = lifecycle((b, w) => b.resume(w === "local" ? { chosen: true } : {}));
 
 const rm: Command = {
-  options: { ...cloud, force: { type: "boolean" }, ...json },
+  options: { ...side, force: { type: "boolean" }, ...json },
   plan: p => {
     const name = box(p);
+    const w = where(p.values);
     return async ds9 => {
-      const b = await ds9.get(name, where(p.values));
+      const b = await ds9.get(name, w);
       const report = await b.remove({ force: flag(p.values, "force") });
       out(p.io, p.values, report, removed(report));
-      warn(p.io, p.values, b.warnings);
+      warn(p.io, p.values, [...b.warnings, ...(report.warnings ?? [])]);
       return 0;
     };
   },
 };
 
 const net: Command = {
-  options: { ...cloud, restart: { type: "boolean" }, dir: { type: "string" }, ...json },
+  options: { ...side, restart: { type: "boolean" }, dir: { type: "string" }, ...json },
   plan: p => {
     const [sub, ...args] = p.positionals;
+    const w = where(p.values);
     if (sub === "allow") {
       const [name, ...hosts] = args;
       if (name === undefined || hosts.length === 0) throw new UsageError("give a sandbox name and at least one host");
       return async ds9 => {
-        const b = await ds9.get(name, where(p.values));
+        const b = await ds9.get(name, w);
         await b.network.allow(hosts, flag(p.values, "restart") ? { restart: true } : undefined);
         out(p.io, p.values, { name, allowed: hosts }, hosts.map(h => `Allowed ${h}\n`).join(""));
         warn(p.io, p.values, b.warnings);
@@ -243,7 +267,7 @@ const net: Command = {
       if (name === undefined || args.length > 1) throw new UsageError("give a sandbox name");
       const dir = resolve(p.io.cwd, str(p.values, "dir") ?? ".");
       return async ds9 => {
-        const b = await ds9.get(name, where(p.values));
+        const b = await ds9.get(name, w);
         const { added } = await ds9.saveNetwork(b, dir);
         out(p.io, p.values, { added }, added.map(h => `Added ${h}\n`).join("") + "Wrote .ds9/sandbox.json (network: restricted). Commit it.\n");
         warn(p.io, p.values, b.warnings);
@@ -252,7 +276,7 @@ const net: Command = {
     }
     if (sub === undefined || args.length > 0) throw new UsageError("give a sandbox name");
     return async ds9 => {
-      const b = await ds9.get(sub, where(p.values));
+      const b = await ds9.get(sub, w);
       const reached = await b.network.reached();
       const blocked = await b.network.blocked();
       out(p.io, p.values, { reached, blocked }, entryList("REACHED", reached) + entryList("REFUSED", blocked));
@@ -262,4 +286,217 @@ const net: Command = {
   },
 };
 
-export const commands: Record<string, Command> = { create, run, exec, ls, stop, start, rm, net };
+export const PROMPT_AFTER = 'ds9 agent <box> [flags] -- "<prompt>"';
+const NO_TOKEN = "no Claude token. Run `claude setup-token`, then set CLAUDE_CODE_OAUTH_TOKEN or store it in the keychain item ds9-claude-token";
+// Flags only the form that starts a run takes.
+const STARTING = ["model", "effort", "resume", "permission-mode", "cwd", "ttl", "detach"] as const;
+const STRING_FLAGS = ["model", "effort", "resume", "permission-mode", "cwd", "ttl"] as const;
+
+// Whether the command to follow a run names the sandbox on the laptop or in the cloud.
+const attachCommand = (name: string, run: string, w: Where): string => `ds9 agent attach ${name} ${run} ${sideFlag(w)}`;
+
+// Reads the hosts a sandbox has refused. A log that can't be read counts as empty, and says so once.
+function blockedWatcher(b: Box): { read: () => Promise<NetworkEntry[]>; failed: () => boolean } {
+  let failed = false;
+  return {
+    read: async () => { try { return await b.network.blocked(); } catch { failed = true; return []; } },
+    failed: () => failed,
+  };
+}
+
+// The text of an assistant message, and the tools it uses, in order.
+function* blocks(m: AgentMessage): Iterable<{ text: string } | { tool: string }> {
+  const content = (m.message as { content?: unknown } | undefined)?.content;
+  if (!Array.isArray(content)) return;
+  for (const c of content as { type?: unknown; text?: unknown; name?: unknown }[]) {
+    if (c.type === "text" && typeof c.text === "string") yield { text: c.text };
+    else if (c.type === "tool_use" && typeof c.name === "string") yield { tool: c.name };
+  }
+}
+
+// Follows a run to its end (its start warnings are already on stderr, or go in the JSON here): the text on stdout, the tools on stderr, then the session, the refused hosts and the error.
+async function follow(p: Parsed, b: Box, run: AgentRun, before: NetworkEntry[], watch: ReturnType<typeof blockedWatcher>): Promise<number> {
+  const quiet = flag(p.values, "json");
+  const name = b.info.name;
+  let named = false;
+  const signal = p.io.signal;
+  for await (const m of run.messages(signal === undefined ? {} : { signal })) {
+    if (quiet) continue;
+    if (!named && typeof m.model === "string") { named = true; p.io.stderr(`ds9: model ${m.model}\n`); }
+    if (m.type !== "assistant") continue;
+    for (const part of blocks(m)) {
+      if ("text" in part) p.io.stdout(part.text + "\n");
+      else p.io.stderr(`ds9: tool ${part.tool}\n`);
+    }
+  }
+  if (signal?.aborted === true) {
+    const why = `detached. ${run.id} is still running in ${name}: ${attachCommand(name, run.id, b.info.where)}`;
+    if (quiet) p.io.stdout(errorJson(new Ds9Error("interrupted", why)));
+    else p.io.stderr(`ds9: ${why}\n`);
+    return 130;
+  }
+  const status = await run.status();
+  const blocked = newlyBlocked(before, await watch.read());
+  const warnings = watch.failed() ? [`couldn't read ${name}'s network log, so the refused hosts may be missing`] : [];
+  const isError = status.isError === true;
+  if (quiet) {
+    const { run: id, state, exitCode, sessionId, result, error } = status;
+    p.io.stdout(JSON.stringify({
+      run: id, box: name, where: b.info.where, state,
+      ...(exitCode === undefined ? {} : { exitCode }), ...(sessionId === undefined ? {} : { sessionId }),
+      ...(result === undefined ? {} : { result }), isError, ...(error === undefined ? {} : { error }),
+      blocked, ...(run.warnings.length + warnings.length > 0 ? { warnings: [...run.warnings, ...warnings] } : {}),
+    }) + "\n");
+    return isError ? 1 : 0;
+  }
+  if (status.sessionId !== undefined) p.io.stderr(`ds9: session ${status.sessionId}\n`);
+  for (const e of blocked) p.io.stderr(refusedLine(e, name, true, b.info.where));
+  for (const w of warnings) p.io.stderr(warningLine(w));
+  if (isError && status.error !== undefined) p.io.stderr(`ds9 agent: ${status.error}\n`);
+  return isError ? 1 : 0;
+}
+
+// The model is --model, else DS9_AGENT_MODEL when it is not empty, else none.
+function agentOptions(p: Parsed, prompt: string): Omit<AgentOptions, "token"> {
+  const v = p.values;
+  const o: Omit<AgentOptions, "token"> = { prompt };
+  const model = str(v, "model") ?? (p.io.env.DS9_AGENT_MODEL === "" ? undefined : p.io.env.DS9_AGENT_MODEL);
+  if (model !== undefined) o.model = model;
+  const effort = str(v, "effort"); if (effort !== undefined) o.effort = effort;
+  const resume = str(v, "resume"); if (resume !== undefined) o.resume = resume;
+  const mode = str(v, "permission-mode"); if (mode !== undefined) o.permissionMode = mode;
+  const cwd = str(v, "cwd"); if (cwd !== undefined) o.cwd = cwd;
+  const ttl = str(v, "ttl"); if (ttl !== undefined) o.ttl = ttl;
+  return o;
+}
+
+const agent: Command = {
+  options: {
+    ...side, ...json, detach: { type: "boolean" },
+    model: { type: "string" }, effort: { type: "string" }, resume: { type: "string" }, "permission-mode": { type: "string" },
+    cwd: { type: "string" }, ttl: { type: "string" },
+  },
+  plan: p => {
+    const [first, ...args] = p.positionals;
+    for (const k of STRING_FLAGS) if (str(p.values, k) === "") throw new UsageError(`--${k} is empty: give it a value or leave it out`);
+    const w = where(p.values);
+    if (first === "status" || first === "attach") {
+      if (p.rest !== undefined) throw new UsageError(`agent ${first} takes no --`);
+      const used = STARTING.find(k => p.values[k] !== undefined);
+      if (used !== undefined) throw new UsageError(`--${used} is for starting a run, not for ${first}`);
+      const [name, id, ...extra] = args;
+      if (name === undefined || extra.length > 0) throw new UsageError(`give a sandbox name, and at most one run: ds9 agent ${first} <box> [run]`);
+      return async ds9 => {
+        const b = await ds9.get(name, w);
+        const run = await b.agentRun(id);
+        if (first === "attach") {
+          const watch = blockedWatcher(b);
+          return follow(p, b, run, await watch.read(), watch);
+        }
+        const s = await run.status();
+        const exit = s.state === "exited" && s.exitCode !== undefined ? ` (exit ${s.exitCode})` : "";
+        const result = s.result === undefined ? "" : s.result + (s.result.endsWith("\n") ? "" : "\n");
+        out(p.io, p.values, s, `${s.run}  ${s.state}${exit}  session ${s.sessionId ?? "-"}\n${result}`);
+        warn(p.io, p.values, b.warnings);
+        return 0;
+      };
+    }
+    // A prompt that starts with "-" goes after --, since the parser would take it for a flag.
+    if (p.rest !== undefined && args.length > 0) throw new UsageError("give the prompt before -- or after it, not both");
+    if (p.rest !== undefined && p.rest.length !== 1) throw new UsageError(`give one prompt after --, in quotes: ${PROMPT_AFTER}`);
+    const prompt = p.rest === undefined ? args[0] : p.rest[0];
+    if (first === undefined || prompt === undefined || args.length > 1) throw new UsageError(`give a sandbox name and one prompt: ds9 agent <box> "<prompt>"`);
+    const options = agentOptions(p, prompt);
+    const detach = flag(p.values, "detach");
+    return async ds9 => {
+      const token = await claudeToken(p.io.env, p.io.runner ?? spawnRunner);
+      if (token === undefined) throw new Ds9Error("agent", NO_TOKEN);
+      const b = await ds9.get(first, w);
+      const watch = blockedWatcher(b);
+      const before = detach ? [] : await watch.read();
+      const run = await b.agent({ ...options, token });
+      warn(p.io, p.values, run.warnings);
+      if (detach) {
+        const at = b.info.where;
+        out(p.io, p.values, { run: run.id, box: first, where: at, ...(run.warnings.length > 0 ? { warnings: run.warnings } : {}) },
+          `Started ${run.id} in ${first}. Follow it: ${attachCommand(first, run.id, at)}\n`);
+        return 0;
+      }
+      return follow(p, b, run, before, watch);
+    };
+  },
+};
+
+// The sandbox is on the other side from --to.
+const move: Command = {
+  options: { to: { type: "string" }, ttl: { type: "string" }, "no-backup": { type: "boolean" }, ...json },
+  plan: p => {
+    const name = box(p);
+    const to = oneOf(p.values, "to", ["cloud", "local"] as const);
+    if (to === undefined) throw new UsageError("give where to move it: --to cloud or --to local");
+    const ttl = str(p.values, "ttl");
+    if (ttl !== undefined && to === "local") throw new UsageError("--ttl is for a move to the cloud");
+    return async ds9 => {
+      const b = await ds9.get(name, to === "cloud" ? "local" : "cloud");
+      const { report } = await b.move({ to, ...(ttl === undefined ? {} : { ttl }), ...(flag(p.values, "no-backup") ? { backup: false } : {}) });
+      out(p.io, p.values, report, moved(report));
+      if (!flag(p.values, "json")) for (const r of report.interrupted) p.io.stderr(stoppedLine(report, r));
+      warn(p.io, p.values, report.warnings);
+      return 0;
+    };
+  },
+};
+
+// ds9 sweep install and uninstall: the hourly launchd job. It needs only the runner, the environment and the user.
+async function sweepJob(p: Parsed, verb: "install" | "uninstall", dryRun: boolean): Promise<number> {
+  const { io } = p;
+  if ((io.platform ?? process.platform) !== "darwin") throw new Ds9Error(verb, "the sweep job is a macOS launchd job");
+  const runner = io.runner ?? spawnRunner;
+  const home = io.home ?? homedir();
+  const uid = io.uid ?? process.getuid!();
+  const opts = dryRun ? { dryRun } : {};
+  const job = verb === "install"
+    ? await installSweep({ runner, home, uid, program: io.program ?? fileURLToPath(new URL("../../bin/ds9t", import.meta.url)), env: io.env }, opts)
+    : await uninstallSweep({ runner, home, uid }, opts);
+  out(io, p.values, job, sweepJobText(verb, job, dryRun));
+  return 0;
+}
+
+const sweep: Command = {
+  options: { "dry-run": { type: "boolean" }, ...json },
+  plan: p => {
+    const dryRun = flag(p.values, "dry-run");
+    const [verb, ...extra] = p.positionals;
+    if (verb === "install" || verb === "uninstall") {
+      if (extra.length > 0) throw new UsageError(`sweep ${verb} takes no arguments`);
+      return { standalone: () => sweepJob(p, verb, dryRun) };
+    }
+    if (p.positionals.length > 0) throw new UsageError("sweep takes no arguments");
+    return async ds9 => {
+      const result = await ds9.sweep(dryRun ? { dryRun } : {});
+      out(p.io, p.values, result, sweepText(result, dryRun));
+      return 0;
+    };
+  },
+};
+
+// Serves a port of a sandbox on the tailnet over HTTPS.
+const serve: Command = {
+  options: { ...side, ...json },
+  plan: p => {
+    const [name, text, ...extra] = p.positionals;
+    if (name === undefined || text === undefined || extra.length > 0) throw new UsageError("give a sandbox name and a port: ds9 serve <box> <port>");
+    const port = /^[0-9]+$/.test(text) ? Number(text) : NaN;
+    if (!(port >= 1 && port <= 65535)) throw new UsageError(`the port is a whole number from 1 to 65535, not "${text}"`);
+    const w = where(p.values);
+    return async ds9 => {
+      const b = await ds9.get(name, w);
+      const url = await serveIt(b, port);
+      out(p.io, p.values, { name, port, url }, `${url}\n`);
+      warn(p.io, p.values, b.warnings);
+      return 0;
+    };
+  },
+};
+
+export const commands: Record<string, Command> = { create, run, exec, ls, stop, start, rm, net, agent, move, sweep, serve };
