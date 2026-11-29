@@ -190,6 +190,17 @@ export function makeMover(deps: {
     }
     const arrival = new Box(found, there, deps.cloud);
 
+    // A sandbox that arrives in the cloud takes the cloud account's secrets (docs/spikes.md, 2026-11-29). With none for
+    // GitHub it can't push. The check is only a warning: a list that can't be read says nothing.
+    if (to === "cloud" && deps.cloud.secretNames !== undefined) {
+      try {
+        const names = await deps.cloud.secretNames();
+        if (!names.includes("github") && !names.includes("docker-sbx:github")) {
+          warnings.push(`the Docker cloud account has no GitHub secret, so ${name} can't push from the cloud. Store one, then move it again: gh auth token | sbx --cloud secret set github`);
+        }
+      } catch { /* no warning */ }
+    }
+
     // 12. Sessions.
     const { missing } = await after("putting its session transcripts back", () => parts.settle(arrival, before, packed));
     if (missing.length > 0) {

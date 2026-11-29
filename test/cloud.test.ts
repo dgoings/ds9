@@ -82,6 +82,16 @@ test("pickSecret gives the id and the display name of the one it matched", () =>
   assert.deepEqual(pickSecret(known, "github"), { id: "secrets/s1", displayName: "docker-sbx:github" });
   assert.deepEqual(pickSecret(known, "docker"), { id: "secrets/s0", displayName: "docker" });
 });
+test("secretNames gives the service types and display names of the stored secrets, each once", async () => {
+  assert.deepEqual(await backend.secretNames(), []);
+  api.secretList = [
+    { id: "secrets/s0", displayName: "docker" }, { id: "secrets/s1", displayName: "docker-sbx:github", serviceType: "github" },
+    { id: "secrets/s2", displayName: "github", serviceType: "github" },
+  ];
+  assert.deepEqual(await backend.secretNames(), ["docker", "docker-sbx:github", "github"]);
+  api.fail.secrets = new Error("401 unauthorized");
+  await assert.rejects(backend.secretNames(), (e: Ds9Error) => e instanceof Ds9Error && e.step === "secrets" && /401 unauthorized/.test(e.message));
+});
 test("an API failure in create is a Ds9Error with step create", async () => {
   api.fail.create = new Error("NOT_ENTITLED");
   await assert.rejects(backend.create(spec({})), (e: Ds9Error) => e instanceof Ds9Error && e.step === "create" && /NOT_ENTITLED/.test(e.message));

@@ -90,6 +90,12 @@ export class CloudBackend implements Backend {
     return box;
   }
 
+  // What the account's stored secrets are called and what they are for. A sandbox that arrives by a move takes these.
+  async secretNames(): Promise<string[]> {
+    const known = await call("secrets", "listing secrets", () => this.api.secrets());
+    return [...new Set(known.flatMap(s => [s.displayName, s.serviceType]).filter((n): n is string => n !== undefined && n !== ""))];
+  }
+
   private async mode(id: string): Promise<Network | undefined> {
     try {
       const m = await this.api.networkMode(id);

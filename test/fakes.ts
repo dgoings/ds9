@@ -94,6 +94,7 @@ export class FakeBackend implements Backend {
   createNetwork: Network | undefined = undefined;
   execAnswers: (ExecResult | Error)[] = [];
   ruleSet: Rules | undefined = undefined;
+  secretNames?: () => Promise<string[]>; // set by a test: only the cloud's real backend has it
 
   private holds: { method: keyof Backend; when: (args: unknown[]) => boolean; arrived: () => void; gate: Promise<Error | undefined> }[] = [];
 

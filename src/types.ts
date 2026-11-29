@@ -39,4 +39,5 @@ export interface Backend {
   allow(name: string, hosts: string[], opts?: { restart?: boolean }): Promise<void>;
   rules(name: string): Promise<Rules | undefined>; // undefined: this side can't read them now. Any other failure rejects.
   restore(name: string, rules: Rules): Promise<void>; // makes the rules hold on a sandbox that has just arrived
+  secretNames?(): Promise<string[]>; // cloud only: the display names and service types of the account's stored secrets, each once
 }
