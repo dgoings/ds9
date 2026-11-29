@@ -302,10 +302,12 @@ ds9 start ds9-demo
 {"name":"ds9-demo","where":"local","status":"stopped"}
 ```
 
-`start` on a laptop sandbox first checks that it wasn't moved to the cloud:
-with a cloud copy of its name it refuses, `ds9-demo was moved to the cloud.
-Start that one: ds9 start ds9-demo --cloud`. `start ds9-demo --local` names
-the laptop copy, and starts it all the same.
+With no flag, `start` picks the copy the way every command does. When the
+laptop copy is stopped and the cloud has a copy of the name, it starts the
+cloud copy. When the laptop copy is not stopped and the cloud has a copy too,
+it refuses: `ds9-demo was moved to the cloud. Start that one: ds9 start
+ds9-demo --cloud`. `start ds9-demo --local` names the laptop copy, and starts
+it all the same.
 
 ### `ds9 rm <box>`
 
@@ -317,7 +319,7 @@ ds9 rm ds9-demo --force
 Removes the sandbox after a backup (below). `--force` skips the backup.
 `--local` or `--cloud` picks the copy when both sides have the name. A
 stopped laptop copy is started for its backup even when the cloud has a copy
-of its name: `rm --local` chose it. (`ds9 start` on it is still refused.)
+of its name: `rm --local` chose it.
 
 ```json
 {"name":"ds9-demo","removed":true,"backedUp":["/home/agent/workspace"],"skipped":[]}
