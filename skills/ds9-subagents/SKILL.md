@@ -29,6 +29,7 @@ A cloud run goes on with the laptop closed.
 ## The lifecycle
 
 `--cloud` says the sandbox is in the cloud. Give it to `agent`, `agent status`, `agent attach`, `start`, `stop`, `rm`, `exec`, `net` and `serve` for a cloud sandbox, and leave it out for a laptop sandbox.
+`--local` names the copy on the laptop, for when both sides have a sandbox of that name, as an error from `move` or `sweep` may say.
 `create` takes `--cloud` to make the sandbox in the cloud. `move` takes `--to cloud` or `--to local`, and no `--cloud`. `ls` and `sweep` take neither.
 Below, `[--cloud]` means: add it for a cloud sandbox.
 
@@ -39,7 +40,8 @@ Below, `[--cloud]` means: add it for a cloud sandbox.
    An uploaded folder has no Git, so the agent can't commit or push, and `rm` refuses it (see "Cleaning up").
    Keep `name` from the output (`{"name":"ds9-name-k3x9q","where":"cloud",...}`). That is `<box>` below.
    Leave out `--name`. DS9 makes a free name that starts with `ds9-`, and the sweep and the cloud listing only see such names.
-   If Dylan wants a name, it is `ds9-`, then lowercase letters, digits and `-`, at most 39 characters.
+   If Dylan wants a name, it is `ds9-`, then lowercase letters, digits and `-`, at most 39 characters: a letter or digit right after `ds9-`, and no `-` at the end.
+   It must not end in `-` and four letters or digits, as `ds9-shop-test` does. The sweep leaves that shape alone, so a long cloud run under such a name is never renewed.
    In the cloud, `--secret github` lets the agent push and lets `rm` back up the work. A secret can only be given at create.
    Add no other flags unless Dylan or the task asks for them.
 2. **Start the agent, detached.**
@@ -105,13 +107,19 @@ Use one sandbox per task. Reuse a sandbox only for a follow-up on the same task,
 
 ## The laptop will close
 
-Known before the start: create with `--cloud`, as in step 1.
+Known before the start: create with `--cloud` and `--secret github`, as in step 1. Do this whenever the task must push.
 Already running on the laptop: move it, then resume each stopped agent run.
+A secret does not travel with a move, so a sandbox moved to the cloud has no GitHub secret. The agent there can commit, but can't push or open a pull request.
 
 1. `ds9t move <box> --to cloud --json`. It takes about a minute. It stops the runs in the sandbox.
 2. The output lists them under `interrupted`: `[{"run":"20261128t101500z-a1b2","kind":"agent","sessionId":"..."}]`.
-3. For each agent run: `ds9t agent <box> --cloud --resume <sessionId> "Go on with the task. You were stopped by a move." --detach --json`.
+3. For each agent run: `ds9t agent <box> --cloud --resume <sessionId> "Go on with the task. You were stopped by a move. Commit your work on your branch, and do not push: this sandbox can't push." --detach --json`.
 4. Keep the new `run` id. The sandbox keeps its name in the cloud.
+5. When the laptop is back and the run has exited, move it back: `ds9t move <box> --to local --no-backup --json`.
+   The backup before that move would have to push from the cloud, and can't. `--no-backup` skips it: the files travel with the sandbox.
+   Then push from the laptop with a short follow-up run, using the `sessionId` from the last `agent status`:
+   `ds9t agent <box> --resume <sessionId> "Push your branch and open a pull request with gh. End with the pull request link." --detach --json`.
+   Or, if the work only needs saving, `ds9t rm <box> --json`, which pushes it to a branch first.
 
 Move before the laptop closes. If it closed first, the run reads `lost`: move the sandbox, then resume the session the same way.
 A laptop run that reads `lost`, when the laptop will close again before the run ends: move the sandbox to the cloud first, and resume there.
@@ -159,14 +167,24 @@ ds9t agent status ds9-shop-p2m7d 20261128t101500z-a1b2 --json
   -> {"run":"20261128t101500z-a1b2","state":"running","sessionId":"5f0c..."}
 ```
 
-Twenty minutes later Dylan says: "I'm leaving now."
+Twenty minutes later Dylan says: "I'm leaving now." The sandbox moves to the cloud, where it can't push, so the resumed agent only commits.
 
 ```
 ds9t move ds9-shop-p2m7d --to cloud --json
   -> {"name":"ds9-shop-p2m7d","to":"cloud","interrupted":[{"run":"20261128t101500z-a1b2","kind":"agent","sessionId":"5f0c..."}],...}
-ds9t agent ds9-shop-p2m7d --cloud --resume 5f0c... "Go on with the task. You were stopped by a move." --detach --json
+ds9t agent ds9-shop-p2m7d --cloud --resume 5f0c... "Go on with the task. You were stopped by a move. Commit your work on the branch ds9/fix-date-test, and do not push: this sandbox can't push. End with your final answer: what you changed, the test results and the branch." --detach --json
   -> {"run":"20261128t104100z-c3d4","box":"ds9-shop-p2m7d","where":"cloud"}
 ```
 
-Later, `ds9t agent status ds9-shop-p2m7d 20261128t104100z-c3d4 --cloud --json` reads `exited`. Its `result` has the branch, and the pull request link when there is one.
-Report it to Dylan, then `ds9t rm ds9-shop-p2m7d --cloud --json`.
+Later, `ds9t agent status ds9-shop-p2m7d 20261128t104100z-c3d4 --cloud --json` reads `exited`, with the branch in its `result` and `"sessionId":"9a1e..."`.
+When Dylan is back, the sandbox moves back to the laptop, and a short run pushes and opens the pull request:
+
+```
+ds9t move ds9-shop-p2m7d --to local --no-backup --json
+  -> {"name":"ds9-shop-p2m7d","to":"local","warnings":["not backed up before the move, as asked"],...}
+ds9t agent ds9-shop-p2m7d --resume 9a1e... "Push the branch ds9/fix-date-test and open a pull request with gh. End with the pull request link." --detach --json
+  -> {"run":"20261128t180200z-e5f6","box":"ds9-shop-p2m7d","where":"local"}
+```
+
+When `ds9t agent status ds9-shop-p2m7d 20261128t180200z-e5f6 --json` reads `exited`, its `result` has the pull request link.
+Report it to Dylan, then `ds9t rm ds9-shop-p2m7d --json`.
