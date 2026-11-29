@@ -1148,3 +1148,23 @@ detail.
 | The sweep removes a stopped copy whose name runs on the other side. | Only when the stopped copy was made before the running one, and both are an hour old; checked again just before the removal. A stopped copy that is newer, or a pair with a missing time, gets no action and a warning. | Whole-branch review: after a move to the laptop that left its cloud source running, the idle laptop arrival reads `stopped` and was taken for the source. |
 | Nothing about input to a cloud sandbox. | A command given stdin in a cloud sandbox runs through `sbx --cloud exec -i` on the laptop. `createCloud` alone refuses it. | The API's run takes no stdin. The tailnet login after a move to the cloud needs it. |
 | A move stops running processes. | The move lists the runs that were going, with each agent run's session id, and `ds9 move` prints the command that resumes each. A ttl is refused on a move to the laptop. | The caller needs the session id to go on. |
+
+**Answered by Dylan on 2026-11-29,** after the agent and move build:
+
+1. **Step 3 is merged to `main` and pushed.**
+2. **Closing the laptop during a cloud run works.** Dylan checked it by
+   hand. See `docs/spikes.md`.
+3. **A sandbox moved to the cloud can't push. Look for a way to give it a
+   GitHub token.** This is the next piece of work. Until it is done,
+   `ds9 move --no-backup` and the skill's "commit, don't push" stand.
+4. **A run stays within 24 hours for now.** `--on-timeout restart` is not
+   used.
+5. **The sweep keeps its rule for a move's source:** it removes a stopped
+   copy that is older than its running twin, both an hour old.
+6. **A move removes a far copy only when it is stopped and older.** That
+   stays, with `--local` on every command that takes `--cloud`.
+7. **A command that starts a long process:** not decided. Dylan asked for
+   more information.
+8. **The hourly sweep job is not installed yet.** That is Dylan's to run.
+9. **The calls made while building stand,** and so does the list left for
+   later.

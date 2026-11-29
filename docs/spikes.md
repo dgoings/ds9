@@ -1787,14 +1787,17 @@ was left on either side.
   read). In a cloud sandbox made with `--secret github` this was not
   measured.
 
+### Checked by Dylan (2026-11-29)
+
+- **Closing the laptop during a cloud run works.** The session that ran the
+  checks above runs on the laptop, so it could not sleep it. Dylan did it by
+  hand: `ds9 agent <box> "<a task of about three minutes>" --cloud --detach`,
+  the laptop asleep for five minutes, then
+  `ds9 agent attach <box> <run> --cloud` after waking it. He reported that it
+  worked. Only his word was recorded, not the output.
+
 ### Not tested
 
-- **Closing the laptop during a cloud run.** The session that ran these
-  checks runs on the laptop, so it can't sleep it. This is for Dylan: start
-  `ds9 agent <box> "<a task of about three minutes>" --cloud --detach`,
-  sleep the laptop for five minutes, wake it, and run
-  `ds9 agent attach <box> <run> --cloud`. It should print the result and
-  the session id.
 - A run that reaches the 24-hour ceiling, and whether a sandbox started
   after it gets a new limit.
 

@@ -1485,3 +1485,14 @@ Checked live on 2026-11-28, and all three held: a cloud `box.start` writes
 `meta.json` into the run folder, whose mode is 0700; `sbx --cloud exec -i`
 passes stdin; after a move to the laptop the cloud source is gone within
 three minutes.
+
+### After Dylan's answers of 2026-11-29
+
+Nothing in the code changed. The branch was merged to `main` and pushed.
+Dylan checked by hand that a cloud run goes on while the laptop sleeps. The
+sweep's rule for a move's source, the far-copy rule of a move and the calls
+listed above all stand. A run stays within 24 hours. Two things are open:
+a way to give a sandbox moved to the cloud a GitHub token, which is the
+next piece of work, and whether the command line gets a command that starts
+a long process. The hourly sweep job is not installed. The spec's "Changes
+from the build" has the same list.
