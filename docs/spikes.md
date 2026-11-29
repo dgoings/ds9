@@ -1873,3 +1873,44 @@ Not tested:
 
 Left behind and removed: both sandboxes, the snapshot, and the cloud template
 `moved-ds9-live-s11ab-efa4edeb`.
+
+### After Dylan stored the secret (2026-11-29, later)
+
+Dylan ran `gh auth token | sbx --cloud secret set github`. The same script,
+more stages. Of `gh` and `git` only the exit codes were read.
+
+- **The stored secret's display name is `docker-sbx:github`.** Its service
+  type is `github` and its type is `token`. `ds9 create --cloud --secret
+  github` looks for a display name equal to `github` (read in
+  `src/cloud/backend.ts`), so it would not find it.
+- **A sandbox the API makes with that secret is signed in.** `gh auth
+  status` 0, `gh api user` 0. Its features list the secret.
+- **A sandbox the API makes with no secret is signed out.** 1 and 4.
+- **A sandbox moved to the cloud is signed in, with nothing done to it.**
+  Two sandboxes, `ds9-live-s11cd` and `ds9-live-s11ef`, each moved with `ds9
+  move --to cloud`: `gh auth status` 0 and `gh api user` 0 in both. In the
+  second, which held a clone of a private repo: `git ls-remote origin` 0, and
+  `git push --dry-run origin <a new branch>` 0. Their features list no stored
+  secret. Earlier the same day, before the secret was stored, the same steps
+  gave 1 and 4. So `sbx move` gives the arrival the cloud store's secrets, as
+  its help says ("the destination picks its own secrets"), and the reason a
+  moved sandbox could not push was that the cloud store had no GitHub secret.
+- **The snapshot route works with the GitHub secret too.** Snapshot 19
+  seconds, new sandbox 3 seconds, `gh` 0 and 0, the one session transcript
+  still there. The first arrival was removed in 1 second, and the API renamed
+  the new sandbox to the old name. It is not needed, since a move already
+  ends signed in.
+
+So nothing is built on snapshots. What changes: `--secret github` has to find
+a secret by its service type, the move says when the cloud store has no
+GitHub secret, and the docs and the skill stop saying a moved sandbox can't
+push.
+
+Not tested: a real push from a moved sandbox (a dry run only, so nothing was
+written to GitHub). A moved sandbox's `gh` while the laptop is asleep. A
+sandbox started from a snapshot whose own sandbox is gone. A move back to the
+laptop from a sandbox started from a snapshot.
+
+Left behind and removed: every `ds9-live-s11*` sandbox, both snapshots, and
+the cloud templates `moved-ds9-live-s11cd-e82c4534` and
+`moved-ds9-live-s11ef-ee0eea36`.
