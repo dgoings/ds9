@@ -1448,6 +1448,39 @@ Task 12:
   matches the Python sweep's shape, so the `ds9t` sweep skips it. (Fixed
   after the whole-branch review, F9.)
 
+Task 13:
+- The cloud renewal live test needs the model to really run `sleep 90`. A
+  `box.start` sleep beside it would make it independent of the model.
+- `sdkApi.spawn` sending the label to the SDK has no unit test. The live
+  suite covers it.
+
+From the whole-branch review, not fixed:
+- Reading a run's record has no time limit. When a cloud sandbox stops while
+  `wait` or `attach` is going, they end with `The endpoint is not ready`
+  rather than `lost`.
+- Cloud polling is heavy. Each cloud command lists every sandbox first, and
+  following a run makes two commands every half second.
+- `Box.info` is never refreshed. In the library, `box.resume()` then
+  `box.agent()` on the same cloud `Box` is refused as stopped.
+- The stored-sign-in check treats a failing `sbx secret ls` as "no sign-in".
+- The sweep says nothing about a name of the Python shape. `ds9 sweep
+  --dry-run` prints `nothing to sweep` for `ds9-fix-auth`, which is then
+  never renewed.
+- A sweep that can't read the Docker credentials sweeps the laptop only. The
+  reviewer would have it skip removals too.
+- A stopped cloud sandbox's 72 hours count from its creation. One made more
+  than 72 hours ago is removed, after a backup, the hour after it stops.
+- One failed listing while a move looks for the arrival ends the move with a
+  copy on each side. The arrival may then be running with its rules not put
+  back, and the sweep removes the laptop source an hour later. The files are
+  in the arrival.
+- When starting the arrival fails, stopping it can fail too, and the text
+  then says the new copy "could not be stopped" though it is stopped.
+- The arrived-open refusal carries no cause. `olderThan` is written twice
+  (`move.ts`, `sweep.ts`).
+- The tailnet layer across a move to the cloud has no test, live or unit.
+- A run that reaches the 24-hour ceiling was not tested.
+
 Checked live on 2026-11-28, and all three held: a cloud `box.start` writes
 `meta.json` into the run folder, whose mode is 0700; `sbx --cloud exec -i`
 passes stdin; after a move to the laptop the cloud source is gone within
