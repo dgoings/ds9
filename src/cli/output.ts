@@ -95,12 +95,12 @@ export function stoppedLine(report: MoveReport, run: MoveReport["interrupted"][n
 }
 
 const SWEEP_WORDS: Record<SweepAction["kind"], string> = {
-  renew: "renew", stop: "stop", remove: "remove", "remove-source": "remove move source", "remove-template": "remove move template",
+  renew: "renew", stop: "stop", remove: "remove", "remove-source": "remove move source", "remove-template": "remove move template", upkeep: "",
 };
 
 export function sweepText(result: SweepResult, dryRun: boolean): string {
   if (result.actions.length === 0 && result.warnings.length === 0) return "nothing to sweep\n";
-  return result.actions.map(a => `${dryRun ? "[dry run] " : ""}${SWEEP_WORDS[a.kind]} ${a.name}: ${a.reason}${a.error === undefined ? "" : ` FAILED: ${a.error}`}\n`).join("") +
+  return result.actions.map(a => `${dryRun ? "[dry run] " : ""}${a.kind === "upkeep" ? a.reason : `${SWEEP_WORDS[a.kind]} ${a.name}: ${a.reason}`}${a.error === undefined ? "" : ` FAILED: ${a.error}`}\n`).join("") +
     result.warnings.map(w => `warning: ${w}\n`).join("");
 }
 

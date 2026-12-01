@@ -27,9 +27,14 @@ export interface RunOutcome {
 // An optional add-on to a sandbox. Each layer decides for itself whether a sandbox is its own: DS9 keeps no record of it.
 export interface Layer {
   kits?: string[];                                              // kit folders a local create adds
+  needs?: string[];                                             // layers chosen with this one, and set up before it
   created?(box: Box): Promise<string[]>;                        // the last step of create. Its strings are warnings. A throw fails the create, which removes the sandbox.
   moved?(box: Box): Promise<string[]>;                          // on the arrival of a move
   removed?(info: BoxInfo, twin: boolean): Promise<string[]>;    // after a removal. twin: a sandbox of that name may still be on the other side.
+  // What is going on in a sandbox that DS9's own runs don't show. Undefined: nothing of this layer's is in it.
+  activity?(box: Box): Promise<{ running: boolean; last?: string } | undefined>;
+  // Hourly care of a running sandbox. The strings say what was done, or with dryRun what would be.
+  upkeep?(box: Box, opts: { now: Date; dryRun: boolean }): Promise<string[]>;
 }
 
 export interface Deps {
@@ -54,6 +59,8 @@ export interface Ds9 {
   saveNetwork(box: Box, dir: string): Promise<{ added: string[] }>;
   // Renews, stops and removes sandboxes by the rules in src/local/sweep.ts. Only an entry on a laptop with sbx has one.
   sweep(opts?: { dryRun?: boolean }): Promise<SweepResult>;
+  // The registered layers, for the sweep.
+  layers: Record<string, Layer>;
 }
 
 const REPO = /^[\w.-]+\/[\w.-]+$/;
@@ -173,19 +180,28 @@ export function makeDs9(deps: Deps): Ds9 {
     if (options.upload !== undefined && deps.snapshot === undefined) {
       throw new Ds9Error("upload", "this entry can't read a local folder");
     }
-    const chosen: [string, Layer][] = (options.layers ?? []).map(x => {
+    // Each chosen layer after the ones it needs, each once.
+    const chosen: [string, Layer][] = [];
+    const seen = new Set<string>();
+    const add = (x: string, by?: string): void => {
+      if (chosen.some(([y]) => y === x)) return;
       const layer = Object.hasOwn(layers, x) ? layers[x] : undefined;
-      if (layer === undefined) throw new Ds9Error("create", `no layer named ${x}`);
+      if (layer === undefined) throw new Ds9Error("create", by === undefined ? `no layer named ${x}` : `the ${by} layer needs the ${x} layer, which isn't set up`);
       if (where === "cloud" && (layer.kits ?? []).length > 0) {
         throw new Ds9Error("create", `the ${x} layer needs a kit, and a cloud create can't take kits yet. Create it on the laptop and move it: ds9 move ${options.name ?? "<name>"} --to cloud`);
       }
-      return [x, layer];
-    });
+      seen.add(x);
+      for (const n of layer.needs ?? []) if (!seen.has(n)) add(n, x);
+      chosen.push([x, layer]);
+    };
+    for (const x of options.layers ?? []) add(x);
 
     // Set once the backend is asked to make the sandbox: from then on an interrupt removes it.
     let made: string | undefined;
     // Set when the backend's create rejected: after an interrupt, whether anything is this call's to remove is then checked.
     let createFailed = false;
+    // What the backend made, once it did.
+    let madeInfo: BoxInfo | undefined;
     // One removal however many paths ask for it: a step's own cleanup and the interrupt's share it.
     let removal: Promise<boolean> | undefined;
     const discard = (): Promise<boolean> => (removal ??= removeSure(() => backend.remove(made!), backend, made!));
@@ -255,6 +271,7 @@ export function makeDs9(deps: Deps): Ds9 {
       made = name;
       let info: BoxInfo;
       try { info = await backend.create(spec); } catch (e) { createFailed = true; throw e; }
+      madeInfo = info;
       if (aborted(signal)) throw new Stop();
       if (network === "open" && info.network === "restricted") {
         warnings.push(`asked for an open network, but the Docker account's default policy isn't Open, so ${name} is restricted`);
@@ -286,11 +303,37 @@ export function makeDs9(deps: Deps): Ds9 {
       }
       return sandbox;
     } catch (e) {
-      if (!aborted(signal)) throw e;
+      if (!aborted(signal)) throw await withLeft(e, await toldLayers());
       if (made === undefined) throw notMade();
       if (createFailed) await whoseIsIt(backend, made, options.name !== undefined);
-      throw interrupted(made, keep ? false : await discard());
+      const gone = keep ? false : await discard();
+      const left = await toldLayers();
+      const error = interrupted(made, gone);
+      throw left.length === 0 ? error : new Ds9Error(error.step, error.message, { leftBehind: [...error.leftBehind, ...left] });
     }
+
+    // Once the sandbox was made and has been removed, each chosen layer hears of it, once.
+    // What it returns, or its failure, is what it left behind.
+    async function toldLayers(): Promise<string[]> {
+      if (madeInfo === undefined || removal === undefined || !(await removal)) return [];
+      const left: string[] = [];
+      for (const [x, layer] of chosen) {
+        if (layer.removed === undefined) continue;
+        try { left.push(...await layer.removed(madeInfo, false)); } catch (err) {
+          left.push(`the ${x} layer failed after ${madeInfo.name} was removed: ${reason(err)}`);
+        }
+      }
+      return left;
+    }
+  }
+
+  // The error, with more added to what it left behind.
+  function withLeft(e: unknown, more: string[]): unknown {
+    if (more.length === 0) return e;
+    if (e instanceof Ds9Error) {
+      return new Ds9Error(e.step, e.message, { ...(e.command === undefined ? {} : { command: e.command }), leftBehind: [...e.leftBehind, ...more], cause: e.cause });
+    }
+    return new Ds9Error("create", reason(e), { leftBehind: more, cause: e });
   }
 
   // After an interrupted create that rejected: returns when the sandbox is this call's to clean up, else throws.
@@ -425,6 +468,7 @@ export function makeDs9(deps: Deps): Ds9 {
   return {
     create, get, list, run,
     async sweep() { throw new Ds9Error("sweep", "a sweep runs on a laptop with sbx"); },
+    layers,
     async saveNetwork(box, dir) {
       if (deps.saveAllow === undefined) throw new Ds9Error("save", "this entry can't write a project file");
       const { added } = await deps.saveAllow(dir, (await box.network.reached()).map(e => e.host));

@@ -153,14 +153,47 @@ export function makeSweeper(deps: { ds9: Ds9; runner: Runner; home: string; now?
     }
   }
 
+  // DS9's own runs, and what each layer says is going on. Running if any says so, and the latest time of them all.
   async function runsOf(b: BoxInfo): Promise<Activity> {
     try {
       const box = await deps.ds9.get(b.name, b.where);
-      return await activity({ exec: (argv, opts) => box.exec(argv, opts), runs: RUNS });
+      const seen = [await activity({ exec: (argv, opts) => box.exec(argv, opts), runs: RUNS })];
+      for (const [x, layer] of Object.entries(deps.ds9.layers)) {
+        if (layer.activity === undefined) continue;
+        try {
+          const a = await layer.activity(box);
+          if (a !== undefined) seen.push(a);
+        } catch (e) { return { unknown: `the ${x} layer: ${reason(e)}` }; }
+      }
+      const times = seen.flatMap(a => (a.last === undefined ? [] : [a.last])).filter(t => !Number.isNaN(Date.parse(t)));
+      const last = times.sort((p, q) => Date.parse(q) - Date.parse(p))[0];
+      return { running: seen.some(a => a.running), ...(last === undefined ? {} : { last }) };
     } catch (e) { return { unknown: reason(e) }; }
   }
 
-  async function gather(now: Date): Promise<{ plan: ReturnType<typeof planSweep>; templates: Template[]; warnings: string[] }> {
+  // Each layer's upkeep for the running sandboxes the actions did not stop or remove.
+  async function upkeep(running: BoxInfo[], done: SweepAction[], now: Date, dryRun: boolean): Promise<{ actions: SweepAction[]; warnings: string[] }> {
+    const actions: SweepAction[] = [];
+    const warnings: string[] = [];
+    const layers = Object.entries(deps.ds9.layers).filter(([, l]) => l.upkeep !== undefined);
+    if (layers.length === 0) return { actions, warnings };
+    const gone = (b: BoxInfo): boolean => done.some(a => a.name === b.name && a.where === b.where && ["stop", "remove", "remove-source"].includes(a.kind) && a.done !== false);
+    for (const b of running.filter(x => inScope(x.name) && x.status === "running" && !gone(x))) {
+      try {
+        const box = await deps.ds9.get(b.name, b.where);
+        for (const [x, layer] of layers) {
+          try {
+            for (const s of await layer.upkeep!(box, { now, dryRun })) {
+              actions.push({ kind: "upkeep", name: b.name, where: b.where, reason: s, ...(dryRun ? {} : { done: true }) });
+            }
+          } catch (e) { warnings.push(`${b.name}: the ${x} layer's upkeep failed: ${reason(e)}`); }
+        }
+      } catch (e) { warnings.push(`${b.name}: no upkeep: ${reason(e)}`); }
+    }
+    return { actions, warnings };
+  }
+
+  async function gather(now: Date): Promise<{ plan: ReturnType<typeof planSweep>; templates: Template[]; warnings: string[]; boxes: BoxInfo[] }> {
     const { local, cloud } = await sides();
     const twinRunning = (b: BoxInfo): boolean => (b.where === "local" ? cloud ?? [] : local).some(x => x.name === b.name && x.status === "running");
     const seen: SweepState["activity"] = {};
@@ -174,7 +207,7 @@ export function makeSweeper(deps: { ds9: Ds9; runner: Runner; home: string; now?
         warnings.push(`could not list ${where} templates (${reason(e)}); move templates there were not swept`);
       }
     }
-    return { plan: planSweep({ local, cloud, activity: seen, templates }, now), templates, warnings };
+    return { plan: planSweep({ local, cloud, activity: seen, templates }, now), templates, warnings, boxes: [...local, ...(cloud ?? [])] };
   }
 
   // One action, after listing again: a sandbox that is gone, or whose status is not the one that was planned for, is skipped.
@@ -213,14 +246,16 @@ export function makeSweeper(deps: { ds9: Ds9; runner: Runner; home: string; now?
   return async (opts = {}) => {
     if (opts.dryRun === true) {
       const g = await gather(clock());
-      return { actions: g.plan.actions, warnings: [...g.warnings, ...g.plan.warnings] };
+      const care = await upkeep(g.boxes, g.plan.actions, clock(), true);
+      return { actions: [...g.plan.actions, ...care.actions], warnings: [...g.warnings, ...g.plan.warnings, ...care.warnings] };
     }
     if (!takeLock(lockPath, deps.pid ?? process.pid, deps.alive ?? isAlive)) return { actions: [], warnings: ["another sweep is running"], locked: true };
     try {
       const g = await gather(clock());
       const actions: SweepAction[] = [];
       for (const a of g.plan.actions) actions.push(await perform(a, g.templates));
-      return { actions, warnings: [...g.warnings, ...g.plan.warnings] };
+      const care = await upkeep(g.boxes, actions, clock(), false);
+      return { actions: [...actions, ...care.actions], warnings: [...g.warnings, ...g.plan.warnings, ...care.warnings] };
     } finally {
       rmSync(lockPath, { force: true });
     }

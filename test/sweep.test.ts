@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Box } from "../src/box.ts";
-import { makeDs9, type Ds9 } from "../src/core.ts";
+import { makeDs9, type Ds9, type Layer } from "../src/core.ts";
 import { Ds9Error } from "../src/errors.ts";
 import { LIMITS, makeSweeper, planSweep, PYTHON_WORKER, type SweepState } from "../src/local/sweep.ts";
 import type { Template } from "../src/local/templates.ts";
@@ -197,6 +197,7 @@ class World {
   renewFails: Record<string, Error> = {};
   calls: string[] = [];
   execed: [string, string[], { cwd?: string } | undefined][] = [];
+  layers: Record<string, Layer> = {};
   afterPlan: (() => void) | undefined;
   duringList: (() => void) | undefined;
 
@@ -208,6 +209,7 @@ class World {
   }
 
   ds9: Ds9 = {
+    layers: undefined as never,
     list: async (o?: { where?: Where }) => { this.duringList?.(); return { boxes: this.side(o!.where!).map(b => ({ ...b })), warnings: [] }; },
     get: async (name: string, where?: Where) => {
       const info = this.side(where!).find(b => b.name === name);
@@ -215,6 +217,8 @@ class World {
       return this.box({ ...info });
     },
   } as unknown as Ds9;
+
+  constructor() { Object.defineProperty(this.ds9, "layers", { get: () => this.layers }); }
 
   private box(info: BoxInfo): Box {
     const set = (status: BoxInfo["status"]): void => { for (const b of this.side(info.where)) if (b.name === info.name) b.status = status; };
@@ -443,4 +447,63 @@ test("a renewal asks for 8 hours, and a refused one fails alone", async () => {
 });
 test("a library without a laptop has no sweep", async () => {
   await assert.rejects(makeDs9({}).sweep(), (e: Ds9Error) => e.step === "sweep" && e.message === "a sweep runs on a laptop with sbx");
+});
+
+// ---- layers
+
+test("a layer's activity keeps an idle-looking sandbox running", async () => {
+  w.local = [local(NAME, "running", 5)];
+  w.layers = { t3: { activity: async () => ({ running: true }) } };
+  assert.deepEqual((await sweeper()()).actions, []);
+  assert.deepEqual(calls("stop"), []);
+});
+test("a layer's last activity counts toward idle", async () => {
+  w.local = [local(NAME, "running", 5)];
+  w.layers = { t3: { activity: async () => ({ running: false, last: at(1) }) } };
+  assert.deepEqual((await sweeper()()).actions, []);
+  w.layers = { t3: { activity: async () => ({ running: false, last: at(6) }) } };
+  assert.deepEqual((await sweeper()()).actions.map(a => a.kind), ["stop"]);
+  w.layers = { t3: { activity: async () => undefined } };
+  w.local = [local(NAME, "running", 5)];
+  assert.deepEqual((await sweeper()()).actions.map(a => a.kind), ["stop"]);
+});
+test("a layer whose activity throws makes it unknown", async () => {
+  w.local = [local(NAME, "running", 5)];
+  w.layers = { t3: { activity: async () => { throw new Error("t3 is down"); } } };
+  const r = await sweeper()();
+  assert.deepEqual(r.actions, []);
+  assert.deepEqual(r.warnings, [`${NAME}: not stopping it: could not read its runs (the t3 layer: t3 is down)`]);
+  assert.deepEqual(calls("stop"), []);
+});
+test("upkeep runs for running sandboxes the sweep left alone", async () => {
+  const other = "ds9-b-bbbbb";
+  w.local = [local(NAME, "running", 5), local(other, "running", 0.5), local("ds9-c-ccccc", "stopped", 1), local("not-ours", "running", 0.5)];
+  const seen: string[] = [];
+  w.layers = { t3: {
+    activity: async () => undefined,
+    upkeep: async (box, o) => { seen.push(`${box.info.name} ${o.dryRun} ${o.now.toISOString()}`); return ["restarted the app"]; },
+  } };
+  const r = await sweeper()();
+  assert.deepEqual(seen, [`${other} false ${now.toISOString()}`]);
+  assert.deepEqual(r.actions, [
+    { kind: "stop", name: NAME, where: "local", reason: "idle 5h (limit 4h)", done: true },
+    { kind: "upkeep", name: other, where: "local", reason: "restarted the app", done: true },
+  ]);
+});
+test("a dry run asks what upkeep would do", async () => {
+  w.local = [local(NAME, "running", 0.5)];
+  const seen: boolean[] = [];
+  w.layers = { t3: { upkeep: async (_b, o) => { seen.push(o.dryRun); return ["would restart the app"]; } } };
+  const r = await sweeper()({ dryRun: true });
+  assert.deepEqual(seen, [true]);
+  assert.deepEqual(r.actions, [{ kind: "upkeep", name: NAME, where: "local", reason: "would restart the app" }]);
+});
+test("an upkeep that throws is a warning", async () => {
+  w.local = [local(NAME, "running", 0.5), local("ds9-b-bbbbb", "running", 0.5)];
+  const seen: string[] = [];
+  w.layers = { t3: { upkeep: async b => { seen.push(b.info.name); if (b.info.name === NAME) throw new Error("no t3"); return ["ok"]; } } };
+  const r = await sweeper()();
+  assert.deepEqual(seen, [NAME, "ds9-b-bbbbb"]);
+  assert.deepEqual(r.actions.map(a => [a.kind, a.name]), [["upkeep", "ds9-b-bbbbb"]]);
+  assert.deepEqual(r.warnings, [`${NAME}: the t3 layer's upkeep failed: no t3`]);
 });

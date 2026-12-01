@@ -826,10 +826,10 @@ test("sweep prints one line per action, the failures and the warnings", async ()
   assert.deepEqual(t.ds9.sweeps, [{}]);
 });
 test("sweep names every kind of action", async () => {
-  const kinds = ["renew", "stop", "remove", "remove-source", "remove-template"] as const;
+  const kinds = ["renew", "stop", "remove", "remove-source", "remove-template", "upkeep"] as const;
   t.ds9.swept = { actions: kinds.map(kind => ({ kind, name: "ds9-a-aaaaa", where: "cloud" as const, reason: "r", done: true })), warnings: [] };
   await main(["sweep"], t);
-  assert.equal(t.out, "renew ds9-a-aaaaa: r\nstop ds9-a-aaaaa: r\nremove ds9-a-aaaaa: r\nremove move source ds9-a-aaaaa: r\nremove move template ds9-a-aaaaa: r\n");
+  assert.equal(t.out, "renew ds9-a-aaaaa: r\nstop ds9-a-aaaaa: r\nremove ds9-a-aaaaa: r\nremove move source ds9-a-aaaaa: r\nremove move template ds9-a-aaaaa: r\nr\n");
 });
 test("sweep --dry-run marks each line, and an empty sweep says so", async () => {
   t.ds9.swept = { actions: [{ kind: "stop", name: "ds9-a-aaaaa", where: "local", reason: "idle 5h (limit 4h)" }], warnings: [] };

@@ -19,6 +19,8 @@ export interface Ds9Options {
   docker?: { username: string; token: string }; runner?: Runner; cloudApi?: CloudApi;
   // The tailnet layer. The credentials are read only when a layer needs them.
   tailnet?: { credentials: () => Promise<TailscaleCredentials | undefined>; fetch?: typeof fetch };
+  // More layers, added after the built-in ones in this order.
+  layers?: Record<string, Layer>;
 }
 
 // This package's tailnet kit, from src/ or dist/.
@@ -67,7 +69,10 @@ export function createDs9(options: Ds9Options = {}): Ds9 {
       return execResult(r, name, argv, opts.timeoutMs, `sbx --cloud exec ${name} -- ${argv[0]}`);
     },
   });
-  const layers: Record<string, Layer> = options.tailnet === undefined ? {} : { tailnet: tailnetLayer({ api: tailnetApi(options.tailnet), kit: TAILNET_KIT }) };
+  const layers: Record<string, Layer> = {
+    ...(options.tailnet === undefined ? {} : { tailnet: tailnetLayer({ api: tailnetApi(options.tailnet), kit: TAILNET_KIT }) }),
+    ...options.layers,
+  };
   const moved = async (box: Box): Promise<string[]> => {
     const warnings: string[] = [];
     for (const layer of Object.values(layers)) if (layer.moved !== undefined) warnings.push(...await layer.moved(box));

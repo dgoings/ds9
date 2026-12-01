@@ -8,7 +8,7 @@ export interface BoxInfo {
   lastUsedAt?: string; // local only: sbx's last_used_at
 }
 export interface SweepAction {
-  kind: "renew" | "stop" | "remove" | "remove-source" | "remove-template"; name: string; where: Where; reason: string;
+  kind: "renew" | "stop" | "remove" | "remove-source" | "remove-template" | "upkeep"; name: string; where: Where; reason: string;
   done?: boolean; error?: string;
 }
 export interface SweepResult { actions: SweepAction[]; warnings: string[]; locked?: true }

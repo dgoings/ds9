@@ -99,3 +99,59 @@ test("a layer's warnings on removal are in the report, and the field is left out
   assert.deepEqual(await (await warns.get("ds9-a", "local")).remove({ force: true }),
     { name: "ds9-a", removed: true, backedUp: [], skipped: [], warnings: ["the tailnet node for ds9-a was not removed: 500"] });
 });
+
+// ---- needs, and a failed create
+
+const order = (): { heard: string[]; layers: Record<string, Layer> } => {
+  const seen: string[] = [];
+  return {
+    heard: seen,
+    layers: {
+      a: { needs: ["b"], kits: ["/kits/a"], created: async () => { seen.push("created a"); return []; } },
+      b: { kits: ["/kits/b"], created: async () => { seen.push("created b"); return []; } },
+    },
+  };
+};
+
+test("a layer's needs are set up first, once", async () => {
+  for (const chosen of [["a"], ["a", "b"], ["b", "a"]]) {
+    const o = order();
+    const l = new FakeBackend("local");
+    const made = makeDs9({ local: l, layers: o.layers });
+    await made.create({ where: "local", name: "ds9-a", layers: chosen });
+    assert.deepEqual(o.heard, ["created b", "created a"], chosen.join());
+    assert.deepEqual(createSpec(l).kits, ["/kits/b", "/kits/a"], chosen.join());
+  }
+});
+
+test("a needed layer that isn't registered refuses the create", async () => {
+  const d = makeDs9({ local, layers: { t3: { needs: ["tailnet"] } } });
+  await assert.rejects(d.create({ where: "local", name: "ds9-a", layers: ["t3"] }), (e: Ds9Error) =>
+    e.step === "create" && e.message === "the t3 layer needs the tailnet layer, which isn't set up");
+  assert.deepEqual(local.calls, []);
+});
+
+test("a create that fails after the sandbox was made tells the layers", async () => {
+  const told: string[] = [];
+  const d = makeDs9({ local, layers: {
+    a: { removed: async (i, twin) => { told.push(`a ${i.name} ${twin}`); return ["a left a thing"]; } },
+    b: {
+      created: async () => { throw new Ds9Error("b", "b broke"); },
+      removed: async (i, twin) => { told.push(`b ${i.name} ${twin}`); throw new Error("b could not clean up"); },
+    },
+  } });
+  await assert.rejects(d.create({ where: "local", name: "ds9-a", layers: ["a", "b"] }), (e: Ds9Error) =>
+    e.step === "b" && e.leftBehind.join("|") === "a left a thing|the b layer failed after ds9-a was removed: b could not clean up");
+  assert.deepEqual(told, ["a ds9-a false", "b ds9-a false"]);
+  assert.deepEqual(local.calls.filter(c => c[0] === "remove"), [["remove", "ds9-a"]]);
+});
+
+test("a create whose sandbox could not be removed runs no hook", async () => {
+  const told: string[] = [];
+  const d = makeDs9({ local, layers: {
+    b: { created: async () => { throw new Error("b broke"); }, removed: async i => { told.push(i.name); return []; } },
+  } });
+  local.fail.remove = new Error("busy");
+  await assert.rejects(d.create({ where: "local", name: "ds9-a", layers: ["b"] }), (e: Ds9Error) => e.leftBehind.join() === "ds9-a");
+  assert.deepEqual(told, []);
+});
