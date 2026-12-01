@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import type { Ds9, CreateOptions, RunOptions } from "../core.ts";
 import type { AgentMessage, AgentOptions, AgentRun } from "../agent.ts";
 import type { Box } from "../box.ts";
+import type { Proc, Signal } from "../runs.ts";
 import { Ds9Error } from "../errors.ts";
 import { newlyBlocked } from "../netlog.ts";
 import type { ExecOptions, NetworkEntry, Where } from "../types.ts";
@@ -14,7 +15,7 @@ import { serve as serveIt } from "../tailnet/layer.ts";
 import { parseDuration } from "../units.ts";
 import { claudeToken } from "./credentials.ts";
 import type { Io } from "./main.ts";
-import { boxTable, entryList, errorJson, lineBreak, moved, refusedLine, removed, stoppedLine, sweepJobText, sweepText, TRUNCATED, warningLine } from "./output.ts";
+import { boxTable, entryList, errorJson, lineBreak, moved, refusedLine, removed, runTable, stoppedLine, sweepJobText, sweepText, TRUNCATED, warningLine } from "./output.ts";
 
 export class UsageError extends Error {}
 
@@ -159,12 +160,26 @@ const run: Command = {
   },
 };
 
+const logsCommand = (name: string, run: string, w: Where): string => `ds9 logs ${name} ${run} ${sideFlag(w)}`;
+
 const exec: Command = {
-  options: { ...side, cwd: { type: "string" }, timeout: { type: "string" }, ...json },
+  options: { ...side, cwd: { type: "string" }, timeout: { type: "string" }, detach: { type: "boolean" }, ...json },
   plan: p => {
     const name = box(p);
     const cmd = command(p);
     const w = where(p.values);
+    if (flag(p.values, "detach")) {
+      if (str(p.values, "timeout") !== undefined) throw new UsageError("--timeout is for a command ds9 waits for");
+      const cwd = str(p.values, "cwd");
+      return async ds9 => {
+        const b = await ds9.get(name, w);
+        const proc = await b.start(cmd, cwd === undefined ? {} : { cwd });
+        const at = b.info.where;
+        out(p.io, p.values, { run: proc.id, box: name, where: at }, `Started ${proc.id} in ${name}. Read it: ${logsCommand(name, proc.id, at)}\n`);
+        warn(p.io, p.values, b.warnings);
+        return 0;
+      };
+    }
     const options: ExecOptions = {};
     const cwd = str(p.values, "cwd"); if (cwd !== undefined) options.cwd = cwd;
     const timeout = str(p.values, "timeout"); if (timeout !== undefined) options.timeoutMs = parseDuration(timeout);
@@ -427,6 +442,105 @@ const agent: Command = {
   },
 };
 
+// The sandbox name and the run: ds9 <command> <box> <run>.
+function boxAndRun(p: Parsed, form: string): [string, string] {
+  const [name, run, ...extra] = p.positionals;
+  if (name === undefined || run === undefined || extra.length > 0) throw new UsageError(`give a sandbox name and a run: ds9 ${form}`);
+  return [name, run];
+}
+
+const runs: Command = {
+  options: { ...side, ...json },
+  plan: p => {
+    const name = box(p);
+    const w = where(p.values);
+    return async ds9 => {
+      const b = await ds9.get(name, w);
+      const list = [];
+      for (const info of await b.processes()) {
+        const s = await (await b.process(info.id)).state();
+        list.push({
+          run: info.id, kind: info.kind, state: s.state, ...(s.state === "exited" ? { exitCode: s.exitCode } : {}),
+          startedAt: info.startedAt, argv: info.argv, ...(info.label === undefined ? {} : { label: info.label }),
+        });
+      }
+      out(p.io, p.values, { runs: list }, list.length === 0 ? `No runs in ${name}.\n` : runTable(list));
+      warn(p.io, p.values, b.warnings);
+      return 0;
+    };
+  },
+};
+
+const logs: Command = {
+  options: { ...side, ...json, stderr: { type: "boolean" }, follow: { type: "boolean" } },
+  plan: p => {
+    const [name, id] = boxAndRun(p, "logs <box> <run>");
+    const w = where(p.values);
+    const stream = flag(p.values, "stderr") ? "stderr" : "stdout";
+    const follow = flag(p.values, "follow");
+    const quiet = flag(p.values, "json");
+    return async ds9 => {
+      const b = await ds9.get(name, w);
+      const proc = await b.process(id);
+      const at = b.info.where;
+      const kept: Uint8Array[] = [];
+      const write = (data: Uint8Array): void => {
+        if (quiet) kept.push(data);
+        else if (p.io.stdoutBytes !== undefined) p.io.stdoutBytes(data);
+        else p.io.stdout(new TextDecoder().decode(data));
+      };
+      const signal = p.io.signal;
+      if (follow) {
+        for await (const data of proc.follow({ stream, ...(signal === undefined ? {} : { signal }) })) write(data);
+        if (signal?.aborted === true) {
+          const why = `stopped following. ${id} is still running in ${name}: ds9 logs ${name} ${id} --follow ${sideFlag(at)}`;
+          if (quiet) p.io.stdout(errorJson(new Ds9Error("interrupted", why)));
+          else p.io.stderr(`ds9: ${why}\n`);
+          return 130;
+        }
+      } else {
+        for (let from = 0; ;) {
+          const page = await proc.output({ stream, from });
+          if (page.data.length > 0) write(page.data);
+          if (page.end || page.data.length === 0) break;
+          from = page.next;
+        }
+      }
+      if (quiet) {
+        const s = await proc.state();
+        const all = new Uint8Array(kept.reduce((n, d) => n + d.length, 0));
+        let at0 = 0;
+        for (const d of kept) { all.set(d, at0); at0 += d.length; }
+        p.io.stdout(JSON.stringify({
+          run: id, box: name, where: at, stream, state: s.state, ...(s.state === "exited" ? { exitCode: s.exitCode } : {}),
+          output: new TextDecoder().decode(all),
+        }) + "\n");
+      }
+      warn(p.io, p.values, b.warnings);
+      return 0;
+    };
+  },
+};
+
+const SIGNALS = ["TERM", "KILL", "INT", "HUP"] as const satisfies readonly Signal[];
+
+const kill: Command = {
+  options: { ...side, ...json, signal: { type: "string" } },
+  plan: p => {
+    const [name, id] = boxAndRun(p, "kill <box> <run>");
+    const w = where(p.values);
+    const sig = oneOf(p.values, "signal", SIGNALS) ?? "TERM";
+    return async ds9 => {
+      const b = await ds9.get(name, w);
+      const proc: Proc = await b.process(id);
+      await proc.signal(sig);
+      out(p.io, p.values, { run: id, box: name, where: b.info.where, signal: sig }, `Sent ${sig} to ${id} in ${name}.\n`);
+      warn(p.io, p.values, b.warnings);
+      return 0;
+    };
+  },
+};
+
 // The sandbox is on the other side from --to.
 const move: Command = {
   options: { to: { type: "string" }, ttl: { type: "string" }, "no-backup": { type: "boolean" }, ...json },
@@ -499,4 +613,4 @@ const serve: Command = {
   },
 };
 
-export const commands: Record<string, Command> = { create, run, exec, ls, stop, start, rm, net, agent, move, sweep, serve };
+export const commands: Record<string, Command> = { create, run, exec, runs, logs, kill, ls, stop, start, rm, net, agent, move, sweep, serve };

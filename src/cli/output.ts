@@ -10,6 +10,10 @@ export const USAGE = `Usage: ds9 <command> [flags]
              [--restricted] [--allow HOST]... [--arch arm64|amd64] [--tailnet]
   ds9 run [create flags] [--keep] [--cwd DIR] [--timeout 90s] [--no-upload] -- <cmd>...
   ds9 exec <box> [--cloud|--local] [--cwd DIR] [--timeout 90s] -- <cmd>...
+  ds9 exec <box> --detach [--cloud|--local] [--cwd DIR] -- <cmd>...
+  ds9 runs <box> [--cloud|--local]
+  ds9 logs <box> <run> [--cloud|--local] [--stderr] [--follow]
+  ds9 kill <box> <run> [--cloud|--local] [--signal TERM|KILL|INT|HUP]
   ds9 ls
   ds9 stop <box> [--cloud|--local]
   ds9 start <box> [--cloud|--local]
@@ -98,6 +102,16 @@ export function sweepText(result: SweepResult, dryRun: boolean): string {
   if (result.actions.length === 0 && result.warnings.length === 0) return "nothing to sweep\n";
   return result.actions.map(a => `${dryRun ? "[dry run] " : ""}${SWEEP_WORDS[a.kind]} ${a.name}: ${a.reason}${a.error === undefined ? "" : ` FAILED: ${a.error}`}\n`).join("") +
     result.warnings.map(w => `warning: ${w}\n`).join("");
+}
+
+const RUN_STATES = (s: { state: string; exitCode?: number }): string => (s.state === "exited" ? `exited (${s.exitCode})` : s.state);
+
+// The runs of a sandbox, oldest first. The command is cut at 60 characters.
+export function runTable(runs: { run: string; kind: string; state: string; exitCode?: number; startedAt: string; argv: string[] }[]): string {
+  return table([
+    ["RUN", "KIND", "STATE", "STARTED", "COMMAND"],
+    ...runs.map(r => [r.run, r.kind, RUN_STATES(r), r.startedAt, r.argv.join(" ").slice(0, 60)]),
+  ]);
 }
 
 export function errorJson(e: Ds9Error): string {

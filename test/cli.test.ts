@@ -33,7 +33,41 @@ class FakeAgentRun {
   status = async (): Promise<AgentStatus> => this.ended;
 }
 
+// A long process a fake box hands out. `pages` are what output() returns in order, per stream.
+class FakeProc {
+  signals: string[] = [];
+  outputs: { stream?: string; from?: number }[] = [];
+  followed: { stream?: string; signal?: AbortSignal }[] = [];
+  stateNow: { state: "running" } | { state: "exited"; exitCode: number } | { state: "lost" } = { state: "running" };
+  pages: Record<string, Uint8Array[]> = { stdout: [], stderr: [] };
+  chunks: Uint8Array[] = [];
+  hang = false;
+  info: { id: string; kind: "process" | "agent"; label?: string; argv: string[]; cwd: string; startedAt: string };
+  constructor(id: string, argv: string[] = ["true"], kind: "process" | "agent" = "process") {
+    this.info = { id, kind, argv, cwd: "/w", startedAt: "2026-11-29T10:15:00.000Z" };
+  }
+  get id(): string { return this.info.id; }
+  state = async () => this.stateNow;
+  output = async (o: { stream?: string; from?: number } = {}) => {
+    this.outputs.push(o);
+    const pages = this.pages[o.stream ?? "stdout"]!;
+    const i = this.outputs.filter(x => (x.stream ?? "stdout") === (o.stream ?? "stdout")).length - 1;
+    const data = pages[i] ?? new Uint8Array();
+    return { data, next: (o.from ?? 0) + data.length, end: i >= pages.length - 1 };
+  };
+  async *follow(o: { stream?: string; signal?: AbortSignal } = {}): AsyncIterable<Uint8Array> {
+    this.followed.push(o);
+    for (const c of this.chunks) yield c;
+    if (this.hang && o.signal !== undefined) {
+      await new Promise<void>(done => { if (o.signal!.aborted) done(); else o.signal!.addEventListener("abort", () => done(), { once: true }); });
+    }
+  }
+  signal = async (sig: string) => { this.signals.push(sig); };
+}
+
 class FakeDs9 {
+  procs: FakeProc[] = [];
+  startedProcs: [string[], { cwd?: string } | undefined][] = [];
   agents: AgentOptions[] = [];
   agentRunIds: (string | undefined)[] = [];
   fakeRun = new FakeAgentRun();
@@ -73,6 +107,18 @@ class FakeDs9 {
         blocked: async () => { if (self.blockedFails) throw new Error("log unreadable"); return self.blockedAnswers.shift() ?? []; },
         allow: async (hosts: string[], opts?: { restart?: boolean }) => { self.allowed.push([hosts, opts]); },
       },
+      start: async (argv: string[], o?: { cwd?: string }) => {
+        self.startedProcs.push([argv, o]);
+        const p = new FakeProc("20261129t101500z-ab12", argv);
+        self.procs.push(p);
+        return p;
+      },
+      process: async (id: string) => {
+        const p = self.procs.find(x => x.id === id);
+        if (p === undefined) throw new Ds9Error("process", `no run ${id} in ${info.name}`);
+        return p;
+      },
+      processes: async () => self.procs.map(p => p.info),
       agent: async (o: AgentOptions) => { self.agents.push(o); return self.fakeRun; },
       agentRun: async (id?: string) => { self.agentRunIds.push(id); return self.fakeRun; },
       stop: async () => { self.stopped.push(info.name); self.status = "stopped"; },
@@ -906,4 +952,124 @@ test("rm prints the layers' warnings, and --json keeps them in the report", asyn
 test("the usage names create --tailnet and serve", () => {
   assert.match(USAGE, /\[--tailnet\]/);
   assert.match(USAGE, /\n {2}ds9 serve <box> <port> \[--cloud\|--local\]\n/);
+});
+
+const bytes = (s: string): Uint8Array => new TextEncoder().encode(s);
+const RUN = "20261129t101500z-ab12";
+// The bytes a command wrote, as the bin wiring would give them.
+function withBytes(): Uint8Array[] {
+  const got: Uint8Array[] = [];
+  t = { ...t, stdoutBytes: d => { got.push(d); } };
+  return got;
+}
+test("exec --detach starts a run and prints how to read it", async () => {
+  assert.equal(await main(["exec", "ds9-a", "--detach", "--cwd", "/srv", "--", "npm", "run", "dev"], t), 0);
+  assert.deepEqual(t.ds9.startedProcs, [[["npm", "run", "dev"], { cwd: "/srv" }]]);
+  assert.deepEqual(t.ds9.execed, []);
+  assert.equal(t.out, `Started ${RUN} in ds9-a. Read it: ds9 logs ds9-a ${RUN} --local\n`);
+});
+test("exec --detach --json prints the run", async () => {
+  await main(["exec", "ds9-a", "--detach", "--cloud", "--json", "--", "sleep", "9"], t);
+  assert.deepEqual(JSON.parse(t.out), { run: RUN, box: "ds9-a", where: "cloud" });
+  assert.deepEqual(t.ds9.startedProcs[0], [["sleep", "9"], {}]);
+});
+test("exec --detach with --timeout is a usage error", async () => {
+  assert.equal(await main(["exec", "ds9-a", "--detach", "--timeout", "5s", "--", "true"], t), 2);
+  assert.match(t.err, /^ds9: --timeout is for a command ds9 waits for\n/);
+  assert.deepEqual(t.ds9.startedProcs, []);
+});
+test("runs lists each run with its state", async () => {
+  const a = new FakeProc("20261129t100000z-aaaa", ["npm", "run", "dev"]); a.stateNow = { state: "running" };
+  const b = new FakeProc("20261129t100100z-bbbb", ["false"]); b.stateNow = { state: "exited", exitCode: 3 };
+  const c = new FakeProc("20261129t100200z-cccc", ["x".repeat(70)]); c.stateNow = { state: "lost" };
+  t.ds9.procs = [a, b, c];
+  assert.equal(await main(["runs", "ds9-a", "--cloud"], t), 0);
+  assert.deepEqual(t.ds9.got[0], ["ds9-a", "cloud"]);
+  assert.deepEqual(t.out.split("\n").map(l => l.split(/\s{2,}/)), [
+    ["RUN", "KIND", "STATE", "STARTED", "COMMAND"],
+    ["20261129t100000z-aaaa", "process", "running", "2026-11-29T10:15:00.000Z", "npm run dev"],
+    ["20261129t100100z-bbbb", "process", "exited (3)", "2026-11-29T10:15:00.000Z", "false"],
+    ["20261129t100200z-cccc", "process", "lost", "2026-11-29T10:15:00.000Z", "x".repeat(60)],
+    [""],
+  ]);
+  t.out = "";
+  await main(["runs", "ds9-a", "--json"], t);
+  assert.deepEqual(JSON.parse(t.out), { runs: [
+    { run: "20261129t100000z-aaaa", kind: "process", state: "running", startedAt: "2026-11-29T10:15:00.000Z", argv: ["npm", "run", "dev"] },
+    { run: "20261129t100100z-bbbb", kind: "process", state: "exited", exitCode: 3, startedAt: "2026-11-29T10:15:00.000Z", argv: ["false"] },
+    { run: "20261129t100200z-cccc", kind: "process", state: "lost", startedAt: "2026-11-29T10:15:00.000Z", argv: ["x".repeat(70)] },
+  ] });
+});
+test("runs with none says so", async () => {
+  await main(["runs", "ds9-a"], t);
+  assert.equal(t.out, "No runs in ds9-a.\n");
+  t.out = "";
+  await main(["runs", "ds9-a", "--json"], t);
+  assert.deepEqual(JSON.parse(t.out), { runs: [] });
+});
+test("logs prints every page in order", async () => {
+  const p = new FakeProc(RUN); p.pages.stdout = [bytes("one "), bytes("two "), bytes("three\n")];
+  t.ds9.procs = [p];
+  assert.equal(await main(["logs", "ds9-a", RUN], t), 0);
+  assert.equal(t.out, "one two three\n");
+  assert.deepEqual(p.outputs, [{ stream: "stdout", from: 0 }, { stream: "stdout", from: 4 }, { stream: "stdout", from: 8 }]);
+});
+test("logs passes bytes through unchanged", async () => {
+  const p = new FakeProc(RUN); p.pages.stdout = [new Uint8Array([0xff, 0xfe])];
+  t.ds9.procs = [p];
+  const got = withBytes();
+  await main(["logs", "ds9-a", RUN], t);
+  assert.deepEqual(got, [new Uint8Array([0xff, 0xfe])]);
+  assert.equal(t.out, "");
+});
+test("logs --stderr reads the other stream", async () => {
+  const p = new FakeProc(RUN); p.pages.stderr = [bytes("bad\n")]; p.pages.stdout = [bytes("good\n")];
+  t.ds9.procs = [p];
+  await main(["logs", "ds9-a", RUN, "--stderr"], t);
+  assert.equal(t.out, "bad\n");
+  assert.equal(p.outputs[0]!.stream, "stderr");
+});
+test("logs --follow ends when the run does, and --json prints one line", async () => {
+  const p = new FakeProc(RUN); p.chunks = [bytes("a"), bytes("b\n")]; p.stateNow = { state: "exited", exitCode: 5 };
+  t.ds9.procs = [p];
+  assert.equal(await main(["logs", "ds9-a", RUN, "--follow"], t), 0);
+  assert.equal(t.out, "ab\n");
+  t.out = "";
+  assert.equal(await main(["logs", "ds9-a", RUN, "--follow", "--json", "--cloud"], t), 0);
+  assert.deepEqual(JSON.parse(t.out), { run: RUN, box: "ds9-a", where: "cloud", stream: "stdout", state: "exited", exitCode: 5, output: "ab\n" });
+  assert.equal(t.out.trim().includes("\n"), false);
+  t.out = "";
+  p.pages.stdout = [bytes("plain\n")]; p.stateNow = { state: "running" };
+  await main(["logs", "ds9-a", RUN, "--json"], t);
+  assert.deepEqual(JSON.parse(t.out), { run: RUN, box: "ds9-a", where: "local", stream: "stdout", state: "running", output: "plain\n" });
+});
+test("logs --follow on Ctrl-C exits 130 and leaves the run", async () => {
+  const p = new FakeProc(RUN); p.hang = true; p.chunks = [bytes("x")];
+  t.ds9.procs = [p];
+  const controller = new AbortController();
+  const done = main(["logs", "ds9-a", RUN, "--follow"], { ...t, signal: controller.signal });
+  await new Promise(r => setImmediate(r));
+  controller.abort();
+  assert.equal(await done, 130);
+  assert.equal(t.err, `ds9: stopped following. ${RUN} is still running in ds9-a: ds9 logs ds9-a ${RUN} --follow --local\n`);
+  assert.deepEqual(p.signals, []);
+  assert.equal(p.followed[0]!.signal, controller.signal);
+});
+test("kill sends TERM by default and the signal given", async () => {
+  const p = new FakeProc(RUN); t.ds9.procs = [p];
+  assert.equal(await main(["kill", "ds9-a", RUN], t), 0);
+  assert.equal(t.out, `Sent TERM to ${RUN} in ds9-a.\n`);
+  t.out = "";
+  assert.equal(await main(["kill", "ds9-a", RUN, "--signal", "KILL", "--json", "--cloud"], t), 0);
+  assert.deepEqual(JSON.parse(t.out), { run: RUN, box: "ds9-a", where: "cloud", signal: "KILL" });
+  assert.deepEqual(p.signals, ["TERM", "KILL"]);
+  assert.equal(await main(["kill", "ds9-a", RUN, "--signal", "NOPE"], t), 2);
+  assert.deepEqual(p.signals, ["TERM", "KILL"]);
+});
+test("logs joins the interrupt handler", () => { assert.equal(interruptible("logs"), true); });
+test("usage lists the four forms", () => {
+  assert.match(USAGE, /\n {2}ds9 exec <box> --detach \[--cloud\|--local\] \[--cwd DIR\] -- <cmd>\.\.\.\n/);
+  assert.match(USAGE, /\n {2}ds9 runs <box> \[--cloud\|--local\]\n/);
+  assert.match(USAGE, /\n {2}ds9 logs <box> <run> \[--cloud\|--local\] \[--stderr\] \[--follow\]\n/);
+  assert.match(USAGE, /\n {2}ds9 kill <box> <run> \[--cloud\|--local\] \[--signal TERM\|KILL\|INT\|HUP\]\n/);
 });
