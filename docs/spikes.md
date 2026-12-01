@@ -2047,3 +2047,18 @@ Not measured: whether the laptop process that holds a service run keeps
 Docker's idle clock fresh. A T3 sandbox moved back to the laptop after the
 laptop restarts: the runs are gone then, and `ds9 start` starts them again
 (unit-tested only).
+
+## The live suite after the rename and the final review (2026-12-01)
+
+`npm run test:live` on `ds9/t3-layer`, twice. Once after the Python code was
+removed and `ds9t` became `ds9` (kits at `kits/`, five-character names). Once
+more after the fixes from the whole-branch review. Both runs: 25 of 25 passed,
+in about 20 minutes.
+
+Nothing named `ds9-live-` was left after either run: no sandbox, no template
+on either side, no T3 link.
+
+The review's fixes are unit-tested, not measured live: `ds9 start --cloud`
+starting a layer's daemon, the wider laptop test for a repo's `allow` list,
+the warning that names a repo's kits, and the quiet `rm` and upkeep when
+Tailscale or the T3 CLI is down.
