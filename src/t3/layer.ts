@@ -9,8 +9,8 @@ import { environmentsAt, hasT3, link, NO_T3_CLI, T3_PORT, workerUrl } from "./li
 import type { T3 } from "./t3.ts";
 
 export const T3_FILE = "/home/agent/.ds9/t3.json"; // { "projectId": "<uuid>" }
-export const RESUME_MESSAGE =
-  "This sandbox just moved from local to cloud. Running processes were stopped; "
+export const resumeMessage = (where: "local" | "cloud"): string =>
+  `This sandbox just moved to ${where === "cloud" ? "the cloud" : "the laptop"}. Running processes were stopped; `
   + "restart anything you need (dev servers, watchers) and carry on where you left off.";
 export const RENEW_WITHIN_DAYS = 7;
 
@@ -47,11 +47,12 @@ export function t3Layer(deps: {
   // Asks the URL from the laptop every 3 seconds until it answers 200.
   async function answering(url: string): Promise<void> {
     const argv = ["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", "5", `${url}/`];
-    for (let waited = 0; ; waited += POLL_EVERY_MS) {
+    const end = now().getTime() + POLL_FOR_MS;
+    for (;;) {
       let code = "";
       try { code = (await deps.runner(argv)).stdout.trim(); } catch { code = ""; }
       if (code === "200") return;
-      if (waited >= POLL_FOR_MS) {
+      if (now().getTime() >= end) {
         throw new Ds9Error("t3", `timed out after ${POLL_FOR_MS / 1000}s waiting for T3 at ${url}`, { command: argv.join(" ") });
       }
       await sleep(POLL_EVERY_MS);
@@ -158,7 +159,7 @@ export function t3Layer(deps: {
         const updated = typeof row["updatedAt"] === "string" ? Date.parse(row["updatedAt"]) : NaN;
         if (typeof threadId !== "string" || threadId === "" || row["archived"] || Number.isNaN(updated) || updated < since) continue;
         try {
-          const r = await box.exec(["t3", "thread", "send", threadId, "-"], { input: RESUME_MESSAGE });
+          const r = await box.exec(["t3", "thread", "send", threadId, "-"], { input: resumeMessage(box.info.where) });
           if (r.exitCode !== 0) throw new Error(detail(r));
         } catch (e) {
           warnings.push(`could not send the resume message to thread ${threadId} in ${name}: ${reason(e)}`);
@@ -210,7 +211,7 @@ export function t3Layer(deps: {
       if (expires === -Infinity) return [];
       const left = expires - at.getTime();
       if (left > RENEW_WITHIN_DAYS * DAY_MS) return [];
-      const when = left > 0 ? `it expires in ${Math.floor(left / DAY_MS)}d` : `it expired ${span(-left)} ago`;
+      const when = left > 0 ? `it expires in ${span(left)}` : `it expired ${span(-left)} ago`;
       if (dryRun) return [`would renew the T3 link of ${name} (${when})`];
       await link(deps, box);
       return [`renewed the T3 link of ${name} (${when})`];

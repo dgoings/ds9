@@ -6,7 +6,7 @@ import type { Layer } from "../src/core.ts";
 import { Ds9Error } from "../src/errors.ts";
 import { createDs9 } from "../src/index.ts";
 import type { RunResult } from "../src/proc.ts";
-import { RENEW_WITHIN_DAYS, RESUME_MESSAGE, T3_FILE, t3Layer } from "../src/t3/layer.ts";
+import { RENEW_WITHIN_DAYS, resumeMessage, T3_FILE, t3Layer } from "../src/t3/layer.ts";
 import { T3 } from "../src/t3/t3.ts";
 import type { BoxInfo, ExecOptions, ExecResult } from "../src/types.ts";
 import { FakeBackend, FakeRunner } from "./fakes.ts";
@@ -46,11 +46,17 @@ beforeEach(() => {
   installed = true;
 });
 
-function setup(answers: [string[], Partial<RunResult>][] = []): { runner: FakeRunner; layer: Layer } {
+// A clock starts at NOW and moves forward by each sleep, and by `curlMs` per curl.
+function setup(answers: [string[], Partial<RunResult>][] = [], curlMs?: number): { runner: FakeRunner; layer: Layer } {
   const runner = new FakeRunner(answers);
+  let t = NOW.getTime();
+  const run: typeof runner.run = async (argv, opts) => {
+    if (curlMs !== undefined && argv[0] === "curl") t += curlMs;
+    return runner.run(argv, opts);
+  };
   const layer = t3Layer({
-    t3: new T3(runner.run, CLI, () => installed), runner: runner.run, kits: ["/k/base", "/k/t3"],
-    sleep: async ms => { slept.push(ms); }, now: () => NOW,
+    t3: new T3(run, CLI, () => installed), runner: run, kits: ["/k/base", "/k/t3"],
+    sleep: async ms => { slept.push(ms); t += ms; }, now: () => new Date(t),
   });
   return { runner, layer };
 }
@@ -110,6 +116,16 @@ test("created gives up after 180 seconds", async () => {
   assert.equal(slept.reduce((a, b) => a + b, 0), 180_000);
   assert.ok(slept.every(ms => ms === 3000));
   assert.ok(runner.calls.every(c => c.argv[0] === "curl"));
+});
+
+test("created counts the time curl takes toward the 180 seconds", async () => {
+  const { runner, layer } = setup([], 5_000);
+  backend.execAnswers = [ok(), ok(), SELF];
+  await assert.rejects(layer.created!(box), (e: Ds9Error) =>
+    e.step === "t3" && e.message === `timed out after 180s waiting for T3 at ${URL_A}`);
+  // 8 s a round (5 s curl, 3 s sleep): the 23rd curl ends at 181 s.
+  assert.equal(runner.calls.filter(c => c.argv[0] === "curl").length, 23);
+  assert.equal(slept.length, 22);
 });
 
 test("created adds no project when the workspace is not a checkout", async () => {
@@ -174,8 +190,9 @@ test("moved messages only fresh, unarchived threads", async () => {
     ["sh", "-c", "command -v t3"], ANSWERS, THREADS,
     ["t3", "thread", "send", "t-fresh", "-"], ["t3", "thread", "send", "t-recent", "-"],
   ]);
-  for (const c of execs().slice(3)) assert.equal((c[3] as ExecOptions).input, RESUME_MESSAGE);
-  assert.equal(RESUME_MESSAGE, "This sandbox just moved from local to cloud. Running processes were stopped; restart anything you need (dev servers, watchers) and carry on where you left off.");
+  for (const c of execs().slice(3)) assert.equal((c[3] as ExecOptions).input, resumeMessage("local"));
+  assert.equal(resumeMessage("local"), "This sandbox just moved to the laptop. Running processes were stopped; restart anything you need (dev servers, watchers) and carry on where you left off.");
+  assert.equal(resumeMessage("cloud"), "This sandbox just moved to the cloud. Running processes were stopped; restart anything you need (dev servers, watchers) and carry on where you left off.");
 });
 
 test("moved with no project sends nothing", async () => {
@@ -335,6 +352,12 @@ test("upkeep renews a link within 7 days and one that expired", async () => {
   ({ runner, layer } = setup(upkeepRunner("2026-11-30T07:00:00Z", true)));
   backend.execAnswers = [ok(), ok(), MINTED];
   assert.deepEqual(await layer.upkeep!(box, { now: NOW, dryRun: false }), ["renewed the T3 link of ds9-a (it expired 5h ago)"]);
+});
+
+test("upkeep says hours when less than a day is left", async () => {
+  const { layer } = setup(upkeepRunner("2026-12-01T08:00:00Z", true));
+  backend.execAnswers = [ok(), ok(), MINTED];
+  assert.deepEqual(await layer.upkeep!(box, { now: NOW, dryRun: false }), ["renewed the T3 link of ds9-a (it expires in 20h)"]);
 });
 
 test("upkeep leaves a link with 8 days left, and a sandbox with no link", async () => {
