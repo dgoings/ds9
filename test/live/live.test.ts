@@ -2,9 +2,10 @@
 // Every sandbox is named ds9-live-<4 random> and is removed in a finally.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -18,6 +19,8 @@ import { spawnRunner, type Runner } from "../../src/proc.ts";
 import { RUNS } from "../../src/runs.ts";
 import { TailscaleApi } from "../../src/tailnet/api.ts";
 import { tailscaleCredentials } from "../../src/tailnet/credentials.ts";
+import { environmentsAt } from "../../src/t3/link.ts";
+import { T3, t3Cli } from "../../src/t3/t3.ts";
 import type { Box } from "../../src/box.ts";
 
 const live = process.env.DS9_LIVE === "1";
@@ -47,16 +50,24 @@ async function laptopOnTailnet(): Promise<boolean> {
 }
 const laptopTailscale = live ? await laptopOnTailnet() : false;
 
+// Is the T3 CLI on the laptop, and does `t3 environment list --json` work? Its output is only read.
+const t3 = new T3(spawnRunner, t3Cli(process.env, homedir()));
+const laptopT3 = live ? await (async (): Promise<boolean> => {
+  try { return existsSync(t3.cli) && (await t3.environments(), true); } catch { return false; }
+})() : false;
+const NO_T3 = "T3 is not usable on the laptop: no T3 CLI file, or `t3 environment list --json` fails";
+
 // Thrown to skip the test that meets it, with the reason.
 class Skip extends Error {}
 
-interface Needs { cloud?: true; claude?: true; tailnet?: true }
+interface Needs { cloud?: true; claude?: true; tailnet?: true; t3?: true }
 function skipReason(needs: Needs): string | false {
   if (!live) return "set DS9_LIVE=1";
   if (needs.cloud === true && credentials === undefined) return NO_CREDENTIALS;
   if (needs.claude === true && token === undefined) return NO_TOKEN;
   if (needs.tailnet === true && tailnet === undefined) return NO_TAILNET;
   if (needs.tailnet === true && !laptopTailscale) return NO_LAPTOP_TAILSCALE;
+  if (needs.t3 === true && !laptopT3) return NO_T3;
   return false;
 }
 const liveTest = (name: string, needs: Needs, run: (t: TestContext) => Promise<void>, timeout = 15 * MINUTE) =>
@@ -660,5 +671,144 @@ liveTest("tailnet: a sandbox on the tailnet serves a port to the laptop, and lea
     assert.deepEqual(await api.nodes(name), [], `the tailnet still has a node for ${name}`);
   } finally {
     if (!removed) await removeEverywhere(name);
+  }
+}, 15 * MINUTE);
+
+// What `ds9 runs --json` lists for a sandbox.
+interface RunRow { run: string; kind: string; state: string; exitCode?: number; label?: string }
+const runsOf = async (name: string, side: string): Promise<RunRow[]> => (await ds9t<{ runs: RunRow[] }>(["runs", name, side])).runs;
+
+// A detached run, listed, read and killed, each step its own process. `side` is --local or --cloud.
+async function longRunFromTheCommandLine(name: string, side: string): Promise<void> {
+  const started = await ds9t<{ run: string; box: string; where: string }>(["exec", name, side, "--detach", "--", "sh", "-c", "echo one; sleep 300"]);
+  assert.equal(started.box, name);
+  assert.equal(started.where, side === "--cloud" ? "cloud" : "local");
+  assert.match(started.run, /^[a-z0-9-]+$/);
+  const listed = (await runsOf(name, side)).find(r => r.run === started.run);
+  assert.equal(listed?.state, "running", "runs doesn't show the run as running");
+
+  let output = "";
+  for (let i = 0; i < 20 && !output.includes("one"); i++) {
+    output = String((await ds9t<{ output?: unknown }>(["logs", name, started.run, side])).output ?? "");
+    if (!output.includes("one")) await sleep(1_000);
+  }
+  assert.match(output, /one/, "logs doesn't have the first line");
+
+  await ds9t(["kill", name, started.run, side]);
+  let state = "running";
+  for (let i = 0; i < 30 && state === "running"; i++) {
+    state = (await runsOf(name, side)).find(r => r.run === started.run)?.state ?? "missing";
+    if (state === "running") await sleep(1_000);
+  }
+  assert.equal(state, "exited", "runs doesn't show the killed run as exited");
+}
+
+localTest("a long process is started, listed, read and killed from the command line", async () => {
+  const name = liveName();
+  try {
+    await ds9t(["create", "--name", name]);
+    await longRunFromTheCommandLine(name, "--local");
+  } finally {
+    await removeEverywhere(name);
+  }
+}, 10 * MINUTE);
+
+cloudTest("the same in the cloud, read by a new process", async () => {
+  const name = liveName();
+  try {
+    await ds9t(["create", "--cloud", "--name", name, "--ttl", "1h"]);
+    // Every ds9t call is its own process, so each step is a new client.
+    await longRunFromTheCommandLine(name, "--cloud");
+  } finally {
+    await removeEverywhere(name);
+  }
+}, 15 * MINUTE);
+
+// Unlinks every T3 environment at the URL. A failure is logged and does not stop the rest.
+async function unlinkAt(url: string | undefined): Promise<void> {
+  if (url === undefined) return;
+  try {
+    for (const e of environmentsAt(await t3.environments(), url)) {
+      await t3.unlink(e.environmentId).catch(err => console.error(`could not unlink ${e.environmentId}: ${(err as Error).message}`));
+    }
+  } catch (e) { console.error(`could not list T3 environments: ${(e as Error).message}`); }
+}
+
+liveTest("a sandbox made with --t3 is linked, pairs, and is unlinked when removed", { tailnet: true, t3: true }, async () => {
+  const name = liveName();
+  let url: string | undefined;
+  let removed = false;
+  try {
+    const made = await ds9t<{ url?: string }>(["create", "--name", name, "--t3", "--repo", "dgoings/ds9"], { timeoutMs: 20 * MINUTE });
+    url = made.url;
+    assert.ok(typeof url === "string" && url !== "", "create --t3 printed no url");
+    const linked = environmentsAt(await t3.environments(), url);
+    assert.equal(linked.length, 1, `t3 environment list has ${linked.length} environments at the sandbox's URL, not one`);
+
+    const again = await ds9t<{ name: string; url: string; environmentId: string }>(["link", name]);
+    assert.equal(again.environmentId, linked[0]!.environmentId, "link returned another environment");
+
+    // The token is never printed or kept: only the start of the URL is checked.
+    const paired = await ds9t<{ url: string }>(["pair", name]);
+    const start = `${url.replace(/\/+$/, "")}/pair#token=`;
+    assert.ok(paired.url.startsWith(start) && paired.url.length > start.length, "pair's url is not the worker URL, /pair#token= and a token");
+
+    await ds9t(["rm", name, "--force"]);
+    removed = true;
+    assert.deepEqual(environmentsAt(await t3.environments(), url), [], "t3 environment list still has the sandbox's URL after rm");
+  } finally {
+    if (!removed) await removeEverywhere(name);
+    await unlinkAt(url);
+  }
+}, 20 * MINUTE);
+
+liveTest("a T3 sandbox keeps its link across a move to the cloud and back", { cloud: true, tailnet: true, t3: true }, async () => {
+  const name = liveName();
+  let url: string | undefined;
+  try {
+    const made = await ds9t<{ url?: string }>(["create", "--name", name, "--t3"], { timeoutMs: 20 * MINUTE });
+    url = made.url;
+    assert.ok(typeof url === "string" && url !== "", "create --t3 printed no url");
+    const before = await ds9t<{ environmentId: string }>(["link", name]);
+
+    await moveTo(name, "cloud");
+    await settleOn(name, "cloud");
+    await moveTo(name, "local");
+    await settleOn(name, "local");
+
+    // The laptop gets an answer from the sandbox's URL: the tailnet daemon and the T3 server came back as runs.
+    let code = 0;
+    for (const until = Date.now() + 3 * MINUTE; code !== 200 && Date.now() < until;) {
+      try {
+        const res = await fetch(url, { signal: AbortSignal.timeout(15_000) });
+        code = res.status;
+        await res.body?.cancel();
+      } catch { code = 0; }
+      if (code !== 200) await sleep(5_000);
+    }
+    assert.equal(code, 200, "the sandbox's URL did not answer 200 from the laptop within 3 minutes of the move back");
+
+    const after = await ds9t<{ environmentId: string }>(["link", name]);
+    assert.equal(after.environmentId, before.environmentId, "the link changed across the move");
+    assert.equal(environmentsAt(await t3.environments(), url).length, 1, "t3 environment list doesn't have the URL once");
+
+    const services = (await runsOf(name, "--local")).filter(r => r.label?.startsWith("ds9 service: ") === true);
+    assert.equal(services.length, 2, `runs lists ${services.length} service runs, not two (tailnet and t3)`);
+  } finally {
+    await cleanUpMove(name);
+    await unlinkAt(url);
+  }
+}, 30 * MINUTE);
+
+localTest("a clone applies the repo's project file", async () => {
+  const name = liveName();
+  try {
+    const made = await ds9t<{ warnings?: string[] }>(["create", "--name", name, "--repo", "dgoings/ds9"], { timeoutMs: 14 * MINUTE });
+    const unapplied = (made.warnings ?? []).filter(w => w.includes("doesn't apply"));
+    assert.deepEqual(unapplied, [], "create warns that the project file isn't applied");
+    const found = await ds9t<{ exitCode: number }>(["exec", name, "--local", "--", "sh", "-c", "command -v workbook"]);
+    assert.equal(found.exitCode, 0, "workbook is not in the sandbox: the project file's kit was not applied");
+  } finally {
+    await removeEverywhere(name);
   }
 }, 15 * MINUTE);
