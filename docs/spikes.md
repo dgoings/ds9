@@ -2062,3 +2062,30 @@ The review's fixes are unit-tested, not measured live: `ds9 start --cloud`
 starting a layer's daemon, the wider laptop test for a repo's `allow` list,
 the warning that names a repo's kits, and the quiet `rm` and upkeep when
 Tailscale or the T3 CLI is down.
+
+## The idle clock, and the latest T3 (2026-12-01)
+
+**Does a run keep a laptop sandbox's last-used time fresh? No.** Two plain
+sandboxes on the laptop. One had a run going (`ds9 exec --detach -- sleep
+6000`). The other had nothing.
+
+- The one with nothing stopped by itself within about a minute. `sbx` stops
+  a sandbox that has nothing attached and nothing running.
+- The one with the run stayed running. Its `last_used_at` did not move for
+  18 minutes.
+- A command run in it (`sbx exec <name> true`, and `ds9 runs`) moved
+  `last_used_at` to that moment, each time.
+
+So a daemon kept as a `ds9 service:` run does not hide a sandbox from the
+sweep's idle test. A command run in the sandbox does count as use. The
+hourly job must not run one in every sandbox, and since the final review it
+does not: the T3 upkeep asks only the laptop until it finds a link.
+
+Measured with a plain run, not with the tailnet daemon itself. The clock was
+watched for 18 minutes, not the sweep's 4 hours.
+
+**The T3 kit with `t3Version: latest`.** `sbx` refuses a kit whose
+`provides` line has no version number, or has `latest` as one. The kit has no
+`provides` line now. `ds9 create --t3` then built the kit, and the sandbox
+had `t3 v0.1.13`, the latest release that day. It linked, and `ds9 rm`
+unlinked it.
