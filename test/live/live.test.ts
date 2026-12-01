@@ -1,5 +1,5 @@
 // The live suite: real sandboxes, real services. It runs only when DS9_LIVE=1 (npm run test:live).
-// Every sandbox is named ds9-live-<4 random> and is removed in a finally.
+// Every sandbox is named ds9-live-<5 random> and is removed in a finally.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -80,7 +80,7 @@ const localTest = (name: string, run: (t: TestContext) => Promise<void>, timeout
 const full = (): Ds9 => createDs9(credentials === undefined ? {} : { docker: credentials });
 const cloudOnly = (): Ds9 => createCloud({ docker: credentials! });
 
-// Make a sandbox named ds9-live-xxxx, hand it to the test, and remove it afterwards, whatever happened.
+// Make a sandbox named ds9-live-xxxxx, hand it to the test, and remove it afterwards, whatever happened.
 async function withBox(ds9: Ds9, options: CreateOptions, body: (box: Box) => Promise<void>, name: string = liveName()): Promise<void> {
   let made: Box | undefined;
   try {

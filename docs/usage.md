@@ -1090,10 +1090,18 @@ not trust it:
 - A `./` kit folder is fetched from that commit with a sparse clone into
   `~/.ds9/cache/kits/<owner>-<name>-<commit>/` (under `DS9_HOME` when that is
   set). A folder that is a symlink, or sits under one, is refused.
-- A laptop host in its `allow` list (`localhost`, `host.docker.internal`,
-  with or without a port) is left out, with a warning that gives the
-  `--allow` flag to add it yourself. The same host given with `--allow` is
-  kept.
+- A laptop host in its `allow` list is left out, with a warning that gives
+  the `--allow` flag to add it yourself. A laptop host is `localhost` or a
+  name under it, `docker.internal` or a name under it (such as
+  `host.docker.internal`), a loopback address (`127.0.0.1`, `::1`,
+  `0.0.0.0`), or a `*` pattern that would match `localhost` or
+  `host.docker.internal` (such as `local*` or `*.internal`). Case, a
+  trailing dot and the port don't matter. The same host given with
+  `--allow` is kept: your own `--allow` is never left out.
+- On the laptop, a repo whose file lists kits gets a warning that names
+  them. A kit can add network rules, and its build steps run on the
+  laptop's Docker when the sandbox is made, so read a repo's kits before
+  you clone it.
 - In the cloud its kits are left out, with a warning, since a cloud create
   can't take kits yet. They are checked but not fetched. Its `network` and
   `allow` still apply.
@@ -1230,6 +1238,11 @@ Nothing reads its `worker.json`.
 
 **The hourly job.** The Python job had the label `com.ds9.sweep`, the same
 as this one. `ds9 sweep install` replaces it.
+
+If you installed the job of the TypeScript CLI before it was named `ds9`,
+remove that job by hand: `launchctl bootout gui/$(id -u)/com.ds9.sweep-ts`,
+then delete `~/Library/LaunchAgents/com.ds9.sweep-ts.plist`. `ds9 sweep
+uninstall` only knows the label `com.ds9.sweep`.
 
 ## The library
 
