@@ -1,10 +1,11 @@
 // The live suite: real sandboxes, real services. It runs only when DS9_LIVE=1 (npm run test:live).
-// Every sandbox is named ds9-live-<4 random> and is removed in a finally.
+// Every sandbox is named ds9-live-<5 random> and is removed in a finally.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -12,21 +13,20 @@ import { promisify } from "node:util";
 import { claudeToken, dockerCredentials } from "../../src/cli/credentials.ts";
 import { createDs9, Ds9Error, type AgentOptions, type AgentRun, type BoxInfo, type CreateOptions, type Ds9, type MoveReport, type Proc, type SweepResult, type Where } from "../../src/index.ts";
 import { createCloud } from "../../src/cloud/index.ts";
-import { LIMITS, makeSweeper, PYTHON_WORKER } from "../../src/local/sweep.ts";
+import { LIMITS, makeSweeper } from "../../src/local/sweep.ts";
 import { movedTemplates, removeTemplate, sandboxOf, type Template } from "../../src/local/templates.ts";
 import { spawnRunner, type Runner } from "../../src/proc.ts";
 import { RUNS } from "../../src/runs.ts";
 import { TailscaleApi } from "../../src/tailnet/api.ts";
 import { tailscaleCredentials } from "../../src/tailnet/credentials.ts";
+import { environmentsAt } from "../../src/t3/link.ts";
+import { T3, t3Cli } from "../../src/t3/t3.ts";
 import type { Box } from "../../src/box.ts";
 
 const live = process.env.DS9_LIVE === "1";
 const MINUTE = 60_000;
 const ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
-const liveName = (): string => "ds9-live-" + Array.from({ length: 4 }, () => ALPHABET[Math.floor(Math.random() * ALPHABET.length)]).join("");
-// A name the sweep looks at: five characters after ds9-live-, so it does not look like a Python worker's name (the sweep leaves those alone).
-const sweptName = (): string => "ds9-live-" + Array.from({ length: 5 }, () => ALPHABET[Math.floor(Math.random() * ALPHABET.length)]).join("");
-assert.equal(PYTHON_WORKER.test(sweptName()), false, "sweptName makes a name the sweep skips");
+const liveName = (): string => "ds9-live-" + Array.from({ length: 5 }, () => ALPHABET[Math.floor(Math.random() * ALPHABET.length)]).join("");
 const sh = promisify(execFile);
 
 // The same lookups the CLI makes: the environment variables, then the keychain items. None of them is ever printed.
@@ -47,16 +47,24 @@ async function laptopOnTailnet(): Promise<boolean> {
 }
 const laptopTailscale = live ? await laptopOnTailnet() : false;
 
+// Is the T3 CLI on the laptop, and does `t3 environment list --json` work? Its output is only read.
+const t3 = new T3(spawnRunner, t3Cli(process.env, homedir()));
+const laptopT3 = live ? await (async (): Promise<boolean> => {
+  try { return existsSync(t3.cli) && (await t3.environments(), true); } catch { return false; }
+})() : false;
+const NO_T3 = "T3 is not usable on the laptop: no T3 CLI file, or `t3 environment list --json` fails";
+
 // Thrown to skip the test that meets it, with the reason.
 class Skip extends Error {}
 
-interface Needs { cloud?: true; claude?: true; tailnet?: true }
+interface Needs { cloud?: true; claude?: true; tailnet?: true; t3?: true }
 function skipReason(needs: Needs): string | false {
   if (!live) return "set DS9_LIVE=1";
   if (needs.cloud === true && credentials === undefined) return NO_CREDENTIALS;
   if (needs.claude === true && token === undefined) return NO_TOKEN;
   if (needs.tailnet === true && tailnet === undefined) return NO_TAILNET;
   if (needs.tailnet === true && !laptopTailscale) return NO_LAPTOP_TAILSCALE;
+  if (needs.t3 === true && !laptopT3) return NO_T3;
   return false;
 }
 const liveTest = (name: string, needs: Needs, run: (t: TestContext) => Promise<void>, timeout = 15 * MINUTE) =>
@@ -72,7 +80,7 @@ const localTest = (name: string, run: (t: TestContext) => Promise<void>, timeout
 const full = (): Ds9 => createDs9(credentials === undefined ? {} : { docker: credentials });
 const cloudOnly = (): Ds9 => createCloud({ docker: credentials! });
 
-// Make a sandbox named ds9-live-xxxx, hand it to the test, and remove it afterwards, whatever happened.
+// Make a sandbox named ds9-live-xxxxx, hand it to the test, and remove it afterwards, whatever happened.
 async function withBox(ds9: Ds9, options: CreateOptions, body: (box: Box) => Promise<void>, name: string = liveName()): Promise<void> {
   let made: Box | undefined;
   try {
@@ -119,17 +127,20 @@ const other = (where: Where): Where => (where === "local" ? "cloud" : "local");
 const MODEL = "claude-haiku-5-5";
 const SIGN_IN = "sbx has a stored Claude sign-in";
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
-const DS9T = join(ROOT, "bin", "ds9t");
+const DS9 = join(ROOT, "bin", "ds9");
 
 interface CliOptions { token?: boolean; env?: Record<string, string | undefined>; timeoutMs?: number }
-// bin/ds9t with --json, as a child process: the one line of JSON it prints. A failure fails the test with its step and message,
+// bin/ds9 with --json, as a child process: the one line of JSON it prints. A failure fails the test with its step and message,
 // and a stored sbx sign-in skips it. The Claude token reaches the child only in its environment.
-async function ds9t<T = Record<string, unknown>>(args: string[], opts: CliOptions = {}): Promise<T> {
+async function ds9cli<T = Record<string, unknown>>(args: string[], opts: CliOptions = {}): Promise<T> {
   const env: Record<string, string | undefined> = { ...(opts.env ?? process.env) };
   if (opts.token === true) env.CLAUDE_CODE_OAUTH_TOKEN = token!;
   const what = `ds9 ${args.slice(0, 2).join(" ")}`;
   const { stdout, stderr } = await new Promise<{ stdout: string; stderr: string }>(done => {
-    execFile(DS9T, [...args, "--json"], { cwd: ROOT, env, timeout: opts.timeoutMs ?? 10 * MINUTE, maxBuffer: 64 * 1024 * 1024 },
+    // --json goes before a "--": what follows that is the command for the sandbox.
+    const cut = args.indexOf("--");
+    const argv = cut < 0 ? [...args, "--json"] : [...args.slice(0, cut), "--json", ...args.slice(cut)];
+    execFile(DS9, argv, { cwd: ROOT, env, timeout: opts.timeoutMs ?? 10 * MINUTE, maxBuffer: 64 * 1024 * 1024 },
       (_e, out, err) => done({ stdout: String(out), stderr: String(err) }));
   });
   const lines = stdout.split("\n").filter(l => l.trim() !== "");
@@ -163,7 +174,7 @@ async function agent(box: Box, o: Omit<AgentOptions, "token">): Promise<AgentRun
 
 // The rows of `ds9 ls --json` with this name, on either side, and the listing's warnings.
 async function rowsNamed(name: string): Promise<{ rows: BoxInfo[]; warnings: string[] }> {
-  const { boxes, warnings } = await ds9t<{ boxes: BoxInfo[]; warnings: string[] }>(["ls"]);
+  const { boxes, warnings } = await ds9cli<{ boxes: BoxInfo[]; warnings: string[] }>(["ls"]);
   return { rows: boxes.filter(b => b.name === name), warnings };
 }
 
@@ -191,7 +202,7 @@ async function removeEverywhere(name: string): Promise<void> {
     if (sides.length === 0) return;
     const failures: string[] = [];
     for (const where of sides) {
-      try { await ds9t(["rm", name, "--force", where === "cloud" ? "--cloud" : "--local"]); } catch (e) {
+      try { await ds9cli(["rm", name, "--force", where === "cloud" ? "--cloud" : "--local"]); } catch (e) {
         failures.push(`${where}: ${(e as Error).message}`);
       }
     }
@@ -225,7 +236,7 @@ async function cleanUpMove(name: string): Promise<void> {
 
 // A move through the CLI. Afterwards the side it left has no template of the sandbox.
 async function moveTo(name: string, to: Where): Promise<MoveReport> {
-  const report = await ds9t<MoveReport>(["move", name, "--to", to, ...(to === "cloud" ? ["--ttl", "1h"] : [])], { timeoutMs: 20 * MINUTE });
+  const report = await ds9cli<MoveReport>(["move", name, "--to", to, ...(to === "cloud" ? ["--ttl", "1h"] : [])], { timeoutMs: 20 * MINUTE });
   assert.equal(report.from, other(to));
   assert.equal(report.to, to);
   assert.deepEqual(await templatesOf(name, [other(to)]), [], `the move left a template of ${name} on the side it left`);
@@ -467,12 +478,12 @@ liveTest("cloud: an agent run started detached is picked up by a new process", {
     // sbx --cloud exec -i passes stdin.
     assert.equal((await box.exec(["cat"], { input: "from stdin\n" })).stdout, "from stdin\n", "stdin didn't reach the cloud sandbox");
 
-    const started = await ds9t<{ run: string; box: string; where: string }>(
+    const started = await ds9cli<{ run: string; box: string; where: string }>(
       ["agent", name, "Reply with the word pong.", "--cloud", "--detach", "--model", MODEL], { token: true });
     assert.equal(started.box, name);
     assert.equal(started.where, "cloud");
     assert.match(started.run, /^[a-z0-9-]+$/);
-    const attached = await ds9t<AgentJson>(["agent", "attach", name, started.run, "--cloud"], { timeoutMs: 6 * MINUTE });
+    const attached = await ds9cli<AgentJson>(["agent", "attach", name, started.run, "--cloud"], { timeoutMs: 6 * MINUTE });
     assert.equal(attached.run, started.run);
     ended(attached, "the attached run");
     assert.match(attached.result ?? "", /pong/i);
@@ -483,21 +494,21 @@ liveTest("move: there and back with a session, open on both sides", { cloud: tru
   const name = liveName();
   const WORD = "heliotrope";
   try {
-    await ds9t(["create", "--name", name]);
-    const told = await ds9t<AgentJson>(["agent", name, `Remember the word ${WORD}. Reply with ok.`, "--model", MODEL], { token: true, timeoutMs: 6 * MINUTE });
+    await ds9cli(["create", "--name", name]);
+    const told = await ds9cli<AgentJson>(["agent", name, `Remember the word ${WORD}. Reply with ok.`, "--model", MODEL], { token: true, timeoutMs: 6 * MINUTE });
     ended(told, "the run told the word");
     const session = told.sessionId!;
 
     await moveTo(name, "cloud");
     assert.equal((await settleOn(name, "cloud")).network, "open", "ds9 ls doesn't show the sandbox open in the cloud");
-    const there = await ds9t<AgentJson>(["agent", name, "What was the word?", "--cloud", "--resume", session, "--model", MODEL], { token: true, timeoutMs: 6 * MINUTE });
+    const there = await ds9cli<AgentJson>(["agent", name, "What was the word?", "--cloud", "--resume", session, "--model", MODEL], { token: true, timeoutMs: 6 * MINUTE });
     ended(there, "the run resumed in the cloud");
     assert.equal(there.sessionId, session, "the run resumed in the cloud has another session");
     assert.match(there.result ?? "", new RegExp(WORD, "i"), "the session didn't keep the word in the cloud");
 
     await moveTo(name, "local");
     assert.equal((await settleOn(name, "local")).network, "open", "ds9 ls doesn't show the sandbox open on the laptop");
-    const back = await ds9t<AgentJson>(["agent", name, "What was the word?", "--resume", session, "--model", MODEL], { token: true, timeoutMs: 6 * MINUTE });
+    const back = await ds9cli<AgentJson>(["agent", name, "What was the word?", "--resume", session, "--model", MODEL], { token: true, timeoutMs: 6 * MINUTE });
     ended(back, "the run resumed on the laptop");
     assert.equal(back.sessionId, session, "the run resumed on the laptop has another session");
     assert.match(back.result ?? "", new RegExp(WORD, "i"), "the session didn't keep the word on the laptop");
@@ -510,7 +521,7 @@ liveTest("move: there and back with a session, open on both sides", { cloud: tru
 liveTest("move: a restricted sandbox stays restricted there and back", { cloud: true }, async () => {
   const name = liveName();
   try {
-    await ds9t(["create", "--name", name, "--restricted", "--allow", "example.com"]);
+    await ds9cli(["create", "--name", name, "--restricted", "--allow", "example.com"]);
     const local = await full().get(name, "local");
     assert.equal(await status(local, "https://example.com"), "200");
     assert.equal(await status(local, "https://example.org"), "403");
@@ -579,27 +590,27 @@ localTest("sweep: a dry run leaves a running sandbox alone", async () => {
     await box.start(["sleep", "120"]);
     const row = (await rowsNamed(name)).rows.find(b => b.where === "local");
     assert.equal(row?.status, "running", `${name} is not running`);
-    const plan = await ds9t<SweepResult>(["sweep", "--dry-run"]);
+    const plan = await ds9cli<SweepResult>(["sweep", "--dry-run"]);
     const named = plan.actions.filter(a => a.name === name || sandboxOf(a.name) === name);
     assert.deepEqual(named, [], "the dry run has an action for the live sandbox");
-  }, sweptName()); // a name the sweep looks at, or the test proves nothing
+  });
 }, 5 * MINUTE);
 
 liveTest("cloud: an agent run renews its sandbox, and a sweep renews it while the run goes", { cloud: true, claude: true }, async () => {
-  const name = sweptName(); // a name the sweep looks at, or it returns no actions
+  const name = liveName();
   const home = await mkdtemp(join(tmpdir(), "ds9-live-sweep-"));
   const renewUnder = LIMITS.renewUnderHours;
   try {
-    await ds9t(["create", "--cloud", "--name", name, "--ttl", "30m"]);
+    await ds9cli(["create", "--cloud", "--name", name, "--ttl", "30m"]);
     const made = await timeLeft(name);
     assert.ok(made > 20 * MINUTE && made <= 31 * MINUTE, `the new sandbox's time limit is ${Math.round(made / MINUTE)}m away, not about 30m`);
 
     // The run sleeps, so it is still going when the sweep reads its runs.
-    const started = await ds9t<{ run: string }>(
+    const started = await ds9cli<{ run: string }>(
       ["agent", name, "Run the shell command `sleep 90`, then reply with the word done.", "--cloud", "--detach", "--ttl", "2h", "--model", MODEL], { token: true });
     const renewed = await timeLeft(name);
     assert.ok(renewed > 110 * MINUTE && renewed <= 121 * MINUTE, `after the run started the time limit is ${Math.round(renewed / MINUTE)}m away, not about 2h`);
-    const going = await ds9t<AgentJson>(["agent", "status", name, started.run, "--cloud"]);
+    const going = await ds9cli<AgentJson>(["agent", "status", name, started.run, "--cloud"]);
     assert.equal(going.state, "running", "the run ended before the sweep");
 
     LIMITS.renewUnderHours = 3;
@@ -620,10 +631,10 @@ liveTest("cloud: an agent run with no model names the one it ran on", { cloud: t
     const name = box.info.name;
     const env: Record<string, string | undefined> = { ...process.env };
     delete env.DS9_AGENT_MODEL;
-    const done = await ds9t<AgentJson>(["agent", name, "Reply with the word pong.", "--cloud"], { token: true, env, timeoutMs: 6 * MINUTE });
+    const done = await ds9cli<AgentJson>(["agent", name, "Reply with the word pong.", "--cloud"], { token: true, env, timeoutMs: 6 * MINUTE });
     ended(done, "the run with no model");
     assert.ok((done.result ?? "") !== "", "the run gave no result");
-    const s = await ds9t<AgentJson>(["agent", "status", name, done.run, "--cloud"]);
+    const s = await ds9cli<AgentJson>(["agent", "status", name, done.run, "--cloud"]);
     assert.ok(typeof s.model === "string" && s.model !== "", "status --json names no model");
   });
 }, 10 * MINUTE);
@@ -633,14 +644,14 @@ liveTest("tailnet: a sandbox on the tailnet serves a port to the laptop, and lea
   const api = new TailscaleApi(async () => tailnet!);
   let removed = false;
   try {
-    await ds9t(["create", "--name", name, "--tailnet"], { timeoutMs: 10 * MINUTE });
+    await ds9cli(["create", "--name", name, "--tailnet"], { timeoutMs: 10 * MINUTE });
     const box = await full().get(name, "local");
     const state = JSON.parse(await out(box, ["tailscale", "status", "--json"])) as { BackendState?: unknown };
     assert.equal(state.BackendState, "Running");
     assert.equal((await api.nodes(name)).length, 1, `${name} is not one node on the tailnet`);
 
     await box.start(["python3", "-m", "http.server", "3000"]);
-    const served = await ds9t<{ name: string; port: number; url: string }>(["serve", name, "3000"]);
+    const served = await ds9cli<{ name: string; port: number; url: string }>(["serve", name, "3000"]);
     assert.equal(served.port, 3000);
     let code = 0;
     for (const until = Date.now() + 90_000; code !== 200 && Date.now() < until;) {
@@ -653,12 +664,151 @@ liveTest("tailnet: a sandbox on the tailnet serves a port to the laptop, and lea
     }
     assert.equal(code, 200, `${served.url} did not answer 200 from the laptop within 90 seconds`);
 
-    const report = await ds9t<{ removed: boolean; warnings?: string[] }>(["rm", name, "--force"]);
+    const report = await ds9cli<{ removed: boolean; warnings?: string[] }>(["rm", name, "--force"]);
     removed = true;
     assert.equal(report.removed, true);
     assert.deepEqual(report.warnings ?? [], [], "ds9 rm warned");
     assert.deepEqual(await api.nodes(name), [], `the tailnet still has a node for ${name}`);
   } finally {
     if (!removed) await removeEverywhere(name);
+  }
+}, 15 * MINUTE);
+
+// What `ds9 runs --json` lists for a sandbox.
+interface RunRow { run: string; kind: string; state: string; exitCode?: number; label?: string }
+const runsOf = async (name: string, side: string): Promise<RunRow[]> => (await ds9cli<{ runs: RunRow[] }>(["runs", name, side])).runs;
+
+// A detached run, listed, read and killed, each step its own process. `side` is --local or --cloud.
+async function longRunFromTheCommandLine(name: string, side: string): Promise<void> {
+  const started = await ds9cli<{ run: string; box: string; where: string }>(["exec", name, side, "--detach", "--", "sh", "-c", "echo one; sleep 300"]);
+  assert.equal(started.box, name);
+  assert.equal(started.where, side === "--cloud" ? "cloud" : "local");
+  assert.match(started.run, /^[a-z0-9-]+$/);
+  const listed = (await runsOf(name, side)).find(r => r.run === started.run);
+  assert.equal(listed?.state, "running", "runs doesn't show the run as running");
+
+  let output = "";
+  for (let i = 0; i < 20 && !output.includes("one"); i++) {
+    output = String((await ds9cli<{ output?: unknown }>(["logs", name, started.run, side])).output ?? "");
+    if (!output.includes("one")) await sleep(1_000);
+  }
+  assert.match(output, /one/, "logs doesn't have the first line");
+
+  await ds9cli(["kill", name, started.run, side]);
+  let state = "running";
+  for (let i = 0; i < 30 && state === "running"; i++) {
+    state = (await runsOf(name, side)).find(r => r.run === started.run)?.state ?? "missing";
+    if (state === "running") await sleep(1_000);
+  }
+  assert.equal(state, "exited", "runs doesn't show the killed run as exited");
+}
+
+localTest("a long process is started, listed, read and killed from the command line", async () => {
+  const name = liveName();
+  try {
+    await ds9cli(["create", "--name", name]);
+    await longRunFromTheCommandLine(name, "--local");
+  } finally {
+    await removeEverywhere(name);
+  }
+}, 10 * MINUTE);
+
+cloudTest("the same in the cloud, read by a new process", async () => {
+  const name = liveName();
+  try {
+    await ds9cli(["create", "--cloud", "--name", name, "--ttl", "1h"]);
+    // Every ds9cli call is its own process, so each step is a new client.
+    await longRunFromTheCommandLine(name, "--cloud");
+  } finally {
+    await removeEverywhere(name);
+  }
+}, 15 * MINUTE);
+
+// Unlinks every T3 environment at the URL. A failure is logged and does not stop the rest.
+async function unlinkAt(url: string | undefined): Promise<void> {
+  if (url === undefined) return;
+  try {
+    for (const e of environmentsAt(await t3.environments(), url)) {
+      await t3.unlink(e.environmentId).catch(err => console.error(`could not unlink ${e.environmentId}: ${(err as Error).message}`));
+    }
+  } catch (e) { console.error(`could not list T3 environments: ${(e as Error).message}`); }
+}
+
+liveTest("a sandbox made with --t3 is linked, pairs, and is unlinked when removed", { tailnet: true, t3: true }, async () => {
+  const name = liveName();
+  let url: string | undefined;
+  let removed = false;
+  try {
+    const made = await ds9cli<{ url?: string }>(["create", "--name", name, "--t3", "--repo", "dgoings/ds9"], { timeoutMs: 20 * MINUTE });
+    url = made.url;
+    assert.ok(typeof url === "string" && url !== "", "create --t3 printed no url");
+    const linked = environmentsAt(await t3.environments(), url);
+    assert.equal(linked.length, 1, `t3 environment list has ${linked.length} environments at the sandbox's URL, not one`);
+
+    const again = await ds9cli<{ name: string; url: string; environmentId: string }>(["link", name]);
+    assert.equal(again.environmentId, linked[0]!.environmentId, "link returned another environment");
+
+    // The token is never printed or kept: only the start of the URL is checked.
+    const paired = await ds9cli<{ url: string }>(["pair", name]);
+    const start = `${url.replace(/\/+$/, "")}/pair#token=`;
+    assert.ok(paired.url.startsWith(start) && paired.url.length > start.length, "pair's url is not the worker URL, /pair#token= and a token");
+
+    await ds9cli(["rm", name, "--force"]);
+    removed = true;
+    assert.deepEqual(environmentsAt(await t3.environments(), url), [], "t3 environment list still has the sandbox's URL after rm");
+  } finally {
+    if (!removed) await removeEverywhere(name);
+    await unlinkAt(url);
+  }
+}, 20 * MINUTE);
+
+liveTest("a T3 sandbox keeps its link across a move to the cloud and back", { cloud: true, tailnet: true, t3: true }, async () => {
+  const name = liveName();
+  let url: string | undefined;
+  try {
+    const made = await ds9cli<{ url?: string }>(["create", "--name", name, "--t3"], { timeoutMs: 20 * MINUTE });
+    url = made.url;
+    assert.ok(typeof url === "string" && url !== "", "create --t3 printed no url");
+    const before = await ds9cli<{ environmentId: string }>(["link", name]);
+
+    await moveTo(name, "cloud");
+    await settleOn(name, "cloud");
+    await moveTo(name, "local");
+    await settleOn(name, "local");
+
+    // The laptop gets an answer from the sandbox's URL: the tailnet daemon and the T3 server came back as runs.
+    let code = 0;
+    for (const until = Date.now() + 3 * MINUTE; code !== 200 && Date.now() < until;) {
+      try {
+        const res = await fetch(url, { signal: AbortSignal.timeout(15_000) });
+        code = res.status;
+        await res.body?.cancel();
+      } catch { code = 0; }
+      if (code !== 200) await sleep(5_000);
+    }
+    assert.equal(code, 200, "the sandbox's URL did not answer 200 from the laptop within 3 minutes of the move back");
+
+    const after = await ds9cli<{ environmentId: string }>(["link", name]);
+    assert.equal(after.environmentId, before.environmentId, "the link changed across the move");
+    assert.equal(environmentsAt(await t3.environments(), url).length, 1, "t3 environment list doesn't have the URL once");
+
+    const services = (await runsOf(name, "--local")).filter(r => r.label?.startsWith("ds9 service: ") === true);
+    assert.equal(services.length, 2, `runs lists ${services.length} service runs, not two (tailnet and t3)`);
+  } finally {
+    await cleanUpMove(name);
+    await unlinkAt(url);
+  }
+}, 30 * MINUTE);
+
+localTest("a clone applies the repo's project file", async () => {
+  const name = liveName();
+  try {
+    const made = await ds9cli<{ warnings?: string[] }>(["create", "--name", name, "--repo", "dgoings/ds9"], { timeoutMs: 14 * MINUTE });
+    const unapplied = (made.warnings ?? []).filter(w => w.includes("doesn't apply"));
+    assert.deepEqual(unapplied, [], "create warns that the project file isn't applied");
+    const found = await ds9cli<{ exitCode: number }>(["exec", name, "--local", "--", "sh", "-c", "command -v workbook"]);
+    assert.equal(found.exitCode, 0, "workbook is not in the sandbox: the project file's kit was not applied");
+  } finally {
+    await removeEverywhere(name);
   }
 }, 15 * MINUTE);

@@ -7,9 +7,13 @@ export const USAGE = `Usage: ds9 <command> [flags]
 
   ds9 create [--cloud] [--name N] [--base B] [--kit K]... [--repo owner/name] [--ref R] [--upload DIR]
              [--cpus N] [--memory GB] [--ttl 8h] [--on-timeout stop|delete] [--secret S]...
-             [--restricted] [--allow HOST]... [--arch arm64|amd64] [--tailnet]
+             [--restricted] [--allow HOST]... [--arch arm64|amd64] [--tailnet] [--t3]
   ds9 run [create flags] [--keep] [--cwd DIR] [--timeout 90s] [--no-upload] -- <cmd>...
   ds9 exec <box> [--cloud|--local] [--cwd DIR] [--timeout 90s] -- <cmd>...
+  ds9 exec <box> --detach [--cloud|--local] [--cwd DIR] -- <cmd>...
+  ds9 runs <box> [--cloud|--local]
+  ds9 logs <box> <run> [--cloud|--local] [--stderr] [--follow]
+  ds9 kill <box> <run> [--cloud|--local] [--signal TERM|KILL|INT|HUP]
   ds9 ls
   ds9 stop <box> [--cloud|--local]
   ds9 start <box> [--cloud|--local]
@@ -26,6 +30,8 @@ export const USAGE = `Usage: ds9 <command> [flags]
   ds9 sweep install [--dry-run]
   ds9 sweep uninstall [--dry-run]
   ds9 serve <box> <port> [--cloud|--local]
+  ds9 link <box> [--cloud|--local]
+  ds9 pair <box> [--device D] [--cloud|--local]
 
 Every command takes --json. --cloud or --local picks the copy in the cloud or on the laptop
 when both sides have a sandbox of that name.
@@ -91,13 +97,23 @@ export function stoppedLine(report: MoveReport, run: MoveReport["interrupted"][n
 }
 
 const SWEEP_WORDS: Record<SweepAction["kind"], string> = {
-  renew: "renew", stop: "stop", remove: "remove", "remove-source": "remove move source", "remove-template": "remove move template",
+  renew: "renew", stop: "stop", remove: "remove", "remove-source": "remove move source", "remove-template": "remove move template", upkeep: "",
 };
 
 export function sweepText(result: SweepResult, dryRun: boolean): string {
   if (result.actions.length === 0 && result.warnings.length === 0) return "nothing to sweep\n";
-  return result.actions.map(a => `${dryRun ? "[dry run] " : ""}${SWEEP_WORDS[a.kind]} ${a.name}: ${a.reason}${a.error === undefined ? "" : ` FAILED: ${a.error}`}\n`).join("") +
+  return result.actions.map(a => `${dryRun ? "[dry run] " : ""}${a.kind === "upkeep" ? a.reason : `${SWEEP_WORDS[a.kind]} ${a.name}: ${a.reason}`}${a.error === undefined ? "" : ` FAILED: ${a.error}`}\n`).join("") +
     result.warnings.map(w => `warning: ${w}\n`).join("");
+}
+
+const RUN_STATES = (s: { state: string; exitCode?: number }): string => (s.state === "exited" ? `exited (${s.exitCode})` : s.state);
+
+// The runs of a sandbox, oldest first. The command is cut at 60 characters.
+export function runTable(runs: { run: string; kind: string; state: string; exitCode?: number; startedAt: string; argv: string[] }[]): string {
+  return table([
+    ["RUN", "KIND", "STATE", "STARTED", "COMMAND"],
+    ...runs.map(r => [r.run, r.kind, RUN_STATES(r), r.startedAt, r.argv.join(" ").slice(0, 60)]),
+  ]);
 }
 
 export function errorJson(e: Ds9Error): string {
@@ -111,6 +127,6 @@ export function errorJson(e: Ds9Error): string {
 export function sweepJobText(verb: "install" | "uninstall", job: Job, dryRun: boolean): string {
   if (dryRun) return job.plist + job.commands.map(c => c.join(" ") + "\n").join("");
   return verb === "install"
-    ? `Installed and loaded ${job.plistPath}. It runs ds9 sweep every hour. The log is ~/.ds9/log/sweep-ts.log\n`
+    ? `Installed and loaded ${job.plistPath}. It runs ds9 sweep every hour. The log is ~/.ds9/log/sweep.log\n`
     : `Removed ${job.plistPath}\n`;
 }

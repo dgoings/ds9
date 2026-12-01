@@ -1,6 +1,6 @@
 # syntax=docker/sandbox-kit:3
 # Project kit: the Workbook CLI and its agent context, for repos that track
-# their work in Workbook. Layered on DS9's base kits (kits/harness supplies
+# their work in Workbook. Layered on DS9's base kits (kits/base supplies
 # GitHub egress and the Git identity) by the repo's .ds9/sandbox.json.
 schemaVersion: "3"
 displayName: Workbook CLI

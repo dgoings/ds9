@@ -1,10 +1,12 @@
-// The tailnet layer: puts a sandbox on the user's Tailscale network, through the kit in kits/ts/tailnet.
+// The tailnet layer: puts a sandbox on the user's Tailscale network, through the kit in kits/tailnet.
 import type { Box } from "../box.ts";
 import type { Layer } from "../core.ts";
 import { Ds9Error } from "../errors.ts";
+import { SERVICE } from "../runs.ts";
 import type { BoxInfo, ExecResult } from "../types.ts";
 import type { TailscaleApi } from "./api.ts";
 
+export const DAEMON = ["sudo", "-n", "/usr/local/bin/ds9-tailscaled"];
 const POLL_EVERY_MS = 3_000;
 const POLL_FOR_MS = 180_000;
 const STATUS_LIMIT_MS = 15_000;
@@ -88,6 +90,7 @@ export function tailnetLayer(deps: { api: () => Promise<TailscaleApi | undefined
       try {
         const has = await box.exec(["sh", "-c", "command -v tailscale >/dev/null"]);
         if (has.exitCode !== 0) return [];
+        await ensureService(box, "tailnet", DAEMON, ["pgrep", "-x", "tailscaled"]);
         await login(box);
       } catch (e) {
         return [redact(`${name} is not on the tailnet: ${reason(e)}`)];
@@ -96,6 +99,19 @@ export function tailnetLayer(deps: { api: () => Promise<TailscaleApi | undefined
       if (port === undefined) return [];
       try { await serve(box, port); } catch (e) {
         return [redact(`${name} is on the tailnet, but port ${port} is not served again: ${reason(e)}`)];
+      }
+      return [];
+    },
+
+    // A sandbox that was moved to the laptop and started again runs no startup commands, so the daemon is started as a run.
+    // It does not log in and does not wait.
+    async started(box) {
+      try {
+        const has = await box.exec(["sh", "-c", "command -v tailscale >/dev/null"]);
+        if (has.exitCode !== 0) return [];
+        await ensureService(box, "tailnet", DAEMON, ["pgrep", "-x", "tailscaled"]);
+      } catch (e) {
+        return [redact(`the tailnet daemon in ${box.info.name} was not started: ${reason(e)}`)];
       }
       return [];
     },
@@ -112,6 +128,13 @@ export function tailnetLayer(deps: { api: () => Promise<TailscaleApi | undefined
       return [];
     },
   };
+}
+
+// Keeps a daemon of the sandbox going as a run. `running` exits 0 when it is already there. True when a run was started.
+export async function ensureService(box: Box, name: string, argv: string[], running: string[], env?: Record<string, string>): Promise<boolean> {
+  if ((await box.exec(running)).exitCode === 0) return false;
+  await box.start(argv, { label: SERVICE + name, ...(env === undefined ? {} : { env }) });
+  return true;
 }
 
 // Serves a port of the sandbox over HTTPS on the tailnet, and saves it so a move serves it again. The URL.

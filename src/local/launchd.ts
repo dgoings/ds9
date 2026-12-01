@@ -3,8 +3,7 @@ import { join } from "node:path";
 import { Ds9Error } from "../errors.ts";
 import type { Runner } from "../proc.ts";
 
-// The Python job keeps com.ds9.sweep.
-export const LABEL = "com.ds9.sweep-ts";
+export const LABEL = "com.ds9.sweep";
 const TRIES = 3;
 // `launchctl bootstrap` exits 5 for a moment after a `bootout`.
 const BUSY = 5;
@@ -73,7 +72,7 @@ export async function installSweep(
   const target = plistPathOf(home);
   const domain = `gui/${uid}`;
   const service = `${domain}/${LABEL}`;
-  const text = plist({ program, path, log: join(logDir, "sweep-ts.log"), env });
+  const text = plist({ program, path, log: join(logDir, "sweep.log"), env });
   const job: Job = {
     plistPath: target, plist: text,
     commands: [["mkdir", "-p", logDir], ["write", target], ["launchctl", "bootout", service], ["launchctl", "bootstrap", domain, target]],

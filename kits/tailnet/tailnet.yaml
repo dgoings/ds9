@@ -1,10 +1,7 @@
 # syntax=docker/sandbox-kit:3
-# Puts the sandbox's T3 server on a tailnet so desktop and phone can reach
-# it without the desktop app holding an SSH tunnel open. Opt-in, separately
-# from ./kits/harness, because it widens egress to Tailscale's hosts:
-#
-#   sbx run claude --kit docker.io/sbx/t3code-kit:latest \
-#     --kit ./kits/harness --kit ./kits/tailnet
+# Puts a sandbox on a tailnet. Opt-in, because it widens egress to
+# Tailscale's hosts. It publishes nothing by itself: it only joins the
+# network.
 #
 # The auth key never lives in the kit or the sandbox environment (sbx has
 # no custom secret services). `ds9 create` and `ds9 move` mint a short-lived
@@ -15,8 +12,7 @@
 schemaVersion: "3"
 displayName: DS9 tailnet
 description: >-
-  Runs tailscaled in userspace mode and serves the sandbox's T3 server on
-  the tailnet over Tailscale Serve HTTPS.
+  Runs tailscaled in userspace mode so the sandbox joins the tailnet.
 
 kind: mixin
 
@@ -26,11 +22,6 @@ args:
     pattern: '^[0-9]+\.[0-9]+\.[0-9]+$'
     description: Tailscale release to install
     buildArg: TAILSCALE_VERSION
-  servePort:
-    default: "3773"
-    pattern: '^[0-9]+$'
-    description: Loopback port for the t3 server that Tailscale Serve fronts
-    env: DS9_T3_PORT
 
 provides: ["tailscale@${{ kit.args.tailscaleVersion }}"]
 
@@ -42,9 +33,8 @@ capabilities:
           # Control plane, login, log upload, and DERP relays (derpN.*).
           - tailscale.com
           - "*.tailscale.com"
-          # Tailscale Serve's HTTPS certificate for <name>.<tailnet>.ts.net
-          # comes from Let's Encrypt over ACME. Without this, every TLS
-          # handshake to the node fails while the cert stays pending.
+          # The HTTPS certificate for <name>.<tailnet>.ts.net comes from
+          # Let's Encrypt over ACME.
           - acme-v02.api.letsencrypt.org
 
   # Node identity survives stop/start and daemon restarts.
@@ -67,58 +57,16 @@ capabilities:
           env: [HTTP_PROXY, HTTPS_PROXY, NO_PROXY, SSL_CERT_FILE]
           description: Start tailscaled in userspace-networking mode
 
-        # The server and every agent session it spawns inherit this
-        # environment, so it has to name everything a session needs:
-        # the egress proxy and CA, and the proxy-managed sentinels.
-        - command: /usr/local/bin/ds9-t3-serve
-          user: agent
-          background: true
-          env:
-            - DS9_T3_PORT
-            - WORKSPACE_DIR
-            - HTTP_PROXY
-            - HTTPS_PROXY
-            - NO_PROXY
-            - http_proxy
-            - https_proxy
-            - no_proxy
-            - NODE_USE_ENV_PROXY
-            - NODE_EXTRA_CA_CERTS
-            - SSL_CERT_FILE
-            - REQUESTS_CA_BUNDLE
-            - GH_TOKEN
-            - ANTHROPIC_API_KEY
-            - MCP_GATEWAY_URL
-            - MCP_SENTINEL_TOKEN_NAME
-            - T3CODE_TELEMETRY_ENABLED
-          description: Serve T3 on the tailnet once tailscale is logged in
-
-      files:
-        # The laptop links this server as a peer (`ds9 create`, `ds9 link`), and
-        # T3 refuses linked-environment work unless both ends have the Labs
-        # toggle on. Seed it so no one has to open this server's settings.
-        # Same values as a sandbox where it was turned on by hand.
-        # overwrite: false keeps settings changed later in the UI.
-        - path: /home/agent/.t3/userdata/settings.json
-          content: |
-            {
-              "linkedEnvironmentsEnabled": true,
-              "guestSharingEnabled": true
-            }
-          mode: "0644"
-          overwrite: false
-          description: Turn on T3's linked-environments Labs setting
-
   - type: com.docker.sandbox/agent-context@1
     optional: true
     config: &agent-context
       content: |
         # Tailnet
 
-        This sandbox's T3 server is published on a tailnet with Tailscale
-        Serve (userspace networking; `tailscale status` shows the node).
-        Do not run `tailscale down`, `tailscale logout`, or `tailscale serve
-        reset`: that disconnects the client driving this session.
+        This sandbox is on a tailnet (userspace networking; `tailscale
+        status` shows the node). Do not run `tailscale down` or
+        `tailscale logout`: that disconnects the client driving this
+        session.
 
   - type: com.docker.sandbox/agent-context@2
     optional: true

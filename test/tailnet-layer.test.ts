@@ -4,7 +4,7 @@ import { Box } from "../src/box.ts";
 import type { Layer } from "../src/core.ts";
 import { Ds9Error } from "../src/errors.ts";
 import type { TailscaleApi } from "../src/tailnet/api.ts";
-import { serve, tailnetLayer } from "../src/tailnet/layer.ts";
+import { DAEMON, ensureService, serve, tailnetLayer } from "../src/tailnet/layer.ts";
 import type { BoxInfo, ExecOptions, ExecResult } from "../src/types.ts";
 import { FakeBackend } from "./fakes.ts";
 
@@ -35,14 +35,14 @@ beforeEach(() => {
     free: async (host: string) => { apiCalls.push(`free ${host}`); if (fail.free) throw fail.free; return []; },
     mintKey: async () => { apiCalls.push("mintKey"); if (fail.mintKey) throw fail.mintKey; return KEY; },
   } as unknown as TailscaleApi;
-  layer = tailnetLayer({ api: async () => (credentials ? api : undefined), kit: "/kits/ts/tailnet", sleep: async ms => { slept.push(ms); } });
+  layer = tailnetLayer({ api: async () => (credentials ? api : undefined), kit: "/kits/tailnet", sleep: async ms => { slept.push(ms); } });
 });
 
 const execs = () => backend.calls.filter(c => c[0] === "exec");
 const argvs = () => execs().map(c => c[2] as string[]);
 
 test("the layer adds its kit", () => {
-  assert.deepEqual(layer.kits, ["/kits/ts/tailnet"]);
+  assert.deepEqual(layer.kits, ["/kits/tailnet"]);
 });
 
 test("created waits for tailscaled, frees the name, and logs in with the key on stdin only", async () => {
@@ -100,38 +100,38 @@ test("moved does nothing in a sandbox without tailscale, and logs in and serves 
 
   backend.calls = [];
   backend.files.set(PORT_FILE, new TextEncoder().encode("3000\n"));
-  backend.execAnswers = [ok, status("NeedsLogin"), ok, ok, ok, { exitCode: 0, stdout: '{"Self":{"DNSName":"ds9-a.tail1234.ts.net."}}', stderr: "" }];
+  backend.execAnswers = [ok, ok, status("NeedsLogin"), ok, ok, ok, { exitCode: 0, stdout: '{"Self":{"DNSName":"ds9-a.tail1234.ts.net."}}', stderr: "" }];
   assert.deepEqual(await layer.moved!(box), []);
   assert.deepEqual(apiCalls, ["free ds9-a", "mintKey"]);
   const run = argvs();
-  assert.deepEqual(run[2], ["ds9-tailscale-login", "ds9-a"]);
-  assert.deepEqual(run[3], ["tailscale", "serve", "--bg", "--https=443", "http://127.0.0.1:3000"]);
+  assert.deepEqual(run[3], ["ds9-tailscale-login", "ds9-a"]);
+  assert.deepEqual(run[4], ["tailscale", "serve", "--bg", "--https=443", "http://127.0.0.1:3000"]);
 });
 
 test("moved turns its failures into warnings that name the sandbox and never the key", async () => {
-  backend.execAnswers = [ok, status("NeedsLogin"), { exitCode: 1, stdout: "", stderr: "refused tskey-auth-one" }];
+  backend.execAnswers = [ok, ok, status("NeedsLogin"), { exitCode: 1, stdout: "", stderr: "refused tskey-auth-one" }];
   const [w] = await layer.moved!(box);
   assert.match(w!, /ds9-a/);
   assert.equal(w!.includes("tskey-"), false);
 
   credentials = false;
-  backend.execAnswers = [ok, status("NeedsLogin")];
+  backend.execAnswers = [ok, ok, status("NeedsLogin")];
   const [none] = await layer.moved!(box);
   assert.match(none!, /ds9-a/);
   assert.match(none!, /no Tailscale OAuth client/);
 
   credentials = true;
   backend.files.set(PORT_FILE, new TextEncoder().encode("8080"));
-  backend.execAnswers = [ok, status("Running"), { exitCode: 1, stdout: "", stderr: "serve refused" }];
+  backend.execAnswers = [ok, ok, status("Running"), { exitCode: 1, stdout: "", stderr: "serve refused" }];
   const [served] = await layer.moved!(box);
   assert.match(served!, /ds9-a/);
   assert.match(served!, /serve refused/);
 
   backend.files.set(PORT_FILE, new TextEncoder().encode("not a port"));
   backend.calls = [];
-  backend.execAnswers = [ok, status("Running")];
+  backend.execAnswers = [ok, ok, status("Running")];
   assert.deepEqual(await layer.moved!(box), []);
-  assert.equal(execs().length, 2);
+  assert.equal(execs().length, 3);
 });
 
 test("removed frees the node, skips a twin, is silent without credentials, and warns when the delete fails", async () => {
@@ -164,4 +164,59 @@ test("serve fails as a serve step when tailscale serve fails or the sandbox has 
   await assert.rejects(serve(box, 3000), (e: Ds9Error) => e.step === "serve" && /not logged in/.test(e.message) && /ds9-a/.test(e.message));
   backend.execAnswers = [ok, ok, { exitCode: 0, stdout: '{"Self":{}}', stderr: "" }];
   await assert.rejects(serve(box, 3000), (e: Ds9Error) => e.step === "serve");
+});
+
+// A box whose own start is recorded, so the daemon's run needs no sandbox.
+const watched = (): { box: Box; starts: unknown[][] } => {
+  const starts: unknown[][] = [];
+  const b = new Box(info, backend, undefined);
+  b.start = (async (argv: string[], opts?: unknown) => { starts.push([argv, opts]); return {}; }) as unknown as Box["start"];
+  return { box: b, starts };
+};
+const pgrep = (code: number): ExecResult => ({ exitCode: code, stdout: "", stderr: "" });
+
+test("the tailnet layer starts its daemon when none runs", async () => {
+  const { box: b, starts } = watched();
+  backend.execAnswers = [pgrep(0), pgrep(1)];
+  assert.equal(await ensureService(b, "tailnet", DAEMON, ["pgrep", "-x", "tailscaled"]), false);
+  assert.deepEqual(starts, []);
+  assert.equal(await ensureService(b, "tailnet", DAEMON, ["pgrep", "-x", "tailscaled"], { A: "1" }), true);
+  assert.deepEqual(starts, [[DAEMON, { label: "ds9 service: tailnet", env: { A: "1" } }]]);
+  assert.deepEqual(DAEMON, ["sudo", "-n", "/usr/local/bin/ds9-tailscaled"]);
+  backend.execAnswers = [pgrep(1)];
+  starts.length = 0;
+  await ensureService(b, "tailnet", DAEMON, ["pgrep", "-x", "tailscaled"]);
+  assert.deepEqual(starts, [[DAEMON, { label: "ds9 service: tailnet" }]]);
+});
+
+test("started starts the daemon only where tailscale is and no daemon runs, and does nothing else", async () => {
+  const { box: b, starts } = watched();
+  backend.execAnswers = [pgrep(1)];
+  assert.deepEqual(await layer.started!(b), []);
+  assert.deepEqual(argvs(), [["sh", "-c", "command -v tailscale >/dev/null"]]);
+  assert.deepEqual(starts, []);
+
+  backend.calls = [];
+  backend.execAnswers = [ok, pgrep(1)];
+  assert.deepEqual(await layer.started!(b), []);
+  assert.deepEqual(starts, [[DAEMON, { label: "ds9 service: tailnet" }]]);
+  assert.deepEqual(argvs(), [["sh", "-c", "command -v tailscale >/dev/null"], ["pgrep", "-x", "tailscaled"]]);
+  assert.deepEqual(apiCalls, []);
+
+  starts.length = 0;
+  backend.execAnswers = [ok, pgrep(0)];
+  assert.deepEqual(await layer.started!(b), []);
+  assert.deepEqual(starts, []);
+});
+
+test("moved starts the daemon before it logs in", async () => {
+  const { box: b, starts } = watched();
+  const order: string[] = [];
+  b.start = (async (argv: string[], opts?: unknown) => { order.push("start"); starts.push([argv, opts]); return {}; }) as unknown as Box["start"];
+  backend.execAnswers = [ok, pgrep(1), status("NeedsLogin"), ok];
+  assert.deepEqual(await layer.moved!(b), []);
+  assert.equal(starts.length, 1);
+  assert.deepEqual(argvs().map(a => a[0]), ["sh", "pgrep", "tailscale", "ds9-tailscale-login"]);
+  assert.deepEqual(order, ["start"]);
+  assert.deepEqual(argvs().indexOf(argvs().find(a => a[0] === "pgrep")!) < argvs().findIndex(a => a[0] === "ds9-tailscale-login"), true);
 });

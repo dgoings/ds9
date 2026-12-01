@@ -1,7 +1,7 @@
 import { Box, WORKDIR, type BoxTools, type MoveOptions, type MoveReport } from "./box.ts";
 import { Ds9Error } from "./errors.ts";
 import { generateName, validateName } from "./names.ts";
-import { allowHost, hostName, LAPTOP, parseDuration } from "./units.ts";
+import { allowHost, hostName, isLaptop, LAPTOP, parseDuration } from "./units.ts";
 import { newlyBlocked } from "./netlog.ts";
 import type { Backend, BoxInfo, CreateSpec, ExecOptions, ExecResult, Network, NetworkEntry, Project, SweepResult, Where } from "./types.ts";
 
@@ -27,9 +27,15 @@ export interface RunOutcome {
 // An optional add-on to a sandbox. Each layer decides for itself whether a sandbox is its own: DS9 keeps no record of it.
 export interface Layer {
   kits?: string[];                                              // kit folders a local create adds
+  needs?: string[];                                             // layers chosen with this one, and set up before it
   created?(box: Box): Promise<string[]>;                        // the last step of create. Its strings are warnings. A throw fails the create, which removes the sandbox.
   moved?(box: Box): Promise<string[]>;                          // on the arrival of a move
+  started?(box: Box): Promise<string[]>;                        // after a stopped sandbox was started. The strings are warnings.
   removed?(info: BoxInfo, twin: boolean): Promise<string[]>;    // after a removal. twin: a sandbox of that name may still be on the other side.
+  // What is going on in a sandbox that DS9's own runs don't show. Undefined: nothing of this layer's is in it.
+  activity?(box: Box): Promise<{ running: boolean; last?: string } | undefined>;
+  // Hourly care of a running sandbox. The strings say what was done, or with dryRun what would be.
+  upkeep?(box: Box, opts: { now: Date; dryRun: boolean }): Promise<string[]>;
 }
 
 export interface Deps {
@@ -38,6 +44,10 @@ export interface Deps {
   project?: (dir: string) => Promise<{ dir: string; project: Project }>;
   snapshot?: (dir: string) => Promise<Uint8Array>;
   kitPath?: (dir: string, entry: string) => string;
+  // The project file of a GitHub repo at a ref, and its kits: references unchanged, `./` entries fetched to local
+  // paths. Undefined: the repo has none. Without it a clone applies nothing from its file, and warns when it asks for more.
+  // With `fetch: false` the entries are checked but not fetched, and `./` entries come back as written.
+  repoProject?: (repo: string, ref?: string, opts?: { fetch?: boolean }) => Promise<{ project: Project; kits: string[] } | undefined>;
   gitIdentity?: () => Promise<GitIdentity | undefined>;
   saveAllow?: (dir: string, hosts: string[]) => Promise<{ added: string[]; project: Project }>;
   // True when sbx on this laptop holds a stored Claude sign-in.
@@ -54,6 +64,8 @@ export interface Ds9 {
   saveNetwork(box: Box, dir: string): Promise<{ added: string[] }>;
   // Renews, stops and removes sandboxes by the rules in src/local/sweep.ts. Only an entry on a laptop with sbx has one.
   sweep(opts?: { dryRun?: boolean }): Promise<SweepResult>;
+  // The registered layers, for the sweep.
+  layers: Record<string, Layer>;
 }
 
 const REPO = /^[\w.-]+\/[\w.-]+$/;
@@ -112,7 +124,22 @@ const interrupted = (name: string, removed: boolean): Ds9Error => removed
   ? new Ds9Error("interrupted", `interrupted: ${name} was removed`)
   : new Ds9Error("interrupted", `interrupted: ${name} is still there`, { leftBehind: [name] });
 
-// A clone's project file comes from inside the sandbox, so nothing in it is applied: it only says whether to warn.
+// Tells every layer a move arrived. A layer's throw is a warning, and the others still run.
+export function movedHook(layers: Record<string, Layer>): (box: Box) => Promise<string[]> {
+  return async b => {
+    const warnings: string[] = [];
+    for (const [x, layer] of Object.entries(layers)) {
+      if (layer.moved === undefined) continue;
+      try { warnings.push(...await layer.moved(b)); } catch (e) {
+        warnings.push(`the ${x} layer failed after ${b.info.name} was moved: ${reason(e)}`);
+      }
+    }
+    return warnings;
+  };
+}
+
+// With no Deps.repoProject, a clone's project file comes from inside the sandbox, so nothing in it is applied: it
+// only says whether to warn.
 async function asksForMore(backend: Backend, name: string): Promise<boolean> {
   try {
     const file = JSON.parse(new TextDecoder().decode(await backend.readFile(name, `${WORKDIR}/.ds9/sandbox.json`)));
@@ -152,6 +179,16 @@ export function makeDs9(deps: Deps): Ds9 {
       }
       return warnings;
     };
+    tools.started = async b => {
+      const warnings: string[] = [];
+      for (const [x, layer] of Object.entries(layers)) {
+        if (layer.started === undefined) continue;
+        try { warnings.push(...await layer.started(b)); } catch (e) {
+          warnings.push(`the ${x} layer failed after ${b.info.name} was started: ${reason(e)}`);
+        }
+      }
+      return warnings;
+    };
   }
   const box = (info: BoxInfo, warnings: string[] = []): Box =>
     new Box(info, info.where === "local" ? deps.local! : deps.cloud!, deps.cloud, warnings, tools);
@@ -173,31 +210,55 @@ export function makeDs9(deps: Deps): Ds9 {
     if (options.upload !== undefined && deps.snapshot === undefined) {
       throw new Ds9Error("upload", "this entry can't read a local folder");
     }
-    const chosen: [string, Layer][] = (options.layers ?? []).map(x => {
+    // Each chosen layer after the ones it needs, each once.
+    const chosen: [string, Layer][] = [];
+    const seen = new Set<string>();
+    const add = (x: string, by?: string): void => {
+      if (chosen.some(([y]) => y === x)) return;
       const layer = Object.hasOwn(layers, x) ? layers[x] : undefined;
-      if (layer === undefined) throw new Ds9Error("create", `no layer named ${x}`);
+      if (layer === undefined) throw new Ds9Error("create", by === undefined ? `no layer named ${x}` : `the ${by} layer needs the ${x} layer, which isn't set up`);
       if (where === "cloud" && (layer.kits ?? []).length > 0) {
         throw new Ds9Error("create", `the ${x} layer needs a kit, and a cloud create can't take kits yet. Create it on the laptop and move it: ds9 move ${options.name ?? "<name>"} --to cloud`);
       }
-      return [x, layer];
-    });
+      seen.add(x);
+      for (const n of layer.needs ?? []) if (!seen.has(n)) add(n, x);
+      chosen.push([x, layer]);
+    };
+    for (const x of options.layers ?? []) add(x);
 
     // Set once the backend is asked to make the sandbox: from then on an interrupt removes it.
     let made: string | undefined;
     // Set when the backend's create rejected: after an interrupt, whether anything is this call's to remove is then checked.
     let createFailed = false;
+    // What the backend made, once it did.
+    let madeInfo: BoxInfo | undefined;
     // One removal however many paths ask for it: a step's own cleanup and the interrupt's share it.
     let removal: Promise<boolean> | undefined;
     const discard = (): Promise<boolean> => (removal ??= removeSure(() => backend.remove(made!), backend, made!));
     try {
+      if (options.name !== undefined) validateName(options.name);
       let project: Project | undefined;
       let projectDir: string | undefined;
+      // A repo's kits as repoProject gave them. Set only when the project file came from a repo.
+      let repoKits: string[] | undefined;
       if (options.upload !== undefined && deps.project !== undefined) ({ dir: projectDir, project } = await step(signal, deps.project(options.upload)));
+      if (options.repo !== undefined && deps.repoProject !== undefined) {
+        // The cloud can't take kits, so they are only checked there, not fetched.
+        const found = await step(signal, deps.repoProject(options.repo, options.ref, { fetch: where === "local" }));
+        if (found !== undefined) ({ project, kits: repoKits } = found);
+      }
       const network: Network = options.network ?? project?.network ?? "open";
-      const allow = [...new Set([...(project?.allow ?? []), ...(options.allow ?? [])].map(allowHost))];
+      // A repo's file can't open the laptop: a laptop host in it is left out unless the caller allows it too. A move
+      // carries the rules, so this holds in the cloud as well.
+      const callerAllow = (options.allow ?? []).map(allowHost);
+      const fileAllow = (project?.allow ?? []).map(allowHost);
+      const leftOut = repoKits === undefined ? [] : [...new Set(fileAllow.filter(h => isLaptop(h) && !callerAllow.includes(h)))];
+      const allow = [...new Set([...fileAllow.filter(h => !leftOut.includes(h)), ...callerAllow])];
+      // The cloud can't build kits yet, so a repo's are left out there. Nothing is said: cloud kits are a later plan.
+      const skipRepoKits = where === "cloud" && repoKits !== undefined && repoKits.length > 0;
       const kits = [
-        ...(project?.kits ?? []).map(entry =>
-          entry.startsWith("./") && deps.kitPath !== undefined && projectDir !== undefined ? deps.kitPath(projectDir, entry) : entry),
+        ...(repoKits !== undefined ? (skipRepoKits ? [] : repoKits) : (project?.kits ?? []).map(entry =>
+          entry.startsWith("./") && deps.kitPath !== undefined && projectDir !== undefined ? deps.kitPath(projectDir, entry) : entry)),
         ...(options.kits ?? []),
         ...chosen.flatMap(([, layer]) => layer.kits ?? []),
       ];
@@ -209,8 +270,15 @@ export function makeDs9(deps: Deps): Ds9 {
         }
       }
 
-      if (options.name !== undefined) validateName(options.name);
       const warnings: string[] = [];
+      if (leftOut.length > 0) {
+        warnings.push(`this repo's .ds9/sandbox.json allows ${leftOut.join(", ")}, which is this laptop. It was left out. To allow it: ${leftOut.map(h => `--allow ${h}`).join(" ")}`);
+      }
+      // Named as the file writes them, not as the paths they were fetched to.
+      if (repoKits !== undefined && repoKits.length > 0 && !skipRepoKits) {
+        const named = project !== undefined && project.kits.length > 0 ? project.kits : repoKits;
+        warnings.push(`${options.repo} brought its own kits: ${named.join(", ")}. A kit can add network rules and runs build steps on this laptop.`);
+      }
       const taken = new Set<string>();
       for (const w of ["local", "cloud"] as const) {
         const b = w === "local" ? deps.local : deps.cloud;
@@ -255,6 +323,7 @@ export function makeDs9(deps: Deps): Ds9 {
       made = name;
       let info: BoxInfo;
       try { info = await backend.create(spec); } catch (e) { createFailed = true; throw e; }
+      madeInfo = info;
       if (aborted(signal)) throw new Stop();
       if (network === "open" && info.network === "restricted") {
         warnings.push(`asked for an open network, but the Docker account's default policy isn't Open, so ${name} is restricted`);
@@ -267,7 +336,7 @@ export function makeDs9(deps: Deps): Ds9 {
         const inWorkdir = { cwd: WORKDIR, timeoutMs: CLONE_TIMEOUT_MS };
         await exec("clone", ["git", "clone", `https://github.com/${options.repo}.git`, "."], inWorkdir);
         if (options.ref !== undefined) await exec("clone", ["git", "checkout", options.ref], inWorkdir);
-        if (await step(signal, asksForMore(backend, name))) {
+        if (deps.repoProject === undefined && await step(signal, asksForMore(backend, name))) {
           warnings.push("this repo's .ds9/sandbox.json asks for kits or a restricted network. A clone doesn't apply them yet: pass --kit, --restricted and --allow yourself.");
         }
       }
@@ -286,11 +355,37 @@ export function makeDs9(deps: Deps): Ds9 {
       }
       return sandbox;
     } catch (e) {
-      if (!aborted(signal)) throw e;
+      if (!aborted(signal)) throw await withLeft(e, await toldLayers());
       if (made === undefined) throw notMade();
       if (createFailed) await whoseIsIt(backend, made, options.name !== undefined);
-      throw interrupted(made, keep ? false : await discard());
+      const gone = keep ? false : await discard();
+      const left = await toldLayers();
+      const error = interrupted(made, gone);
+      throw left.length === 0 ? error : new Ds9Error(error.step, error.message, { leftBehind: [...error.leftBehind, ...left] });
     }
+
+    // Once the sandbox was made and has been removed, each chosen layer hears of it, once.
+    // What it returns, or its failure, is what it left behind.
+    async function toldLayers(): Promise<string[]> {
+      if (madeInfo === undefined || removal === undefined || !(await removal)) return [];
+      const left: string[] = [];
+      for (const [x, layer] of chosen) {
+        if (layer.removed === undefined) continue;
+        try { left.push(...await layer.removed(madeInfo, false)); } catch (err) {
+          left.push(`the ${x} layer failed after ${madeInfo.name} was removed: ${reason(err)}`);
+        }
+      }
+      return left;
+    }
+  }
+
+  // The error, with more added to what it left behind.
+  function withLeft(e: unknown, more: string[]): unknown {
+    if (more.length === 0) return e;
+    if (e instanceof Ds9Error) {
+      return new Ds9Error(e.step, e.message, { ...(e.command === undefined ? {} : { command: e.command }), leftBehind: [...e.leftBehind, ...more], cause: e.cause });
+    }
+    return new Ds9Error("create", reason(e), { leftBehind: more, cause: e });
   }
 
   // After an interrupted create that rejected: returns when the sandbox is this call's to clean up, else throws.
@@ -425,6 +520,7 @@ export function makeDs9(deps: Deps): Ds9 {
   return {
     create, get, list, run,
     async sweep() { throw new Ds9Error("sweep", "a sweep runs on a laptop with sbx"); },
+    layers,
     async saveNetwork(box, dir) {
       if (deps.saveAllow === undefined) throw new Ds9Error("save", "this entry can't write a project file");
       const { added } = await deps.saveAllow(dir, (await box.network.reached()).map(e => e.host));

@@ -4,9 +4,9 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Box } from "../src/box.ts";
-import { makeDs9, type Ds9 } from "../src/core.ts";
+import { makeDs9, type Ds9, type Layer } from "../src/core.ts";
 import { Ds9Error } from "../src/errors.ts";
-import { LIMITS, makeSweeper, planSweep, PYTHON_WORKER, type SweepState } from "../src/local/sweep.ts";
+import { LIMITS, makeSweeper, planSweep, type SweepState } from "../src/local/sweep.ts";
 import type { Template } from "../src/local/templates.ts";
 import type { BoxInfo, ExecResult, Where } from "../src/types.ts";
 
@@ -143,16 +143,12 @@ test("a moved template with no sandbox is removed after an hour; one in use, a y
   assert.equal(plan({ cloud: [cloudBox("ds9-a-aaaaa", "running", { expires: 5 })], templates: [t] }).actions.length, 1);
   assert.deepEqual(plan({ templates: [template("cloud", t.name, 2)] }).actions.map(a => [a.name, a.where]), [[t.name, "cloud"]]);
 });
-test("names in the Python worker shape, and names that are not ds9's, get no action", () => {
-  assert.equal(PYTHON_WORKER.test("ds9-app-ab12"), true);
-  assert.equal(PYTHON_WORKER.test("ds9-a-aaaaa"), false);
+test("every ds9- name is swept, and names that are not ds9's get no action", () => {
   const s = state({
-    local: [local("ds9-app-ab12", "stopped", 500), local("other-thing", "stopped", 500), local("ds9-idle-wxyz", "running", 9)],
-    cloud: [cloudBox("ds9-cloud-ab12", "running", { expires: 1 })],
-    activity: { "ds9-idle-wxyz": { running: false }, "ds9-cloud-ab12": { running: true } },
-    templates: [template("local", "moved-ds9-app-ab12-93e532cc", 5), template("local", "moved-other-thing-93e532cc", 5)],
+    local: [local("ds9-fix-auth", "stopped", 500), local("other-thing", "stopped", 500)],
+    templates: [template("local", "moved-other-thing-93e532cc", 5)],
   });
-  assert.deepEqual(planSweep(s, now), { actions: [], warnings: [] });
+  assert.deepEqual(planSweep(s, now).actions.map(a => [a.kind, a.name]), [["remove", "ds9-fix-auth"]]);
 });
 test("the order is renewals, stops, removes, sources, templates", () => {
   const s = state({
@@ -183,7 +179,7 @@ let base: string;
 let home: string;
 let lock: string;
 let w: World;
-beforeEach(() => { base = home = mkdtempSync(join(tmpdir(), "ds9-sweep-")); lock = join(home, "sweep-ts.lock"); w = new World(); });
+beforeEach(() => { base = home = mkdtempSync(join(tmpdir(), "ds9-sweep-")); lock = join(home, "sweep.lock"); w = new World(); });
 afterEach(() => rmSync(base, { recursive: true, force: true }));
 
 class World {
@@ -194,9 +190,11 @@ class World {
   templateListError: Error | undefined;
   activity: Record<string, string | Error | { exitCode: number; stderr: string }> = {};   // by name: what the activity script prints
   removeFails: Record<string, Error> = {};
+  removeWarnings: Record<string, string[]> = {};
   renewFails: Record<string, Error> = {};
   calls: string[] = [];
   execed: [string, string[], { cwd?: string } | undefined][] = [];
+  layers: Record<string, Layer> = {};
   afterPlan: (() => void) | undefined;
   duringList: (() => void) | undefined;
 
@@ -208,6 +206,7 @@ class World {
   }
 
   ds9: Ds9 = {
+    layers: undefined as never,
     list: async (o?: { where?: Where }) => { this.duringList?.(); return { boxes: this.side(o!.where!).map(b => ({ ...b })), warnings: [] }; },
     get: async (name: string, where?: Where) => {
       const info = this.side(where!).find(b => b.name === name);
@@ -215,6 +214,8 @@ class World {
       return this.box({ ...info });
     },
   } as unknown as Ds9;
+
+  constructor() { Object.defineProperty(this.ds9, "layers", { get: () => this.layers }); }
 
   private box(info: BoxInfo): Box {
     const set = (status: BoxInfo["status"]): void => { for (const b of this.side(info.where)) if (b.name === info.name) b.status = status; };
@@ -236,7 +237,8 @@ class World {
         this.calls.push(`remove ${info.name} ${info.where}${opts?.force === true ? " force" : ""}`);
         const err = this.removeFails[info.name]; if (err !== undefined) throw err;
         const side = this.side(info.where); side.splice(side.findIndex(b => b.name === info.name), 1);
-        return { name: info.name, removed: true, backedUp: [], skipped: [] };
+        const warnings = this.removeWarnings[info.name];
+        return { name: info.name, removed: true, backedUp: [], skipped: [], ...(warnings === undefined ? {} : { warnings }) };
       },
     } as unknown as Box;
   }
@@ -292,7 +294,7 @@ test("the lock's folder is made when it is missing", async () => {
   home = join(home, "a", "b");
   await sweeper()();
   assert.equal(existsSync(home), true);
-  assert.equal(existsSync(join(home, "sweep-ts.lock")), false);
+  assert.equal(existsSync(join(home, "sweep.lock")), false);
 });
 test("a lock left by a dead process is replaced, and the lock is removed after a failure", async () => {
   w.local = [local(NAME, "stopped", 100)];
@@ -332,6 +334,18 @@ test("removal goes through the backup, and a failed backup skips only that sandb
   ]);
   assert.deepEqual(calls("remove"), ["remove ds9-a-aaaaa local", "remove ds9-b-bbbbb local", "remove ds9-s-sssss local force"]);
   assert.equal("error" in r.actions[1]!, false);
+});
+test("a removal's warnings are in the sweep's warnings", async () => {
+  w.local = [local("ds9-a-aaaaa", "stopped", 100), local("ds9-s-sssss", "stopped", 5, 6)];
+  w.cloud = [cloudBox("ds9-s-sssss", "running", { made: 3, expires: 5 })];
+  w.removeWarnings["ds9-a-aaaaa"] = ["couldn't unlink ds9-a-aaaaa from T3 (busy). Unlink it: t3 environment unlink e1"];
+  w.removeWarnings["ds9-s-sssss"] = ["the x layer failed after ds9-s-sssss was removed: broke"];
+  const r = await sweeper()();
+  assert.deepEqual(r.actions.map(a => [a.kind, a.done]), [["remove", true], ["remove-source", true]]);
+  assert.deepEqual(r.warnings, [
+    "ds9-a-aaaaa: couldn't unlink ds9-a-aaaaa from T3 (busy). Unlink it: t3 environment unlink e1",
+    "ds9-s-sssss: the x layer failed after ds9-s-sssss was removed: broke",
+  ]);
 });
 test("a sandbox that started again between the plan and the action is not stopped or removed", async () => {
   w.local = [local("ds9-a-aaaaa", "stopped", 100), local("ds9-b-bbbbb", "running", 5), local("ds9-c-ccccc", "stopped", 100)];
@@ -443,4 +457,69 @@ test("a renewal asks for 8 hours, and a refused one fails alone", async () => {
 });
 test("a library without a laptop has no sweep", async () => {
   await assert.rejects(makeDs9({}).sweep(), (e: Ds9Error) => e.step === "sweep" && e.message === "a sweep runs on a laptop with sbx");
+});
+
+// ---- layers
+
+test("a layer's activity keeps an idle-looking sandbox running", async () => {
+  w.local = [local(NAME, "running", 5)];
+  w.layers = { t3: { activity: async () => ({ running: true }) } };
+  assert.deepEqual((await sweeper()()).actions, []);
+  assert.deepEqual(calls("stop"), []);
+});
+test("a layer's last activity counts toward idle", async () => {
+  w.local = [local(NAME, "running", 5)];
+  w.layers = { t3: { activity: async () => ({ running: false, last: at(1) }) } };
+  assert.deepEqual((await sweeper()()).actions, []);
+  w.layers = { t3: { activity: async () => ({ running: false, last: at(6) }) } };
+  assert.deepEqual((await sweeper()()).actions.map(a => a.kind), ["stop"]);
+  w.layers = { t3: { activity: async () => undefined } };
+  w.local = [local(NAME, "running", 5)];
+  assert.deepEqual((await sweeper()()).actions.map(a => a.kind), ["stop"]);
+});
+test("a layer whose activity throws makes it unknown", async () => {
+  w.local = [local(NAME, "running", 5)];
+  w.layers = { t3: { activity: async () => { throw new Error("t3 is down"); } } };
+  const r = await sweeper()();
+  assert.deepEqual(r.actions, []);
+  assert.deepEqual(r.warnings, [`${NAME}: not stopping it: could not read its runs (the t3 layer: t3 is down)`]);
+  assert.deepEqual(calls("stop"), []);
+});
+test("upkeep runs for running sandboxes the sweep left alone", async () => {
+  const other = "ds9-b-bbbbb";
+  w.local = [local(NAME, "running", 5), local(other, "running", 0.5), local("ds9-c-ccccc", "stopped", 1), local("not-ours", "running", 0.5)];
+  const seen: string[] = [];
+  w.layers = { t3: {
+    activity: async () => undefined,
+    upkeep: async (box, o) => { seen.push(`${box.info.name} ${o.dryRun} ${o.now.toISOString()}`); return ["restarted the app"]; },
+  } };
+  const r = await sweeper()();
+  assert.deepEqual(seen, [`${other} false ${now.toISOString()}`]);
+  assert.deepEqual(r.actions, [
+    { kind: "stop", name: NAME, where: "local", reason: "idle 5h (limit 4h)", done: true },
+    { kind: "upkeep", name: other, where: "local", reason: "restarted the app", done: true },
+  ]);
+});
+test("a dry run asks what upkeep would do", async () => {
+  w.local = [local(NAME, "running", 0.5)];
+  const seen: boolean[] = [];
+  w.layers = { t3: { upkeep: async (_b, o) => { seen.push(o.dryRun); return ["would restart the app"]; } } };
+  const r = await sweeper()({ dryRun: true });
+  assert.deepEqual(seen, [true]);
+  assert.deepEqual(r.actions, [{ kind: "upkeep", name: NAME, where: "local", reason: "would restart the app" }]);
+});
+test("an upkeep that throws is a warning", async () => {
+  w.local = [local(NAME, "running", 0.5), local("ds9-b-bbbbb", "running", 0.5)];
+  const seen: string[] = [];
+  w.layers = { t3: { upkeep: async b => { seen.push(b.info.name); if (b.info.name === NAME) throw new Error("no t3"); return ["ok"]; } } };
+  const r = await sweeper()();
+  assert.deepEqual(seen, [NAME, "ds9-b-bbbbb"]);
+  assert.deepEqual(r.actions.map(a => [a.kind, a.name]), [["upkeep", "ds9-b-bbbbb"]]);
+  assert.deepEqual(r.warnings, [`${NAME}: the t3 layer's upkeep failed: no t3`]);
+});
+
+test("a service run is not activity: with nothing else going, an idle sandbox is stopped", () => {
+  // The sweep reads the sandbox's runs without its service runs, so only a service run going reads as no run and no last time.
+  const s = state({ local: [local("ds9-a-aaaaa", "running", 5)], activity: { "ds9-a-aaaaa": { running: false } } });
+  assert.deepEqual(planSweep(s, now).actions, [{ kind: "stop", name: "ds9-a-aaaaa", where: "local", reason: "idle 5h (limit 4h)" }]);
 });

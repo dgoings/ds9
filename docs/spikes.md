@@ -1952,3 +1952,140 @@ would have removed that template.
 
 Still not tested: a moved sandbox's `gh` while the laptop is asleep, and
 whether a sandbox already in the cloud takes a secret stored later.
+
+## Before the T3 layer (2026-11-30)
+
+Task 1 of the step 4 plan. One sandbox, `ds9-live-t3chk`, made with
+`bin/ds9t create --tailnet --kit spikes/ts/kit-t3 --repo dgoings/ds9`. The
+kit is a throwaway copy of the T3 kit the plan specifies: T3 started on
+`127.0.0.1:3773` with no `--tailscale-serve`. The commands are in
+`spikes/ts/s12-t3.sh`. `sbx` 0.54.1, T3 0.1.13 on the laptop and in the kit.
+
+- **The kits build and start together.** `t3 --version` in the sandbox:
+  `t3 v0.1.13`. The first build failed once on the release download and
+  passed on the retry.
+- **T3 answers inside the sandbox** on `127.0.0.1:3773` with 200.
+- **`ds9 serve <box> 3773` is enough to publish it.** The laptop got 200 from
+  `https://<name>.<suffix>/` about 6 seconds later, and 200 from `/pair`.
+- **The link works over that route.** `t3 pair --label hub-link --ttl 10m` in
+  the sandbox prints a QR and a `Token:` line. `t3 environment link <url>
+  --pairing-code <code> --access full-access` on the laptop exited 0. The
+  list then had one entry with the URL, `status: reachable`, and an
+  `expiresAt` 30 days on. Its keys: `environmentId`, `label`, `urls`,
+  `access`, `linkedAt`, `expiresAt`, `lastReachedAt`, `lastError`, `status`.
+- **A stop and a start keep it.** 200 after 4 seconds, the same
+  `environmentId`, with no second `serve`.
+- **A move to the cloud keeps it.** 200 after 28 seconds, the same
+  `environmentId`, and the T3 project was still there.
+- **A move back to the laptop does not.** The arrival ran none of its kits'
+  startup commands: no `tailscaled`, no T3 server. The move warned
+  `tailscaled in ds9-live-t3chk did not answer within 180 seconds`. The
+  arrival also stops when nothing is attached, so it has lost the kit's
+  long-running capability too. A later start ran no startup command either.
+- **Starting the two daemons by hand brings everything back.**
+  `sudo -n /usr/local/bin/ds9-tailscaled` and `/usr/local/bin/ds9-t3-serve`,
+  each held open by an `sbx exec`. The node came up `Running` with no login,
+  because its state travels inside the image on a move to the laptop. The
+  served port was still set. The laptop got 200, and the link had the same
+  `environmentId`.
+- **`sbx kit add` is not a way round it.** It lists the kit's rules and its
+  storage as new permissions and asks a person at a terminal. `--no-input`
+  and piped input are both refused.
+- **The shapes.** `t3 project add --base-dir /home/agent/.t3 --title ds9
+  /home/agent/workspace` prints `Added project <uuid> (ds9) at
+  /home/agent/workspace.` `t3 thread list --project <id> --json` prints `[]`
+  for a project with no thread. `t3 thread send <thread> -` reads the
+  message from stdin.
+- **The laptop's listings are fast.** `t3 environment list --json` 0.39 s,
+  `tailscale status --json` 0.07 s.
+- **An exec session in the arrival** has the proxy variables, `GH_TOKEN`,
+  `NODE_EXTRA_CA_CERTS` and `WORKSPACE_DIR`. It does not have `DS9_T3_PORT`,
+  `T3CODE_TELEMETRY_ENABLED` or `ANTHROPIC_API_KEY`.
+
+So the T3 kit publishes nothing by itself and `ds9 serve` does it, as the
+plan has it. The new part: a layer starts its own daemon as a run where no
+startup command ran (the plan's Task 3b). This also fixes the tailnet layer
+of step 3, which had the same gap after a move back and was never checked
+live for it.
+
+Not checked: a Python-made worker, because none exists any more. Whether the
+process that holds a run on the laptop keeps Docker's idle clock fresh.
+
+One thing to keep out of every log: the T3 server's own log file holds a
+pairing QR, and so does the output of `t3 pair`.
+
+Removed: the link (`t3 environment unlink`), the sandbox, its tailnet node,
+and the laptop template `moved-ds9-live-t3chk-02bb6bcb`. No cloud template
+was left.
+
+## The live suite with the T3 layer (2026-12-01)
+
+`npm run test:live` on `ds9/t3-layer`, 25 tests. 22 passed on the first run,
+in 20 minutes. The three that failed were a mistake in the test helper: it
+put `--json` after the `--` of an `exec`, where it is part of the command.
+With that fixed, the three pass. The new tests, all real:
+
+- **A long process from the command line,** on the laptop and in the cloud.
+  `exec --detach` starts it, `runs` shows it running, `logs` has its first
+  line, `kill` ends it. Each step is its own `ds9` process.
+- **`create --t3`.** Both kits build, the sandbox joins the tailnet, T3
+  answers on the tailnet, and the laptop's T3 lists the link. `link` returns
+  the same environment. `pair` returns a URL at the sandbox's own address.
+  `rm` unlinks it. About 90 seconds in all.
+- **A T3 sandbox across a move to the cloud and back.** The link is the same
+  environment on both sides. Back on the laptop, DS9 started the tailnet
+  daemon and the T3 server itself, as two runs labelled `ds9 service:`, and
+  the laptop got 200 again. About 5 minutes.
+- **A clone applies the repo's project file.** `create --repo dgoings/ds9`
+  gives no warning, and `workbook`, which the repo's kit provides, is in the
+  sandbox.
+
+Nothing named `ds9-live-` was left: no sandbox, no template on either side,
+no T3 link, no tailnet node.
+
+Not measured: whether the laptop process that holds a service run keeps
+Docker's idle clock fresh. A T3 sandbox moved back to the laptop after the
+laptop restarts: the runs are gone then, and `ds9 start` starts them again
+(unit-tested only).
+
+## The live suite after the rename and the final review (2026-12-01)
+
+`npm run test:live` on `ds9/t3-layer`, twice. Once after the Python code was
+removed and `ds9t` became `ds9` (kits at `kits/`, five-character names). Once
+more after the fixes from the whole-branch review. Both runs: 25 of 25 passed,
+in about 20 minutes.
+
+Nothing named `ds9-live-` was left after either run: no sandbox, no template
+on either side, no T3 link.
+
+The review's fixes are unit-tested, not measured live: `ds9 start --cloud`
+starting a layer's daemon, the wider laptop test for a repo's `allow` list,
+the warning that names a repo's kits, and the quiet `rm` and upkeep when
+Tailscale or the T3 CLI is down.
+
+## The idle clock, and the latest T3 (2026-12-01)
+
+**Does a run keep a laptop sandbox's last-used time fresh? No.** Two plain
+sandboxes on the laptop. One had a run going (`ds9 exec --detach -- sleep
+6000`). The other had nothing.
+
+- The one with nothing stopped by itself within about a minute. `sbx` stops
+  a sandbox that has nothing attached and nothing running.
+- The one with the run stayed running. Its `last_used_at` did not move for
+  18 minutes.
+- A command run in it (`sbx exec <name> true`, and `ds9 runs`) moved
+  `last_used_at` to that moment, each time.
+
+So a daemon kept as a `ds9 service:` run does not hide a sandbox from the
+sweep's idle test. A command run in the sandbox does count as use. The
+hourly job must not run one in every sandbox, and since the final review it
+does not: the T3 upkeep asks only the laptop until it finds a link.
+
+Measured with a plain run, not with the tailnet daemon itself. The clock was
+watched for 18 minutes, not the sweep's 4 hours.
+
+**The T3 kit with `t3Version: latest`.** `sbx` refuses a kit whose
+`provides` line has no version number, or has `latest` as one. The kit has no
+`provides` line now. `ds9 create --t3` then built the kit, and the sandbox
+had `t3 v0.1.13`, the latest release that day. It linked, and `ds9 rm`
+unlinked it.

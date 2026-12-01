@@ -1,3 +1,4 @@
+import { homedir } from "node:os";
 import { parseArgs } from "node:util";
 import type { Ds9 } from "../core.ts";
 import { Ds9Error } from "../errors.ts";
@@ -5,17 +6,23 @@ import { createDs9 } from "../index.ts";
 import { spawnRunner, type Runner } from "../proc.ts";
 import type { TailscaleCredentials } from "../tailnet/api.ts";
 import { tailscaleCredentials } from "../tailnet/credentials.ts";
+import { t3Cli } from "../t3/t3.ts";
 import { commands, PROMPT_AFTER, UsageError, type Values } from "./commands.ts";
 import { dockerCredentials } from "./credentials.ts";
 import { errorJson, USAGE } from "./output.ts";
 
 export interface Io {
-  stdout: (text: string) => void; stderr: (text: string) => void; cwd: string; env: Record<string, string | undefined>; ds9?: Ds9; now?: () => Date;
-  // Aborted by the first SIGINT or SIGTERM during run, create or agent.
+  stdout: (text: string) => void;
+  // Bytes written as they are; a command falls back to decoding them into stdout when it is absent.
+  stdoutBytes?: (data: Uint8Array) => void;
+  stderr: (text: string) => void; cwd: string; env: Record<string, string | undefined>; ds9?: Ds9; now?: () => Date;
+  // Aborted by the first SIGINT or SIGTERM during run, create, agent or logs.
   signal?: AbortSignal;
   // For the keychain; spawnRunner unless given.
   runner?: Runner;
-  // For ds9 sweep install and uninstall; the user's home folder, user id, `bin/ds9t` of this checkout and platform unless given.
+  // True when stdout is a terminal, which is when pair colors its QR.
+  isTTY?: boolean;
+  // For ds9 sweep install and uninstall; the user's home folder, user id, `bin/ds9` of this checkout and platform unless given.
   home?: string; uid?: number; program?: string; platform?: string;
 }
 
@@ -43,7 +50,7 @@ export async function main(argv: string[], io: Io): Promise<number> {
     const job = command.plan({ positionals: parsed.positionals, values, rest, io });
     // A command that needs no sandboxes (the sweep job) builds no Ds9 and reads no Docker credentials.
     if ("standalone" in job) return await job.standalone();
-    const ds9 = io.ds9 ?? createDs9({ ...await dockerOptions(io), tailnet: tailnetOptions(io) });
+    const ds9 = io.ds9 ?? createDs9({ ...await dockerOptions(io), tailnet: tailnetOptions(io), t3: { cli: t3Cli(io.env, io.home ?? homedir()) } });
     return await job(ds9);
   } catch (e) {
     if (e instanceof UsageError) return usage(e.message);
@@ -74,7 +81,7 @@ function promptHint(message: string): string {
 
 // Commands that make a sandbox, and the one that follows a run: an interrupt between the create and the end can leave
 // a sandbox behind under a name never printed, and an interrupt of agent stops the following and not the run.
-export const interruptible = (command: string | undefined): boolean => command === "run" || command === "create" || command === "agent";
+export const interruptible = (command: string | undefined): boolean => command === "run" || command === "create" || command === "agent" || command === "logs";
 
 // The one line an interrupted run or create ends with.
 // Any other interrupt (one whose create failed) is its message, and what it left behind.
@@ -114,7 +121,9 @@ async function dockerOptions(io: Io): Promise<{ docker?: { username: string; tok
 if (import.meta.main) {
   const io: Io = {
     stdout: s => { process.stdout.write(s); },
+    stdoutBytes: d => { process.stdout.write(d); },
     stderr: s => { process.stderr.write(s); },
+    isTTY: process.stdout.isTTY === true,
     cwd: process.cwd(),
     env: process.env,
   };

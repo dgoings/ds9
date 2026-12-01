@@ -8,7 +8,7 @@ import { createDs9 } from "../src/index.ts";
 import { Ds9Error } from "../src/errors.ts";
 import { Box, type MoveOptions, type MoveReport } from "../src/box.ts";
 import type { BoxInfo, CreateSpec, ExecOptions, Where } from "../src/types.ts";
-import { FakeBackend, FakeRunner } from "./fakes.ts";
+import { FakeBackend, FakeCloudApi, FakeRunner } from "./fakes.ts";
 
 const info = (name: string, where: Where, status: BoxInfo["status"]): BoxInfo => ({ name, where, id: name, status });
 const createSpec = (b: FakeBackend): CreateSpec => b.calls.find(c => c[0] === "create")![1] as CreateSpec;
@@ -86,6 +86,141 @@ test("an upload from a subfolder of a restricted project is restricted with the 
     const sbx = fake.calls.map(c => c.argv.join(" ")).filter(a => a.startsWith("sbx policy"));
     assert.deepEqual(sbx, ["sbx policy allow network --sandbox ds9-a pypi.org:443"]);
   } finally { rmSync(repo, { recursive: true, force: true }); }
+});
+// A repo's project file as repoProject gives it: a `./` kit already fetched into the cache.
+const repoDeps = (found: { project: { kits: string[]; network: "open" | "restricted"; allow: string[] }; kits: string[] } | undefined, asked: unknown[][] = []) => ({
+  local, cloud,
+  repoProject: async (repo: string, ref?: string, opts?: { fetch?: boolean }) => { asked.push(opts === undefined ? [repo, ref] : [repo, ref, opts]); return found; },
+  layers: { extra: { kits: ["/layer/kit"] } },
+});
+const restrictedRepo = { project: { kits: ["./.ds9/kit", "org/kit:1"], network: "restricted" as const, allow: ["pypi.org:443"] }, kits: ["/home/.ds9/cache/kits/a-b-sha/.ds9/kit", "org/kit:1"] };
+
+test("a local clone applies the repo's kits, network and allow", async () => {
+  const asked: unknown[][] = [];
+  const box = await makeDs9(repoDeps(restrictedRepo, asked)).create({ where: "local", name: "ds9-a", repo: "a/b", ref: "v1", kits: ["./mine"], layers: ["extra"] });
+  const spec = createSpec(local);
+  assert.deepEqual(asked, [["a/b", "v1", { fetch: true }]]);
+  assert.deepEqual(spec.kits, ["/home/.ds9/cache/kits/a-b-sha/.ds9/kit", "org/kit:1", "./mine", "/layer/kit"]);
+  assert.equal(spec.network, "restricted");
+  assert.deepEqual(spec.allow, ["pypi.org:443", "github.com:443"]);
+  assert.equal(box.warnings.some(w => w.includes("sandbox.json")), false);
+});
+test("a caller's --restricted and --allow win over the repo's", async () => {
+  await makeDs9(repoDeps(restrictedRepo)).create({ where: "local", name: "ds9-a", repo: "a/b", network: "open" });
+  assert.equal(createSpec(local).network, "open");
+  local.calls = [];
+  const open = { project: { kits: [], network: "open" as const, allow: [] }, kits: [] };
+  await makeDs9(repoDeps(open)).create({ where: "local", name: "ds9-b", repo: "a/b", network: "restricted", allow: ["Example.org"] });
+  const spec = createSpec(local);
+  assert.equal(spec.network, "restricted"); assert.deepEqual(spec.allow, ["example.org:443", "github.com:443"]);
+});
+test("a cloud clone applies the network and leaves the kits out", async () => {
+  const box = await makeDs9(repoDeps(restrictedRepo)).create({ where: "cloud", name: "ds9-a", repo: "a/b" });
+  const spec = createSpec(cloud);
+  assert.deepEqual(spec.kits, []);
+  assert.equal(spec.network, "restricted"); assert.deepEqual(spec.allow, ["pypi.org:443", "github.com:443"]);
+  // Nothing is said about the kits a cloud create leaves out.
+  assert.deepEqual(box.warnings.filter(w => w.includes("sandbox.json") || w.includes("kits")), []);
+  const plain = { project: { kits: [], network: "restricted" as const, allow: [] }, kits: [] };
+  assert.equal((await makeDs9(repoDeps(plain)).create({ where: "cloud", name: "ds9-b", repo: "a/b" })).warnings.some(w => w.includes("sandbox.json")), false);
+});
+test("a clone with no project file is as before, with no warning", async () => {
+  // A file in the sandbox that asks for more is not read when the entry reads the repo's file itself.
+  local.files = new Map([["/home/agent/workspace/.ds9/sandbox.json", new TextEncoder().encode('{"kits":["./k"]}')]]);
+  const box = await makeDs9(repoDeps(undefined)).create({ where: "local", name: "ds9-a", repo: "a/b" });
+  const spec = createSpec(local);
+  assert.deepEqual(spec.kits, []); assert.equal(spec.network, "open"); assert.deepEqual(spec.allow, []);
+  assert.equal(box.warnings.some(w => w.includes("sandbox.json")), false);
+});
+test("a project file with ** in allow stops the create", async () => {
+  const deps = { local, repoProject: async () => { throw new Ds9Error("project", 'a/b: .ds9/sandbox.json: "**" allows every host. Leave off --restricted for an open sandbox'); } };
+  await assert.rejects(makeDs9(deps).create({ where: "local", name: "ds9-a", repo: "a/b" }), (e: Ds9Error) => e.step === "project" && /\*\*/.test(e.message) && e.leftBehind.length === 0);
+  assert.equal(local.calls.some(c => c[0] === "create"), false);
+});
+test("createDs9 reads a cloned repo's file with gh", async () => {
+  const fake = new FakeRunner([[["gh", "api", "repos/a/b/contents/.ds9/sandbox.json?ref=v1"],
+    { stdout: JSON.stringify({ content: Buffer.from('{"allow":["**"]}').toString("base64") }) }]]);
+  await assert.rejects(createDs9({ runner: fake.run }).create({ where: "local", name: "ds9-a", repo: "a/b", ref: "v1" }), /a\/b: .ds9\/sandbox.json: "\*\*" allows every host/);
+  assert.equal(fake.calls.some(c => c.argv[0] === "sbx" && c.argv[1] === "create"), false);
+});
+test("a repo's file can't allow the laptop: the host is left out, with a warning", async () => {
+  const laptop = { project: { kits: [], network: "restricted" as const, allow: ["host.docker.internal:5432", "example.com:443"] }, kits: [] };
+  const box = await makeDs9(repoDeps(laptop)).create({ where: "local", name: "ds9-a", repo: "a/b" });
+  assert.deepEqual(createSpec(local).allow, ["example.com:443", "github.com:443"]);
+  assert.deepEqual(box.warnings.filter(w => w.includes("sandbox.json")),
+    ["this repo's .ds9/sandbox.json allows host.docker.internal:5432, which is this laptop. It was left out. To allow it: --allow host.docker.internal:5432"]);
+  // Two laptop hosts in an open file: both left out, and the create goes on.
+  local.calls = [];
+  const two = { project: { kits: [], network: "open" as const, allow: ["localhost:3000", "example.com:443", "host.docker.internal:5432"] }, kits: [] };
+  const open = await makeDs9(repoDeps(two)).create({ where: "local", name: "ds9-b", repo: "a/b" });
+  assert.deepEqual(createSpec(local).allow, ["example.com:443"]);
+  assert.deepEqual(open.warnings.filter(w => w.includes("sandbox.json")),
+    ["this repo's .ds9/sandbox.json allows localhost:3000, host.docker.internal:5432, which is this laptop. It was left out. To allow it: --allow localhost:3000 --allow host.docker.internal:5432"]);
+});
+test("a repo's file can't reach the laptop by another spelling either", async () => {
+  const sly = { project: { kits: [], network: "restricted" as const, allow: ["host.docker.internal.:5432", "gateway.docker.internal:443", "local*:3000", "127.0.0.1:8080", "example.com:443"] }, kits: [] };
+  const box = await makeDs9(repoDeps(sly)).create({ where: "local", name: "ds9-a", repo: "a/b" });
+  assert.deepEqual(createSpec(local).allow, ["example.com:443", "github.com:443"]);
+  assert.deepEqual(box.warnings.filter(w => w.includes("sandbox.json")),
+    ["this repo's .ds9/sandbox.json allows host.docker.internal.:5432, gateway.docker.internal:443, local*:3000, 127.0.0.1:8080, which is this laptop. It was left out. To allow it: --allow host.docker.internal.:5432 --allow gateway.docker.internal:443 --allow local*:3000 --allow 127.0.0.1:8080"]);
+});
+test("a local clone says which kits the repo brought", async () => {
+  const box = await makeDs9(repoDeps(restrictedRepo)).create({ where: "local", name: "ds9-a", repo: "a/b" });
+  assert.deepEqual(box.warnings.filter(w => w.includes("kits")),
+    ["a/b brought its own kits: ./.ds9/kit, org/kit:1. A kit can add network rules and runs build steps on this laptop."]);
+  local.calls = [];
+  const none = { project: { kits: [], network: "open" as const, allow: [] }, kits: [] };
+  assert.equal((await makeDs9(repoDeps(none)).create({ where: "local", name: "ds9-b", repo: "a/b" })).warnings.some(w => w.includes("brought")), false);
+  // In the cloud the kits are left out, so the warning is the one that says so.
+  assert.equal((await makeDs9(repoDeps(restrictedRepo)).create({ where: "cloud", name: "ds9-c", repo: "a/b" })).warnings.some(w => w.includes("brought")), false);
+});
+test("a laptop host the caller allows is kept", async () => {
+  const laptop = { project: { kits: [], network: "restricted" as const, allow: ["host.docker.internal:5432", "example.com:443"] }, kits: [] };
+  const box = await makeDs9(repoDeps(laptop)).create({ where: "local", name: "ds9-a", repo: "a/b", allow: ["host.docker.internal:5432"] });
+  assert.deepEqual(createSpec(local).allow, ["host.docker.internal:5432", "example.com:443", "github.com:443"]);
+  assert.equal(box.warnings.some(w => w.includes("sandbox.json")), false);
+});
+test("a repo's allow and the caller's are joined, and the caller's network wins", async () => {
+  const file = { project: { kits: [], network: "restricted" as const, allow: ["pypi.org:443"] }, kits: [] };
+  await makeDs9(repoDeps(file)).create({ where: "local", name: "ds9-a", repo: "a/b", allow: ["other.example"] });
+  let spec = createSpec(local);
+  assert.equal(spec.network, "restricted"); assert.deepEqual(spec.allow, ["pypi.org:443", "other.example:443", "github.com:443"]);
+  local.calls = [];
+  await makeDs9(repoDeps(file)).create({ where: "local", name: "ds9-b", repo: "a/b", network: "open", allow: ["other.example"] });
+  spec = createSpec(local);
+  assert.equal(spec.network, "open"); assert.deepEqual(spec.allow, ["pypi.org:443", "other.example:443"]);
+  local.calls = [];
+  const openFile = { project: { kits: [], network: "open" as const, allow: ["pypi.org:443"] }, kits: [] };
+  await makeDs9(repoDeps(openFile)).create({ where: "local", name: "ds9-c", repo: "a/b", network: "restricted", allow: ["other.example"] });
+  spec = createSpec(local);
+  assert.equal(spec.network, "restricted"); assert.deepEqual(spec.allow, ["pypi.org:443", "other.example:443", "github.com:443"]);
+});
+test("a local clone asks for the kits to be fetched, a cloud clone doesn't", async () => {
+  const asked: unknown[][] = [];
+  await makeDs9(repoDeps(restrictedRepo, asked)).create({ where: "local", name: "ds9-a", repo: "a/b" });
+  await makeDs9(repoDeps(restrictedRepo, asked)).create({ where: "cloud", name: "ds9-b", repo: "a/b" });
+  assert.deepEqual(asked, [["a/b", undefined, { fetch: true }], ["a/b", undefined, { fetch: false }]]);
+});
+test("a cloud clone through createDs9 fetches no kit", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ds9-core-home-"));
+  const before = process.env.DS9_HOME;
+  process.env.DS9_HOME = home;
+  try {
+    const fake = new FakeRunner([[["gh", "api", "repos/a/b/contents/.ds9/sandbox.json"],
+      { stdout: JSON.stringify({ content: Buffer.from('{"kits":["./kit"]}').toString("base64") }) }]]);
+    const box = await createDs9({ runner: fake.run, cloudApi: new FakeCloudApi() }).create({ where: "cloud", name: "ds9-a", repo: "a/b" });
+    assert.equal(fake.calls.some(c => c.argv.join(" ").includes("commits/")), false);
+    assert.equal(fake.calls.some(c => c.argv[0] === "git" && (c.argv[1] === "init" || c.argv[1] === "-C")), false);
+    assert.equal(box.warnings.some(w => w.includes("kits")), false);
+  } finally {
+    if (before === undefined) delete process.env.DS9_HOME; else process.env.DS9_HOME = before;
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+test("a bad name with a repo makes no gh call", async () => {
+  const asked: unknown[][] = [];
+  await assert.rejects(makeDs9(repoDeps(restrictedRepo, asked)).create({ where: "local", name: "tests", repo: "a/b" }), (e: Ds9Error) => e.step === "name");
+  assert.deepEqual(asked, []);
 });
 test("network: open in the options overrides a restricted project", async () => {
   const ds9 = makeDs9(projectDeps());

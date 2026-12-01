@@ -5,16 +5,20 @@ import { fileURLToPath } from "node:url";
 import type { Ds9, CreateOptions, RunOptions } from "../core.ts";
 import type { AgentMessage, AgentOptions, AgentRun } from "../agent.ts";
 import type { Box } from "../box.ts";
+import type { Proc, Signal } from "../runs.ts";
 import { Ds9Error } from "../errors.ts";
 import { newlyBlocked } from "../netlog.ts";
 import type { ExecOptions, NetworkEntry, Where } from "../types.ts";
 import { spawnRunner } from "../proc.ts";
 import { installSweep, uninstallSweep } from "../local/launchd.ts";
 import { serve as serveIt } from "../tailnet/layer.ts";
+import { checkDevice, link as linkIt, NO_T3_CLI, pair as pairIt, workerUrl } from "../t3/link.ts";
+import { T3, t3Cli } from "../t3/t3.ts";
+import { encode, render } from "../t3/qr.ts";
 import { parseDuration } from "../units.ts";
 import { claudeToken } from "./credentials.ts";
 import type { Io } from "./main.ts";
-import { boxTable, entryList, errorJson, lineBreak, moved, refusedLine, removed, stoppedLine, sweepJobText, sweepText, TRUNCATED, warningLine } from "./output.ts";
+import { boxTable, entryList, errorJson, lineBreak, moved, refusedLine, removed, runTable, stoppedLine, sweepJobText, sweepText, TRUNCATED, warningLine } from "./output.ts";
 
 export class UsageError extends Error {}
 
@@ -93,7 +97,8 @@ function createOptions(p: Parsed): CreateOptions {
   const onTimeout = oneOf(v, "on-timeout", ["stop", "delete"]); if (onTimeout !== undefined) o.onTimeout = onTimeout;
   const secrets = many(v, "secret"); if (secrets !== undefined) o.secrets = secrets;
   if (flag(v, "restricted")) o.network = "restricted";
-  if (flag(v, "tailnet")) o.layers = ["tailnet"];
+  const layers = [...(flag(v, "tailnet") ? ["tailnet"] : []), ...(flag(v, "t3") ? ["t3"] : [])];
+  if (layers.length > 0) o.layers = layers;
   const allow = many(v, "allow"); if (allow !== undefined) o.allow = allow;
   const arch = oneOf(v, "arch", ["arm64", "amd64"]); if (arch !== undefined) o.arch = arch;
   if (p.io.signal !== undefined) o.signal = p.io.signal;
@@ -120,15 +125,31 @@ function report(io: Io, v: Values, stderr: string, lines: string[]): void {
   if (lines.length > 0) io.stderr(lineBreak(stderr) + lines.join(""));
 }
 
+// The laptop's T3 CLI, from the environment and the home folder.
+const t3Of = (io: Io): T3 => new T3(io.runner ?? spawnRunner, t3Cli(io.env, io.home ?? homedir()));
+
 const create: Command = {
-  options: { ...createFlags, tailnet: { type: "boolean" }, ...json },
+  options: { ...createFlags, tailnet: { type: "boolean" }, t3: { type: "boolean" }, ...json },
   plan: p => {
     if (p.positionals.length > 0) throw new UsageError("create takes no arguments: name the sandbox with --name");
     const options = createOptions(p);
+    const t3 = flag(p.values, "t3");
     return async ds9 => {
+      // A cloud create is refused by the layer's own check. Here a laptop with no T3 CLI is refused before anything is made.
+      if (t3 && options.where !== "cloud") {
+        const t = t3Of(p.io);
+        if (!t.installed()) throw new Ds9Error("create", NO_T3_CLI(t.cli));
+      }
       const b = await ds9.create(options);
       const { name, where, network } = b.info;
-      out(p.io, p.values, { name, where, ...(network === undefined ? {} : { network }), warnings: b.warnings }, `${name}  ${where}  ${network ?? "-"}\n`);
+      let url: string | undefined;
+      if (t3) {
+        try { url = await workerUrl(p.io.runner ?? spawnRunner, name); } catch (e) {
+          throw new Ds9Error("t3", `${name} was created, but its T3 address is not known: ${e instanceof Error ? e.message : String(e)}`, { leftBehind: [name] });
+        }
+      }
+      out(p.io, p.values, { name, where, ...(network === undefined ? {} : { network }), warnings: b.warnings, ...(url === undefined ? {} : { url }) },
+        `${name}  ${where}  ${network ?? "-"}\n` + (url === undefined ? "" : `T3: ${url}\n`));
       warn(p.io, p.values, b.warnings);
       return 0;
     };
@@ -159,12 +180,26 @@ const run: Command = {
   },
 };
 
+const logsCommand = (name: string, run: string, w: Where): string => `ds9 logs ${name} ${run} ${sideFlag(w)}`;
+
 const exec: Command = {
-  options: { ...side, cwd: { type: "string" }, timeout: { type: "string" }, ...json },
+  options: { ...side, cwd: { type: "string" }, timeout: { type: "string" }, detach: { type: "boolean" }, ...json },
   plan: p => {
     const name = box(p);
     const cmd = command(p);
     const w = where(p.values);
+    if (flag(p.values, "detach")) {
+      if (str(p.values, "timeout") !== undefined) throw new UsageError("--timeout is for a command ds9 waits for");
+      const cwd = str(p.values, "cwd");
+      return async ds9 => {
+        const b = await ds9.get(name, w);
+        const proc = await b.start(cmd, cwd === undefined ? {} : { cwd });
+        const at = b.info.where;
+        out(p.io, p.values, { run: proc.id, box: name, where: at }, `Started ${proc.id} in ${name}. Read it: ${logsCommand(name, proc.id, at)}\n`);
+        warn(p.io, p.values, b.warnings);
+        return 0;
+      };
+    }
     const options: ExecOptions = {};
     const cwd = str(p.values, "cwd"); if (cwd !== undefined) options.cwd = cwd;
     const timeout = str(p.values, "timeout"); if (timeout !== undefined) options.timeoutMs = parseDuration(timeout);
@@ -208,7 +243,7 @@ const ls: Command = {
 };
 
 // `w` is the flag given: undefined when ds9.get chose the copy.
-function lifecycle(act: (b: Box, w: Where | undefined) => Promise<void>): Command {
+function lifecycle(act: (b: Box, w: Where | undefined) => Promise<string[]>): Command {
   return {
     options: { ...side, ...json },
     plan: p => {
@@ -216,17 +251,17 @@ function lifecycle(act: (b: Box, w: Where | undefined) => Promise<void>): Comman
       const w = where(p.values);
       return async ds9 => {
         const b = await ds9.get(name, w);
-        await act(b, w);
+        const warnings = await act(b, w);
         // The box's own record is from before the change, so the status is what the change makes it.
         const status = act === stopIt ? "stopped" : "running";
-        out(p.io, p.values, { name, where: b.info.where, status }, `${name}  ${status}\n`);
-        warn(p.io, p.values, b.warnings);
+        out(p.io, p.values, { name, where: b.info.where, status, ...(warnings.length > 0 ? { warnings } : {}) }, `${name}  ${status}\n`);
+        warn(p.io, p.values, [...b.warnings, ...warnings]);
         return 0;
       };
     },
   };
 }
-const stopIt = (b: Box): Promise<void> => b.stop();
+const stopIt = async (b: Box): Promise<string[]> => { await b.stop(); return []; };
 const stop = lifecycle(stopIt);
 // With --local the person named the laptop copy, so a cloud copy of its name is no refusal.
 const start = lifecycle((b, w) => b.resume(w === "local" ? { chosen: true } : {}));
@@ -427,6 +462,105 @@ const agent: Command = {
   },
 };
 
+// The sandbox name and the run: ds9 <command> <box> <run>.
+function boxAndRun(p: Parsed, form: string): [string, string] {
+  const [name, run, ...extra] = p.positionals;
+  if (name === undefined || run === undefined || extra.length > 0) throw new UsageError(`give a sandbox name and a run: ds9 ${form}`);
+  return [name, run];
+}
+
+const runs: Command = {
+  options: { ...side, ...json },
+  plan: p => {
+    const name = box(p);
+    const w = where(p.values);
+    return async ds9 => {
+      const b = await ds9.get(name, w);
+      const list = [];
+      for (const info of await b.processes()) {
+        const s = await (await b.process(info.id)).state();
+        list.push({
+          run: info.id, kind: info.kind, state: s.state, ...(s.state === "exited" ? { exitCode: s.exitCode } : {}),
+          startedAt: info.startedAt, argv: info.argv, ...(info.label === undefined ? {} : { label: info.label }),
+        });
+      }
+      out(p.io, p.values, { runs: list }, list.length === 0 ? `No runs in ${name}.\n` : runTable(list));
+      warn(p.io, p.values, b.warnings);
+      return 0;
+    };
+  },
+};
+
+const logs: Command = {
+  options: { ...side, ...json, stderr: { type: "boolean" }, follow: { type: "boolean" } },
+  plan: p => {
+    const [name, id] = boxAndRun(p, "logs <box> <run>");
+    const w = where(p.values);
+    const stream = flag(p.values, "stderr") ? "stderr" : "stdout";
+    const follow = flag(p.values, "follow");
+    const quiet = flag(p.values, "json");
+    return async ds9 => {
+      const b = await ds9.get(name, w);
+      const proc = await b.process(id);
+      const at = b.info.where;
+      const kept: Uint8Array[] = [];
+      const write = (data: Uint8Array): void => {
+        if (quiet) kept.push(data);
+        else if (p.io.stdoutBytes !== undefined) p.io.stdoutBytes(data);
+        else p.io.stdout(new TextDecoder().decode(data));
+      };
+      const signal = p.io.signal;
+      if (follow) {
+        for await (const data of proc.follow({ stream, ...(signal === undefined ? {} : { signal }) })) write(data);
+        if (signal?.aborted === true) {
+          const why = `stopped following. ${id} is still running in ${name}: ds9 logs ${name} ${id} --follow ${sideFlag(at)}`;
+          if (quiet) p.io.stdout(errorJson(new Ds9Error("interrupted", why)));
+          else p.io.stderr(`ds9: ${why}\n`);
+          return 130;
+        }
+      } else {
+        for (let from = 0; ;) {
+          const page = await proc.output({ stream, from });
+          if (page.data.length > 0) write(page.data);
+          if (page.end || page.data.length === 0) break;
+          from = page.next;
+        }
+      }
+      if (quiet) {
+        const s = await proc.state();
+        const all = new Uint8Array(kept.reduce((n, d) => n + d.length, 0));
+        let at0 = 0;
+        for (const d of kept) { all.set(d, at0); at0 += d.length; }
+        p.io.stdout(JSON.stringify({
+          run: id, box: name, where: at, stream, state: s.state, ...(s.state === "exited" ? { exitCode: s.exitCode } : {}),
+          output: new TextDecoder().decode(all),
+        }) + "\n");
+      }
+      warn(p.io, p.values, b.warnings);
+      return 0;
+    };
+  },
+};
+
+const SIGNALS = ["TERM", "KILL", "INT", "HUP"] as const satisfies readonly Signal[];
+
+const kill: Command = {
+  options: { ...side, ...json, signal: { type: "string" } },
+  plan: p => {
+    const [name, id] = boxAndRun(p, "kill <box> <run>");
+    const w = where(p.values);
+    const sig = oneOf(p.values, "signal", SIGNALS) ?? "TERM";
+    return async ds9 => {
+      const b = await ds9.get(name, w);
+      const proc: Proc = await b.process(id);
+      await proc.signal(sig);
+      out(p.io, p.values, { run: id, box: name, where: b.info.where, signal: sig }, `Sent ${sig} to ${id} in ${name}.\n`);
+      warn(p.io, p.values, b.warnings);
+      return 0;
+    };
+  },
+};
+
 // The sandbox is on the other side from --to.
 const move: Command = {
   options: { to: { type: "string" }, ttl: { type: "string" }, "no-backup": { type: "boolean" }, ...json },
@@ -456,7 +590,7 @@ async function sweepJob(p: Parsed, verb: "install" | "uninstall", dryRun: boolea
   const uid = io.uid ?? process.getuid!();
   const opts = dryRun ? { dryRun } : {};
   const job = verb === "install"
-    ? await installSweep({ runner, home, uid, program: io.program ?? fileURLToPath(new URL("../../bin/ds9t", import.meta.url)), env: io.env }, opts)
+    ? await installSweep({ runner, home, uid, program: io.program ?? fileURLToPath(new URL("../../bin/ds9", import.meta.url)), env: io.env }, opts)
     : await uninstallSweep({ runner, home, uid }, opts);
   out(io, p.values, job, sweepJobText(verb, job, dryRun));
   return 0;
@@ -499,4 +633,43 @@ const serve: Command = {
   },
 };
 
-export const commands: Record<string, Command> = { create, run, exec, ls, stop, start, rm, net, agent, move, sweep, serve };
+
+// Links a sandbox's T3 server to the T3 Code on the laptop.
+const linkCommand: Command = {
+  options: { ...side, ...json },
+  plan: p => {
+    const name = box(p);
+    const w = where(p.values);
+    return async ds9 => {
+      const t3 = t3Of(p.io);
+      if (!t3.installed()) throw new Ds9Error("link", NO_T3_CLI(t3.cli));
+      const b = await ds9.get(name, w);
+      const result = await linkIt({ t3, runner: p.io.runner ?? spawnRunner }, b);
+      out(p.io, p.values, result, `Linked ${result.name} to T3 as ${result.environmentId}.\n`);
+      warn(p.io, p.values, b.warnings);
+      return 0;
+    };
+  },
+};
+
+// Mints a single-use pairing URL for a phone or other device. The token is in the result and nowhere else.
+const pairCommand: Command = {
+  options: { ...side, device: { type: "string" }, ...json },
+  plan: p => {
+    const name = box(p);
+    const w = where(p.values);
+    const device = str(p.values, "device") ?? "phone";
+    try { checkDevice(device); } catch (e) { throw new UsageError(e instanceof Error ? e.message : String(e)); }
+    return async ds9 => {
+      const b = await ds9.get(name, w);
+      const { url, appLink } = await pairIt({ runner: p.io.runner ?? spawnRunner }, b, device);
+      const matrix = encode(new TextEncoder().encode(url));
+      out(p.io, p.values, { url, appLink, qr: render(matrix, false) },
+        `Pairing URL (single use, expires in 10 minutes):\n  ${url}\n\nApp link:\n  ${appLink}\n\n${render(matrix, p.io.isTTY === true)}\n`);
+      warn(p.io, p.values, b.warnings);
+      return 0;
+    };
+  },
+};
+
+export const commands: Record<string, Command> = { create, run, exec, runs, logs, kill, ls, stop, start, rm, net, agent, move, sweep, serve, link: linkCommand, pair: pairCommand };

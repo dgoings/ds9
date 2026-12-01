@@ -6,6 +6,7 @@ import type { Deps } from "../core.ts";
 import { Ds9Error } from "../errors.ts";
 import type { Runner } from "../proc.ts";
 import type { Backend, BoxInfo, Rules, Where } from "../types.ts";
+import { isService } from "../runs.ts";
 import { parseDuration } from "../units.ts";
 import { CARRY, pack, settle, transcripts } from "./carry.ts";
 import { movedTemplates, removeTemplate, sandboxOf } from "./templates.ts";
@@ -34,6 +35,7 @@ function olderThan(a: BoxInfo, b: BoxInfo): boolean {
 async function running(box: Box): Promise<MoveReport["interrupted"]> {
   const found: MoveReport["interrupted"] = [];
   for (const p of await box.processes()) {
+    if (isService(p)) continue;
     if (p.kind === "agent") {
       const s = await (await box.agentRun(p.id)).status();
       if (s.state === "running") found.push({ run: p.id, kind: "agent", ...(s.sessionId === undefined ? {} : { sessionId: s.sessionId }) });
@@ -94,7 +96,7 @@ export function makeMover(deps: {
     if (opts.backup === false) {
       warnings.push("not backed up before the move, as asked");
       if (box.info.status !== "running") {
-        try { await box.resume({ chosen: true }); } catch (e) {
+        try { await box.resume({ chosen: true, layers: false }); } catch (e) {
           throw new Ds9Error("move", `could not start ${name} to move it: ${trim(reason(e))}. Nothing was moved.`, { cause: e });
         }
       }

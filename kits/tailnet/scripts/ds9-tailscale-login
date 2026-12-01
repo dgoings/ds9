@@ -18,7 +18,7 @@ if [ ! -s "$keyfile" ]; then
   exit 2
 fi
 
-# --operator lets the agent user run `tailscale serve` (t3 does) without sudo.
+# --operator lets the agent user run `tailscale serve` without sudo.
 sudo tailscale up \
   --auth-key="file:$keyfile" \
   --hostname="$hostname" \

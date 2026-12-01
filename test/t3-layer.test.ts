@@ -1,0 +1,445 @@
+import { test, beforeEach } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { Box } from "../src/box.ts";
+import type { Layer } from "../src/core.ts";
+import { Ds9Error } from "../src/errors.ts";
+import { createDs9 } from "../src/index.ts";
+import type { RunResult } from "../src/proc.ts";
+import { RENEW_WITHIN_DAYS, resumeMessage, T3_FILE, t3Layer } from "../src/t3/layer.ts";
+import { T3 } from "../src/t3/t3.ts";
+import type { BoxInfo, ExecOptions, ExecResult } from "../src/types.ts";
+import { FakeBackend, FakeRunner } from "./fakes.ts";
+
+const CLI = "/h/.t3/bin/t3";
+const URL_A = "https://ds9-a.tail1.ts.net";
+const ID = "24eb58fc-19f7-4fda-aa00-a46549616d04";
+const NOW = new Date("2026-11-30T12:00:00Z");
+const ok = (stdout = "", stderr = ""): ExecResult => ({ exitCode: 0, stdout, stderr });
+const no = (stderr = ""): ExecResult => ({ exitCode: 1, stdout: "", stderr });
+const json = (o: unknown): Partial<RunResult> => ({ stdout: JSON.stringify(o) });
+const SUFFIX = json({ MagicDNSSuffix: "tail1.ts.net", BackendState: "Running", Self: { DNSName: "lap.tail1.ts.net." } });
+const SELF = ok(JSON.stringify({ Self: { DNSName: "ds9-a.tail1.ts.net." } }));
+const MINTED = ok("QR QR\nToken: tok123\n");
+const ADDED = ok(`Added project ${ID} (ds9) at /home/agent/workspace.\n`);
+const env = (id: string, url: string, expiresAt: string) => ({ environmentId: id, urls: [url], expiresAt });
+const CURL = ["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", "5", `${URL_A}/`];
+const ANSWERS = ["curl", "-s", "-o", "/dev/null", "--max-time", "3", "http://127.0.0.1:3773/"];
+const THREADS = ["t3", "thread", "list", "--project", ID, "--json"];
+const fixture = JSON.parse(readFileSync(new URL("./fixtures/t3_thread_list.json", import.meta.url), "utf8"))[0];
+const thread = (patch: object) => ({ ...fixture, ...patch });
+
+let backend: FakeBackend;
+let box: Box;
+let starts: unknown[][];
+let slept: number[];
+let installed: boolean;
+const info: BoxInfo = { name: "ds9-a", where: "local", id: "ds9-a", status: "running" };
+
+beforeEach(() => {
+  backend = new FakeBackend("local");
+  backend.boxes = [info];
+  box = new Box(info, backend, undefined);
+  starts = [];
+  box.start = (async (argv: string[], opts?: unknown) => { starts.push([argv, opts]); return {}; }) as unknown as Box["start"];
+  slept = [];
+  installed = true;
+});
+
+// A clock starts at NOW and moves forward by each sleep, and by `curlMs` per curl.
+function setup(answers: [string[], Partial<RunResult>][] = [], curlMs?: number): { runner: FakeRunner; layer: Layer } {
+  const runner = new FakeRunner(answers);
+  let t = NOW.getTime();
+  const run: typeof runner.run = async (argv, opts) => {
+    if (curlMs !== undefined && argv[0] === "curl") t += curlMs;
+    return runner.run(argv, opts);
+  };
+  const layer = t3Layer({
+    t3: new T3(run, CLI, () => installed), runner: run, kits: ["/k/base", "/k/t3"],
+    sleep: async ms => { slept.push(ms); t += ms; }, now: () => new Date(t),
+  });
+  return { runner, layer };
+}
+const execs = () => backend.calls.filter(c => c[0] === "exec");
+const argvs = () => execs().map(c => c[2] as string[]);
+const withProject = () => backend.files.set(T3_FILE, new TextEncoder().encode(JSON.stringify({ projectId: ID })));
+// The runner's answers for a link: the laptop's tailnet, the link, then the listing.
+const LINK: [string[], Partial<RunResult>][] = [
+  [["tailscale"], SUFFIX], [[CLI, "environment", "link"], {}], [[CLI, "environment", "list"], json([env("e1", URL_A, "2026-12-30T00:00:00Z")])],
+];
+
+test("created serves the port, waits for 200, links, and adds the project", async () => {
+  const { runner, layer } = setup([[["curl"], { stdout: "200" }], ...LINK]);
+  backend.execAnswers = [ok(), ok(), SELF, ok(), MINTED, ok(), ok("git@github.com:o/my-repo.git\n"), ADDED, ok()];
+  assert.deepEqual(await layer.created!(box), []);
+  assert.deepEqual(argvs(), [
+    ["tailscale", "serve", "--bg", "--https=443", "http://127.0.0.1:3773"],
+    ["sh", "-c", "mkdir -p /home/agent/.ds9 && printf '%s\\n' \"$1\" > /home/agent/.ds9/tailnet-serve", "sh", "3773"],
+    ["tailscale", "status", "--json"],
+    ["sh", "-c", "command -v t3"],
+    ["t3", "pair", "--label", "hub-link", "--ttl", "10m"],
+    ["test", "-e", "/home/agent/workspace/.git"],
+    ["git", "-C", "/home/agent/workspace", "remote", "get-url", "origin"],
+    ["t3", "project", "add", "--base-dir", "/home/agent/.t3", "--title", "my-repo", "/home/agent/workspace"],
+    ["sh", "-c", `mkdir -p /home/agent/.ds9 && cat > ${T3_FILE}.tmp && mv ${T3_FILE}.tmp ${T3_FILE}`],
+  ]);
+  const write = execs().at(-1)![3] as ExecOptions;
+  assert.deepEqual(JSON.parse(write.input as string), { projectId: ID });
+  assert.deepEqual(runner.calls.map(c => c.argv.slice(0, 3)), [
+    CURL.slice(0, 3), ["tailscale", "status", "--json"], [CLI, "environment", "link"], [CLI, "environment", "list"],
+  ]);
+  assert.deepEqual(runner.calls[0]!.argv, CURL);
+  assert.deepEqual(slept, []);
+  assert.equal(T3_FILE, "/home/agent/.ds9/t3.json");
+});
+
+test("created titles the project with the sandbox's name when the clone has no origin", async () => {
+  const { layer } = setup([[["curl"], { stdout: "200" }], ...LINK]);
+  backend.execAnswers = [ok(), ok(), SELF, ok(), MINTED, ok(), no("no origin"), ADDED, ok()];
+  await layer.created!(box);
+  assert.deepEqual(argvs()[7], ["t3", "project", "add", "--base-dir", "/home/agent/.t3", "--title", "ds9-a", "/home/agent/workspace"]);
+});
+
+test("created waits through 000 and 502 until 200", async () => {
+  const { runner, layer } = setup([[["curl"], { stdout: "000", code: 28 }], [["curl"], { stdout: "502" }], [["curl"], { stdout: "200" }], ...LINK]);
+  backend.execAnswers = [ok(), ok(), SELF, ok(), MINTED, no()];
+  await layer.created!(box);
+  assert.equal(runner.calls.filter(c => c.argv[0] === "curl").length, 3);
+  assert.deepEqual(slept, [3000, 3000]);
+});
+
+test("created gives up after 180 seconds", async () => {
+  const { runner, layer } = setup();
+  backend.execAnswers = [ok(), ok(), SELF];
+  await assert.rejects(layer.created!(box), (e: Ds9Error) =>
+    e.step === "t3" && e.message === `timed out after 180s waiting for T3 at ${URL_A}`);
+  assert.equal(slept.reduce((a, b) => a + b, 0), 180_000);
+  assert.ok(slept.every(ms => ms === 3000));
+  assert.ok(runner.calls.every(c => c.argv[0] === "curl"));
+});
+
+test("created counts the time curl takes toward the 180 seconds", async () => {
+  const { runner, layer } = setup([], 5_000);
+  backend.execAnswers = [ok(), ok(), SELF];
+  await assert.rejects(layer.created!(box), (e: Ds9Error) =>
+    e.step === "t3" && e.message === `timed out after 180s waiting for T3 at ${URL_A}`);
+  // 8 s a round (5 s curl, 3 s sleep): the 23rd curl ends at 181 s.
+  assert.equal(runner.calls.filter(c => c.argv[0] === "curl").length, 23);
+  assert.equal(slept.length, 22);
+});
+
+test("created adds no project when the workspace is not a checkout", async () => {
+  const { layer } = setup([[["curl"], { stdout: "200" }], ...LINK]);
+  backend.execAnswers = [ok(), ok(), SELF, ok(), MINTED, no()];
+  assert.deepEqual(await layer.created!(box), []);
+  assert.deepEqual(argvs().at(-1), ["test", "-e", "/home/agent/workspace/.git"]);
+});
+
+test("created does not add the project twice", async () => {
+  withProject();
+  const { layer } = setup([[["curl"], { stdout: "200" }], ...LINK]);
+  backend.execAnswers = [ok(), ok(), SELF, ok(), MINTED, ok()];
+  assert.deepEqual(await layer.created!(box), []);
+  assert.equal(argvs().some(a => a[1] === "project"), false);
+});
+
+test("created fails when the project id can't be read", async () => {
+  const { layer } = setup([[["curl"], { stdout: "200" }], ...LINK]);
+  backend.execAnswers = [ok(), ok(), SELF, ok(), MINTED, ok(), ok("https://github.com/o/r\n"), ok("something else\n")];
+  await assert.rejects(layer.created!(box), (e: Ds9Error) => e.step === "t3" && e.message === "could not read the project id from t3 project add");
+  assert.equal(argvs().some(a => a[0] === "sh" && String(a[2]).includes("t3.json")), false);
+});
+
+test("created refuses when the laptop has no T3 CLI", async () => {
+  installed = false;
+  const { runner, layer } = setup();
+  await assert.rejects(layer.created!(box), (e: Ds9Error) =>
+    e.step === "t3" && e.message === `no T3 CLI at ${CLI}. Install T3 Code, or set DS9_T3_CLI.`);
+  assert.deepEqual(backend.calls, []);
+  assert.deepEqual(runner.calls, []);
+});
+
+test("a failed serve fails the create at the t3 step", async () => {
+  const { layer } = setup();
+  backend.execAnswers = [no("serve refused")];
+  await assert.rejects(layer.created!(box), (e: Ds9Error) => e.step === "t3" && /serve refused/.test(e.message));
+});
+
+test("moved does nothing in a sandbox with no t3", async () => {
+  const { runner, layer } = setup();
+  backend.execAnswers = [no()];
+  assert.deepEqual(await layer.moved!(box), []);
+  assert.deepEqual(argvs(), [["sh", "-c", "command -v t3"]]);
+  assert.deepEqual(runner.calls, []);
+  assert.deepEqual(starts, []);
+});
+
+test("moved messages only fresh, unarchived threads", async () => {
+  withProject();
+  const { runner, layer } = setup([[["tailscale"], SUFFIX], [["curl"], { stdout: "200" }]]);
+  const threads = [
+    thread({ threadId: "t-fresh", updatedAt: "2026-11-30T10:00:00.000Z" }),
+    thread({ threadId: "t-archived", updatedAt: "2026-11-30T10:00:00.000Z", archived: true }),
+    thread({ threadId: "t-stale", updatedAt: "2026-11-28T10:00:00.000Z" }),
+    thread({ threadId: "t-recent", updatedAt: "2026-11-29T13:00:00Z", status: "idle" }),
+  ];
+  backend.execAnswers = [ok(), ok(), ok(JSON.stringify(threads)), ok(), ok()];
+  assert.deepEqual(await layer.moved!(box), []);
+  assert.deepEqual(runner.calls.map(c => c.argv[0]), ["tailscale", "curl"]);
+  assert.deepEqual(argvs(), [
+    ["sh", "-c", "command -v t3"], ANSWERS, THREADS,
+    ["t3", "thread", "send", "t-fresh", "-"], ["t3", "thread", "send", "t-recent", "-"],
+  ]);
+  for (const c of execs().slice(3)) assert.equal((c[3] as ExecOptions).input, resumeMessage("local"));
+  assert.equal(resumeMessage("local"), "This sandbox just moved to the laptop. Running processes were stopped; restart anything you need (dev servers, watchers) and carry on where you left off.");
+  assert.equal(resumeMessage("cloud"), "This sandbox just moved to the cloud. Running processes were stopped; restart anything you need (dev servers, watchers) and carry on where you left off.");
+});
+
+test("moved with no project sends nothing", async () => {
+  const { layer } = setup([[["tailscale"], SUFFIX], [["curl"], { stdout: "200" }]]);
+  backend.execAnswers = [ok(), ok()];
+  assert.deepEqual(await layer.moved!(box), []);
+  assert.equal(argvs().some(a => a[1] === "thread"), false);
+});
+
+test("moved turns every failure into a warning", async () => {
+  withProject();
+  let { layer } = setup([[["tailscale"], SUFFIX], [["curl"], { stdout: "200" }]]);
+  backend.execAnswers = [ok(), ok(), no("list broke")];
+  const listed = await layer.moved!(box);
+  assert.equal(listed.length, 1);
+  assert.match(listed[0]!, /ds9-a/);
+  assert.match(listed[0]!, /list broke/);
+
+  ({ layer } = setup([[["tailscale"], SUFFIX], [["curl"], { stdout: "200" }]]));
+  const fresh = [thread({ threadId: "t1", updatedAt: "2026-11-30T11:00:00Z" }), thread({ threadId: "t2", updatedAt: "2026-11-30T11:00:00Z" })];
+  backend.execAnswers = [ok(), ok(), ok(JSON.stringify(fresh)), new Error("send broke"), ok()];
+  const sent = await layer.moved!(box);
+  assert.equal(sent.length, 1);
+  assert.match(sent[0]!, /t1/);
+  assert.match(sent[0]!, /send broke/);
+
+  ({ layer } = setup([[["tailscale"], { code: 1 }]]));
+  backend.execAnswers = [ok(), ok()];
+  const lost = await layer.moved!(box);
+  assert.equal(lost.length, 1);
+  assert.match(lost[0]!, /ds9-a/);
+
+  ({ layer } = setup());
+  backend.execAnswers = [new Error("exec broke")];
+  assert.equal((await layer.moved!(box)).length, 1);
+});
+
+test("removed unlinks every environment at the sandbox's URL and no other", async () => {
+  const list = [env("a1", `${URL_A}/`, "2026-12-01T00:00:00Z"), env("b1", "https://ds9-b.tail1.ts.net", "2026-12-01T00:00:00Z"), env("a2", URL_A, "2026-12-02T00:00:00Z")];
+  const { runner, layer } = setup([[["tailscale"], SUFFIX], [[CLI, "environment", "list"], json(list)]]);
+  assert.deepEqual(await layer.removed!(info, false), []);
+  assert.deepEqual(runner.calls.map(c => c.argv), [
+    ["tailscale", "status", "--json"], [CLI, "environment", "list", "--json"],
+    [CLI, "environment", "unlink", "a1"], [CLI, "environment", "unlink", "a2"],
+  ]);
+  assert.deepEqual(backend.calls, []);
+});
+
+test("removed does nothing with a twin, or with no T3 CLI", async () => {
+  const { runner, layer } = setup();
+  assert.deepEqual(await layer.removed!(info, true), []);
+  installed = false;
+  assert.deepEqual(await layer.removed!(info, false), []);
+  assert.deepEqual(runner.calls, []);
+});
+
+test("a failed unlink is a warning with the command to run", async () => {
+  const list = [env("a1", URL_A, "2026-12-01T00:00:00Z"), env("a2", URL_A, "2026-12-01T00:00:00Z")];
+  let { layer } = setup([[["tailscale"], SUFFIX], [[CLI, "environment", "list"], json(list)], [[CLI, "environment", "unlink", "a1"], { code: 1, stderr: "busy" }]]);
+  assert.deepEqual(await layer.removed!(info, false), [
+    `couldn't unlink ds9-a from T3 (t3 environment unlink exited 1: busy). Unlink it: ${CLI} environment unlink a1`,
+  ]);
+  // A listing that fails says nothing about this sandbox, so it is no warning: most sandboxes have no T3.
+  ({ layer } = setup([[["tailscale"], SUFFIX], [[CLI, "environment", "list"], { code: 2, stderr: "down" }]]));
+  assert.deepEqual(await layer.removed!(info, false), []);
+});
+
+test("removed without the tailnet URL unlinks only an environment of the sandbox's name, and is quiet otherwise", async () => {
+  const NO_TAILSCALE: [string[], Partial<RunResult>] = [["tailscale"], { code: 1, stderr: "not logged in" }];
+  // No environment of this name: nothing to say.
+  let { runner, layer } = setup([NO_TAILSCALE, [[CLI, "environment", "list"], json([env("b1", "https://ds9-b.tail1.ts.net", "2026-12-01T00:00:00Z"), env("x", "https://ds9-ab.tail1.ts.net", "2026-12-01T00:00:00Z")])]]);
+  assert.deepEqual(await layer.removed!(info, false), []);
+  assert.equal(runner.calls.some(c => c.argv[2] === "unlink"), false);
+  // One whose host starts with the name and a dot is unlinked by its id.
+  ({ runner, layer } = setup([NO_TAILSCALE, [[CLI, "environment", "list"], json([env("a1", "https://ds9-a.tail9.ts.net/", "2026-12-01T00:00:00Z"), env("b1", "https://ds9-b.tail1.ts.net", "2026-12-01T00:00:00Z")])]]));
+  assert.deepEqual(await layer.removed!(info, false), []);
+  assert.deepEqual(runner.calls.filter(c => c.argv[2] === "unlink").map(c => c.argv), [[CLI, "environment", "unlink", "a1"]]);
+  // A failed unlink names the environment.
+  ({ layer } = setup([NO_TAILSCALE, [[CLI, "environment", "list"], json([env("a1", "https://ds9-a.tail9.ts.net", "2026-12-01T00:00:00Z")])], [[CLI, "environment", "unlink", "a1"], { code: 1, stderr: "busy" }]]));
+  assert.deepEqual(await layer.removed!(info, false), [
+    `couldn't unlink ds9-a from T3 (t3 environment unlink exited 1: busy). Unlink it: ${CLI} environment unlink a1`,
+  ]);
+  // A listing that fails too: nothing to say.
+  ({ layer } = setup([NO_TAILSCALE, [[CLI, "environment", "list"], { code: 2, stderr: "down" }]]));
+  assert.deepEqual(await layer.removed!(info, false), []);
+});
+
+test("activity reads running and last from the threads", async () => {
+  withProject();
+  const { layer } = setup();
+  const threads = [
+    thread({ status: "idle", updatedAt: "2026-11-29T10:00:00Z" }),
+    thread({ status: "running", updatedAt: "2026-11-30T09:00:00.000Z" }),
+    thread({ status: "idle", updatedAt: "2026-11-28T10:00:00Z" }),
+  ];
+  backend.execAnswers = [ok(), ok(JSON.stringify(threads))];
+  assert.deepEqual(await layer.activity!(box), { running: true, last: "2026-11-30T09:00:00.000Z" });
+  assert.deepEqual(argvs()[1], THREADS);
+  assert.equal((execs()[1]![3] as ExecOptions).timeoutMs, 30_000);
+
+  backend.execAnswers = [ok(), ok(JSON.stringify([thread({ status: "idle", updatedAt: "2026-11-29T10:00:00Z" })]))];
+  assert.deepEqual(await layer.activity!(box), { running: false, last: "2026-11-29T10:00:00Z" });
+  backend.execAnswers = [ok(), ok("[]")];
+  assert.deepEqual(await layer.activity!(box), { running: false });
+  backend.execAnswers = [ok(), no("broke")];
+  await assert.rejects(layer.activity!(box), /broke/);
+});
+
+test("started and moved start the T3 server when the port does not answer, and not when it does", async () => {
+  const want = [["/usr/local/bin/ds9-t3-serve"], { label: "ds9 service: t3", env: { T3CODE_TELEMETRY_ENABLED: "false" } }];
+  let { layer } = setup();
+  backend.execAnswers = [ok(), no()];
+  assert.deepEqual(await layer.started!(box), []);
+  assert.deepEqual(starts, [want]);
+  assert.deepEqual(argvs(), [["sh", "-c", "command -v t3"], ANSWERS]);
+
+  starts.length = 0;
+  backend.execAnswers = [ok(), ok()];
+  assert.deepEqual(await layer.started!(box), []);
+  assert.deepEqual(starts, []);
+
+  backend.execAnswers = [no()];
+  assert.deepEqual(await layer.started!(box), []);
+  assert.deepEqual(starts, []);
+
+  ({ layer } = setup([[["tailscale"], SUFFIX], [["curl"], { stdout: "200" }]]));
+  backend.execAnswers = [ok(), no()];
+  assert.deepEqual(await layer.moved!(box), []);
+  assert.deepEqual(starts, [want]);
+
+  starts.length = 0;
+  ({ layer } = setup([[["tailscale"], SUFFIX], [["curl"], { stdout: "200" }]]));
+  backend.execAnswers = [ok(), ok()];
+  assert.deepEqual(await layer.moved!(box), []);
+  assert.deepEqual(starts, []);
+});
+
+test("a server that won't start is a warning", async () => {
+  const { layer } = setup();
+  box.start = (async () => { throw new Error("no runs"); }) as unknown as Box["start"];
+  backend.execAnswers = [ok(), no()];
+  const [w] = await layer.started!(box);
+  assert.match(w!, /ds9-a/);
+  assert.match(w!, /no runs/);
+});
+
+test("activity is undefined with no t3 or no project", async () => {
+  const { layer } = setup();
+  backend.execAnswers = [no()];
+  assert.equal(await layer.activity!(box), undefined);
+  backend.execAnswers = [ok()];
+  assert.equal(await layer.activity!(box), undefined);
+  backend.files.set(T3_FILE, new TextEncoder().encode("{}"));
+  backend.execAnswers = [ok()];
+  assert.equal(await layer.activity!(box), undefined);
+  assert.equal(argvs().some(a => a[1] === "thread"), false);
+});
+
+const upkeepRunner = (expiresAt: string, relink: boolean): [string[], Partial<RunResult>][] => [
+  [["tailscale"], SUFFIX], [[CLI, "environment", "list"], json([env("e1", URL_A, expiresAt), env("x", "https://other", "2026-11-01T00:00:00Z")])],
+  ...(relink ? LINK : []),
+];
+
+test("upkeep renews a link within 7 days and one that expired", async () => {
+  assert.equal(RENEW_WITHIN_DAYS, 7);
+  let { runner, layer } = setup(upkeepRunner("2026-12-05T13:00:00Z", true));
+  backend.execAnswers = [ok(), MINTED];
+  assert.deepEqual(await layer.upkeep!(box, { now: NOW, dryRun: false }), ["renewed the T3 link of ds9-a (it expires in 5d)"]);
+  assert.equal(runner.calls.filter(c => c.argv[2] === "link").length, 1);
+
+  ({ runner, layer } = setup(upkeepRunner("2026-11-28T11:00:00Z", true)));
+  backend.execAnswers = [ok(), MINTED];
+  assert.deepEqual(await layer.upkeep!(box, { now: NOW, dryRun: false }), ["renewed the T3 link of ds9-a (it expired 2d ago)"]);
+  assert.equal(runner.calls.filter(c => c.argv[2] === "link").length, 1);
+
+  ({ runner, layer } = setup(upkeepRunner("2026-11-30T07:00:00Z", true)));
+  backend.execAnswers = [ok(), MINTED];
+  assert.deepEqual(await layer.upkeep!(box, { now: NOW, dryRun: false }), ["renewed the T3 link of ds9-a (it expired 5h ago)"]);
+});
+
+test("upkeep says hours when less than a day is left", async () => {
+  const { layer } = setup(upkeepRunner("2026-12-01T08:00:00Z", true));
+  backend.execAnswers = [ok(), MINTED];
+  assert.deepEqual(await layer.upkeep!(box, { now: NOW, dryRun: false }), ["renewed the T3 link of ds9-a (it expires in 20h)"]);
+});
+
+test("upkeep leaves a link with 8 days left, and a sandbox with no link", async () => {
+  let { runner, layer } = setup(upkeepRunner("2026-12-08T12:00:00Z", false));
+  assert.deepEqual(await layer.upkeep!(box, { now: NOW, dryRun: false }), []);
+  assert.equal(runner.calls.some(c => c.argv[2] === "link"), false);
+
+  ({ runner, layer } = setup([[["tailscale"], SUFFIX], [[CLI, "environment", "list"], json([env("x", "https://other", "2026-11-01T00:00:00Z")])]]));
+  assert.deepEqual(await layer.upkeep!(box, { now: NOW, dryRun: false }), []);
+  assert.equal(runner.calls.some(c => c.argv[2] === "link"), false);
+
+  installed = false;
+  backend.calls = [];
+  assert.deepEqual(await layer.upkeep!(box, { now: NOW, dryRun: false }), []);
+  assert.deepEqual(backend.calls, []);
+});
+
+// An exec could count as use and keep a laptop sandbox from ever going idle, so a sandbox with no link sees none.
+test("upkeep is quiet when the laptop can't say whether a link exists", async () => {
+  // Tailscale is logged out or missing: every running sandbox would warn each hour otherwise.
+  let { layer } = setup([[["tailscale"], { code: 1, stderr: "not logged in" }]]);
+  assert.deepEqual(await layer.upkeep!(box, { now: NOW, dryRun: false }), []);
+  assert.equal(execs().length, 0);
+  // The T3 CLI can't list its environments.
+  ({ layer } = setup([[["tailscale"], SUFFIX], [[CLI, "environment", "list"], { code: 1, stderr: "broken" }]]));
+  assert.deepEqual(await layer.upkeep!(box, { now: NOW, dryRun: false }), []);
+  assert.equal(execs().length, 0);
+});
+
+test("upkeep runs no command in a sandbox that has no link", async () => {
+  const { layer } = setup([[["tailscale"], SUFFIX], [[CLI, "environment", "list"], json([env("x", "https://other", "2026-11-01T00:00:00Z")])]]);
+  assert.deepEqual(await layer.upkeep!(box, { now: NOW, dryRun: false }), []);
+  assert.deepEqual(execs(), []);
+  // With 8 days left there is nothing to renew, and nothing is run either.
+  const later = setup(upkeepRunner("2026-12-08T12:00:00Z", false));
+  assert.deepEqual(await later.layer.upkeep!(box, { now: NOW, dryRun: true }), []);
+  assert.deepEqual(execs(), []);
+});
+
+test("a dry-run upkeep links nothing and says would renew", async () => {
+  const { runner, layer } = setup(upkeepRunner("2026-12-02T12:00:00Z", false));
+  assert.deepEqual(await layer.upkeep!(box, { now: NOW, dryRun: true }), ["would renew the T3 link of ds9-a (it expires in 2d)"]);
+  assert.equal(runner.calls.some(c => c.argv[2] === "link"), false);
+  assert.equal(argvs().some(a => a[0] === "t3"), false);
+});
+
+test("the layer needs tailnet and brings the base and T3 kits", () => {
+  const { layer } = setup();
+  assert.deepEqual(layer.needs, ["tailnet"]);
+  assert.deepEqual(layer.kits, ["/k/base", "/k/t3"]);
+});
+
+test("createDs9 registers the t3 layer after tailnet, and refuses it without tailnet", () => {
+  const runner = new FakeRunner();
+  const tailnet = { credentials: async () => undefined };
+  const ds9 = createDs9({ runner: runner.run, tailnet, t3: { cli: CLI } });
+  assert.deepEqual(Object.keys(ds9.layers), ["tailnet", "t3"]);
+  const kits = ds9.layers["t3"]!.kits!;
+  assert.equal(kits.length, 2);
+  assert.match(kits[0]!, /\/kits\/base$/);
+  assert.match(kits[1]!, /\/kits\/t3$/);
+  assert.deepEqual(Object.keys(createDs9({ runner: runner.run, tailnet }).layers), ["tailnet"]);
+  assert.throws(() => createDs9({ runner: runner.run, t3: { cli: CLI } }),
+    (e: Ds9Error) => e instanceof Ds9Error && e.message === "the t3 layer needs tailnet credentials");
+  assert.deepEqual(runner.calls, []);
+});

@@ -14,6 +14,7 @@ import { makeDs9 } from "../src/core.ts";
 import { makeMover } from "../src/local/move.ts";
 import { FakeBackend, FakeRunner } from "./fakes.ts";
 import { USAGE } from "../src/cli/output.ts";
+import { encode, render } from "../src/t3/qr.ts";
 
 // The agent run a fake box hands out. `lines` are what messages() yields; with `hang`, it then waits for the signal.
 class FakeAgentRun {
@@ -33,7 +34,41 @@ class FakeAgentRun {
   status = async (): Promise<AgentStatus> => this.ended;
 }
 
+// A long process a fake box hands out. `pages` are what output() returns in order, per stream.
+class FakeProc {
+  signals: string[] = [];
+  outputs: { stream?: string; from?: number }[] = [];
+  followed: { stream?: string; signal?: AbortSignal }[] = [];
+  stateNow: { state: "running" } | { state: "exited"; exitCode: number } | { state: "lost" } = { state: "running" };
+  pages: Record<string, Uint8Array[]> = { stdout: [], stderr: [] };
+  chunks: Uint8Array[] = [];
+  hang = false;
+  info: { id: string; kind: "process" | "agent"; label?: string; argv: string[]; cwd: string; startedAt: string };
+  constructor(id: string, argv: string[] = ["true"], kind: "process" | "agent" = "process") {
+    this.info = { id, kind, argv, cwd: "/w", startedAt: "2026-11-29T10:15:00.000Z" };
+  }
+  get id(): string { return this.info.id; }
+  state = async () => this.stateNow;
+  output = async (o: { stream?: string; from?: number } = {}) => {
+    this.outputs.push(o);
+    const pages = this.pages[o.stream ?? "stdout"]!;
+    const i = this.outputs.filter(x => (x.stream ?? "stdout") === (o.stream ?? "stdout")).length - 1;
+    const data = pages[i] ?? new Uint8Array();
+    return { data, next: (o.from ?? 0) + data.length, end: i >= pages.length - 1 };
+  };
+  async *follow(o: { stream?: string; signal?: AbortSignal } = {}): AsyncIterable<Uint8Array> {
+    this.followed.push(o);
+    for (const c of this.chunks) yield c;
+    if (this.hang && o.signal !== undefined) {
+      await new Promise<void>(done => { if (o.signal!.aborted) done(); else o.signal!.addEventListener("abort", () => done(), { once: true }); });
+    }
+  }
+  signal = async (sig: string) => { this.signals.push(sig); };
+}
+
 class FakeDs9 {
+  procs: FakeProc[] = [];
+  startedProcs: [string[], { cwd?: string } | undefined][] = [];
   agents: AgentOptions[] = [];
   agentRunIds: (string | undefined)[] = [];
   fakeRun = new FakeAgentRun();
@@ -46,6 +81,7 @@ class FakeDs9 {
   saved: string[] = [];
   stopped: string[] = [];
   started: string[] = [];
+  resumeWarnings: string[] = [];
   warnings: string[] = [];
   fail: Error | undefined;
   status: BoxInfo["status"] = "running";
@@ -73,10 +109,22 @@ class FakeDs9 {
         blocked: async () => { if (self.blockedFails) throw new Error("log unreadable"); return self.blockedAnswers.shift() ?? []; },
         allow: async (hosts: string[], opts?: { restart?: boolean }) => { self.allowed.push([hosts, opts]); },
       },
+      start: async (argv: string[], o?: { cwd?: string }) => {
+        self.startedProcs.push([argv, o]);
+        const p = new FakeProc("20261129t101500z-ab12", argv);
+        self.procs.push(p);
+        return p;
+      },
+      process: async (id: string) => {
+        const p = self.procs.find(x => x.id === id);
+        if (p === undefined) throw new Ds9Error("process", `no run ${id} in ${info.name}`);
+        return p;
+      },
+      processes: async () => self.procs.map(p => p.info),
       agent: async (o: AgentOptions) => { self.agents.push(o); return self.fakeRun; },
       agentRun: async (id?: string) => { self.agentRunIds.push(id); return self.fakeRun; },
       stop: async () => { self.stopped.push(info.name); self.status = "stopped"; },
-      resume: async () => { self.started.push(info.name); self.status = "running"; },
+      resume: async () => { self.started.push(info.name); self.status = "running"; return self.resumeWarnings; },
       move: async (o: MoveOptions) => {
         if (self.moveFails) throw self.moveFails;
         self.moves.push(o);
@@ -256,6 +304,14 @@ test("stop and start", async () => {
   await main(["start", "ds9-a", "--json"], { ...t, stdout: s => { json += s; } });
   assert.deepEqual(t.ds9.started, ["ds9-a"]);
   assert.deepEqual(JSON.parse(json), { name: "ds9-a", where: "local", status: "running" });
+});
+test("ds9 start prints a layer's warning", async () => {
+  t.ds9.resumeWarnings = ["the tailnet layer failed after ds9-a was started: boom"];
+  assert.equal(await main(["start", "ds9-a"], t), 0);
+  assert.equal(t.err, "ds9: warning: the tailnet layer failed after ds9-a was started: boom\n");
+  let json = "";
+  await main(["start", "ds9-a", "--json"], { ...t, stdout: s => { json += s; } });
+  assert.deepEqual(JSON.parse(json), { name: "ds9-a", where: "local", status: "running", warnings: ["the tailnet layer failed after ds9-a was started: boom"] });
 });
 test("rm passes --force", async () => {
   await main(["rm", "ds9-a", "--force"], t);
@@ -780,10 +836,10 @@ test("sweep prints one line per action, the failures and the warnings", async ()
   assert.deepEqual(t.ds9.sweeps, [{}]);
 });
 test("sweep names every kind of action", async () => {
-  const kinds = ["renew", "stop", "remove", "remove-source", "remove-template"] as const;
+  const kinds = ["renew", "stop", "remove", "remove-source", "remove-template", "upkeep"] as const;
   t.ds9.swept = { actions: kinds.map(kind => ({ kind, name: "ds9-a-aaaaa", where: "cloud" as const, reason: "r", done: true })), warnings: [] };
   await main(["sweep"], t);
-  assert.equal(t.out, "renew ds9-a-aaaaa: r\nstop ds9-a-aaaaa: r\nremove ds9-a-aaaaa: r\nremove move source ds9-a-aaaaa: r\nremove move template ds9-a-aaaaa: r\n");
+  assert.equal(t.out, "renew ds9-a-aaaaa: r\nstop ds9-a-aaaaa: r\nremove ds9-a-aaaaa: r\nremove move source ds9-a-aaaaa: r\nremove move template ds9-a-aaaaa: r\nr\n");
 });
 test("sweep --dry-run marks each line, and an empty sweep says so", async () => {
   t.ds9.swept = { actions: [{ kind: "stop", name: "ds9-a-aaaaa", where: "local", reason: "idle 5h (limit 4h)" }], warnings: [] };
@@ -817,36 +873,36 @@ function jobIo(platform = "darwin"): { io: Io; out: () => string; err: () => str
   const home = mkdtempSync(join(tmpdir(), "ds9-cli-home-"));
   const runner = new FakeRunner([[["launchctl", "print"], { code: 113 }]]);
   const state = { out: "", err: "" };
-  const io: Io = { stdout: s => { state.out += s; }, stderr: s => { state.err += s; }, cwd, env: { PATH: "/p" }, runner: runner.run, home, uid: 501, program: "/src/ds9/bin/ds9t", platform };
+  const io: Io = { stdout: s => { state.out += s; }, stderr: s => { state.err += s; }, cwd, env: { PATH: "/p" }, runner: runner.run, home, uid: 501, program: "/src/ds9/bin/ds9", platform };
   return { io, out: () => state.out, err: () => state.err, runner, home };
 }
 test("ds9 sweep install and uninstall reach the job, and --dry-run prints what would happen", async () => {
   const j = jobIo();
-  const file = join(j.home, "Library", "LaunchAgents", "com.ds9.sweep-ts.plist");
+  const file = join(j.home, "Library", "LaunchAgents", "com.ds9.sweep.plist");
   assert.equal(await main(["sweep", "install", "--dry-run"], j.io), 0);
   assert.equal(existsSync(file), false);
   assert.deepEqual(j.runner.calls, []);
-  assert.match(j.out(), /<string>com\.ds9\.sweep-ts<\/string>/);
+  assert.match(j.out(), /<string>com\.ds9\.sweep<\/string>/);
   assert.match(j.out(), /launchctl bootstrap gui\/501 /);
 
   const real = jobIo();
   assert.equal(await main(["sweep", "install"], real.io), 0);
-  const plistPath = join(real.home, "Library", "LaunchAgents", "com.ds9.sweep-ts.plist");
-  assert.equal(real.out(), `Installed and loaded ${plistPath}. It runs ds9 sweep every hour. The log is ~/.ds9/log/sweep-ts.log\n`);
+  const plistPath = join(real.home, "Library", "LaunchAgents", "com.ds9.sweep.plist");
+  assert.equal(real.out(), `Installed and loaded ${plistPath}. It runs ds9 sweep every hour. The log is ~/.ds9/log/sweep.log\n`);
   assert.ok(existsSync(plistPath));
   assert.ok(real.runner.calls.every(c => c.argv[0] === "launchctl"));
 
   const gone = jobIo();
   mkdirSync(join(gone.home, "Library", "LaunchAgents"), { recursive: true });
-  writeFileSync(join(gone.home, "Library", "LaunchAgents", "com.ds9.sweep-ts.plist"), "x");
+  writeFileSync(join(gone.home, "Library", "LaunchAgents", "com.ds9.sweep.plist"), "x");
   assert.equal(await main(["sweep", "uninstall"], gone.io), 0);
-  assert.equal(gone.out(), `Removed ${join(gone.home, "Library", "LaunchAgents", "com.ds9.sweep-ts.plist")}\n`);
-  assert.equal(existsSync(join(gone.home, "Library", "LaunchAgents", "com.ds9.sweep-ts.plist")), false);
+  assert.equal(gone.out(), `Removed ${join(gone.home, "Library", "LaunchAgents", "com.ds9.sweep.plist")}\n`);
+  assert.equal(existsSync(join(gone.home, "Library", "LaunchAgents", "com.ds9.sweep.plist")), false);
 
   const dry = jobIo();
   assert.equal(await main(["sweep", "uninstall", "--dry-run"], dry.io), 0);
   assert.deepEqual(dry.runner.calls, []);
-  assert.match(dry.out(), /launchctl bootout gui\/501\/com\.ds9\.sweep-ts/);
+  assert.match(dry.out(), /launchctl bootout gui\/501\/com\.ds9\.sweep/);
   for (const x of [j, real, gone, dry]) rmSync(x.home, { recursive: true, force: true });
 });
 test("ds9 sweep install and uninstall --json print the job on one line", async () => {
@@ -906,4 +962,248 @@ test("rm prints the layers' warnings, and --json keeps them in the report", asyn
 test("the usage names create --tailnet and serve", () => {
   assert.match(USAGE, /\[--tailnet\]/);
   assert.match(USAGE, /\n {2}ds9 serve <box> <port> \[--cloud\|--local\]\n/);
+});
+
+const bytes = (s: string): Uint8Array => new TextEncoder().encode(s);
+const RUN = "20261129t101500z-ab12";
+// The bytes a command wrote, as the bin wiring would give them.
+function withBytes(): Uint8Array[] {
+  const got: Uint8Array[] = [];
+  t = { ...t, stdoutBytes: d => { got.push(d); } };
+  return got;
+}
+test("exec --detach starts a run and prints how to read it", async () => {
+  assert.equal(await main(["exec", "ds9-a", "--detach", "--cwd", "/srv", "--", "npm", "run", "dev"], t), 0);
+  assert.deepEqual(t.ds9.startedProcs, [[["npm", "run", "dev"], { cwd: "/srv" }]]);
+  assert.deepEqual(t.ds9.execed, []);
+  assert.equal(t.out, `Started ${RUN} in ds9-a. Read it: ds9 logs ds9-a ${RUN} --local\n`);
+});
+test("exec --detach --json prints the run", async () => {
+  await main(["exec", "ds9-a", "--detach", "--cloud", "--json", "--", "sleep", "9"], t);
+  assert.deepEqual(JSON.parse(t.out), { run: RUN, box: "ds9-a", where: "cloud" });
+  assert.deepEqual(t.ds9.startedProcs[0], [["sleep", "9"], {}]);
+});
+test("exec --detach with --timeout is a usage error", async () => {
+  assert.equal(await main(["exec", "ds9-a", "--detach", "--timeout", "5s", "--", "true"], t), 2);
+  assert.match(t.err, /^ds9: --timeout is for a command ds9 waits for\n/);
+  assert.deepEqual(t.ds9.startedProcs, []);
+});
+test("runs lists each run with its state", async () => {
+  const a = new FakeProc("20261129t100000z-aaaa", ["npm", "run", "dev"]); a.stateNow = { state: "running" };
+  const b = new FakeProc("20261129t100100z-bbbb", ["false"]); b.stateNow = { state: "exited", exitCode: 3 };
+  const c = new FakeProc("20261129t100200z-cccc", ["x".repeat(70)]); c.stateNow = { state: "lost" };
+  t.ds9.procs = [a, b, c];
+  assert.equal(await main(["runs", "ds9-a", "--cloud"], t), 0);
+  assert.deepEqual(t.ds9.got[0], ["ds9-a", "cloud"]);
+  assert.deepEqual(t.out.split("\n").map(l => l.split(/\s{2,}/)), [
+    ["RUN", "KIND", "STATE", "STARTED", "COMMAND"],
+    ["20261129t100000z-aaaa", "process", "running", "2026-11-29T10:15:00.000Z", "npm run dev"],
+    ["20261129t100100z-bbbb", "process", "exited (3)", "2026-11-29T10:15:00.000Z", "false"],
+    ["20261129t100200z-cccc", "process", "lost", "2026-11-29T10:15:00.000Z", "x".repeat(60)],
+    [""],
+  ]);
+  t.out = "";
+  await main(["runs", "ds9-a", "--json"], t);
+  assert.deepEqual(JSON.parse(t.out), { runs: [
+    { run: "20261129t100000z-aaaa", kind: "process", state: "running", startedAt: "2026-11-29T10:15:00.000Z", argv: ["npm", "run", "dev"] },
+    { run: "20261129t100100z-bbbb", kind: "process", state: "exited", exitCode: 3, startedAt: "2026-11-29T10:15:00.000Z", argv: ["false"] },
+    { run: "20261129t100200z-cccc", kind: "process", state: "lost", startedAt: "2026-11-29T10:15:00.000Z", argv: ["x".repeat(70)] },
+  ] });
+});
+test("runs with none says so", async () => {
+  await main(["runs", "ds9-a"], t);
+  assert.equal(t.out, "No runs in ds9-a.\n");
+  t.out = "";
+  await main(["runs", "ds9-a", "--json"], t);
+  assert.deepEqual(JSON.parse(t.out), { runs: [] });
+});
+test("logs prints every page in order", async () => {
+  const p = new FakeProc(RUN); p.pages.stdout = [bytes("one "), bytes("two "), bytes("three\n")];
+  t.ds9.procs = [p];
+  assert.equal(await main(["logs", "ds9-a", RUN], t), 0);
+  assert.equal(t.out, "one two three\n");
+  assert.deepEqual(p.outputs, [{ stream: "stdout", from: 0 }, { stream: "stdout", from: 4 }, { stream: "stdout", from: 8 }]);
+});
+test("logs passes bytes through unchanged", async () => {
+  const p = new FakeProc(RUN); p.pages.stdout = [new Uint8Array([0xff, 0xfe])];
+  t.ds9.procs = [p];
+  const got = withBytes();
+  await main(["logs", "ds9-a", RUN], t);
+  assert.deepEqual(got, [new Uint8Array([0xff, 0xfe])]);
+  assert.equal(t.out, "");
+});
+test("logs --stderr reads the other stream", async () => {
+  const p = new FakeProc(RUN); p.pages.stderr = [bytes("bad\n")]; p.pages.stdout = [bytes("good\n")];
+  t.ds9.procs = [p];
+  await main(["logs", "ds9-a", RUN, "--stderr"], t);
+  assert.equal(t.out, "bad\n");
+  assert.equal(p.outputs[0]!.stream, "stderr");
+});
+test("logs --follow ends when the run does, and --json prints one line", async () => {
+  const p = new FakeProc(RUN); p.chunks = [bytes("a"), bytes("b\n")]; p.stateNow = { state: "exited", exitCode: 5 };
+  t.ds9.procs = [p];
+  assert.equal(await main(["logs", "ds9-a", RUN, "--follow"], t), 0);
+  assert.equal(t.out, "ab\n");
+  t.out = "";
+  assert.equal(await main(["logs", "ds9-a", RUN, "--follow", "--json", "--cloud"], t), 0);
+  assert.deepEqual(JSON.parse(t.out), { run: RUN, box: "ds9-a", where: "cloud", stream: "stdout", state: "exited", exitCode: 5, output: "ab\n" });
+  assert.equal(t.out.trim().includes("\n"), false);
+  t.out = "";
+  p.pages.stdout = [bytes("plain\n")]; p.stateNow = { state: "running" };
+  await main(["logs", "ds9-a", RUN, "--json"], t);
+  assert.deepEqual(JSON.parse(t.out), { run: RUN, box: "ds9-a", where: "local", stream: "stdout", state: "running", output: "plain\n" });
+});
+test("logs --follow on Ctrl-C exits 130 and leaves the run", async () => {
+  const p = new FakeProc(RUN); p.hang = true; p.chunks = [bytes("x")];
+  t.ds9.procs = [p];
+  const controller = new AbortController();
+  const done = main(["logs", "ds9-a", RUN, "--follow"], { ...t, signal: controller.signal });
+  await new Promise(r => setImmediate(r));
+  controller.abort();
+  assert.equal(await done, 130);
+  assert.equal(t.err, `ds9: stopped following. ${RUN} is still running in ds9-a: ds9 logs ds9-a ${RUN} --follow --local\n`);
+  assert.deepEqual(p.signals, []);
+  assert.equal(p.followed[0]!.signal, controller.signal);
+});
+test("kill sends TERM by default and the signal given", async () => {
+  const p = new FakeProc(RUN); t.ds9.procs = [p];
+  assert.equal(await main(["kill", "ds9-a", RUN], t), 0);
+  assert.equal(t.out, `Sent TERM to ${RUN} in ds9-a.\n`);
+  t.out = "";
+  assert.equal(await main(["kill", "ds9-a", RUN, "--signal", "KILL", "--json", "--cloud"], t), 0);
+  assert.deepEqual(JSON.parse(t.out), { run: RUN, box: "ds9-a", where: "cloud", signal: "KILL" });
+  assert.deepEqual(p.signals, ["TERM", "KILL"]);
+  assert.equal(await main(["kill", "ds9-a", RUN, "--signal", "NOPE"], t), 2);
+  assert.deepEqual(p.signals, ["TERM", "KILL"]);
+});
+test("logs joins the interrupt handler", () => { assert.equal(interruptible("logs"), true); });
+test("usage lists the four forms", () => {
+  assert.match(USAGE, /\n {2}ds9 exec <box> --detach \[--cloud\|--local\] \[--cwd DIR\] -- <cmd>\.\.\.\n/);
+  assert.match(USAGE, /\n {2}ds9 runs <box> \[--cloud\|--local\]\n/);
+  assert.match(USAGE, /\n {2}ds9 logs <box> <run> \[--cloud\|--local\] \[--stderr\] \[--follow\]\n/);
+  assert.match(USAGE, /\n {2}ds9 kill <box> <run> \[--cloud\|--local\] \[--signal TERM\|KILL\|INT\|HUP\]\n/);
+});
+
+// The T3 commands: the laptop's tailscale and T3 CLI are a FakeRunner, and the T3 CLI file is a real empty file unless dropped.
+const STATUS = JSON.stringify({ Self: { DNSName: "ds9-a.tail1234.ts.net." }, MagicDNSSuffix: "tail1234.ts.net" });
+const URL_A = "https://ds9-a.tail1234.ts.net";
+function t3Io(installed = true): { runner: FakeRunner; cli: string } {
+  const home = mkdtempSync(join(tmpdir(), "ds9-cli-t3-"));
+  const cli = join(home, "t3");
+  if (installed) writeFileSync(cli, "");
+  const runner = new FakeRunner([
+    [["tailscale", "status", "--json"], { stdout: STATUS }],
+    [[cli, "environment", "list"], { stdout: JSON.stringify([{ environmentId: "env-1", urls: [URL_A] }]) }],
+  ]);
+  t.runner = runner.run;
+  t.home = home;
+  t.env = { DS9_T3_CLI: cli };
+  return { runner, cli };
+}
+const MINT = { exitCode: 0, stdout: "Token: tok123\n", stderr: "" };
+const OK = { exitCode: 0, stdout: "", stderr: "" };
+
+test("create --t3 asks for the t3 layer and prints the URL", async () => {
+  t3Io();
+  assert.equal(await main(["create", "--name", "ds9-a", "--t3"], t), 0);
+  assert.deepEqual(t.ds9.created[0], { where: "local", name: "ds9-a", layers: ["t3"] });
+  assert.equal(t.out, `ds9-a  local  open\nT3: ${URL_A}\n`);
+  t.out = "";
+  t3Io();
+  assert.equal(await main(["create", "--name", "ds9-a", "--t3", "--json"], t), 0);
+  assert.deepEqual(JSON.parse(t.out), { name: "ds9-a", where: "local", network: "open", warnings: [], url: URL_A });
+  assert.equal(t.out.trim().includes("\n"), false);
+});
+test("create --t3 without a T3 CLI is refused before the create", async () => {
+  const { cli } = t3Io(false);
+  assert.equal(await main(["create", "--name", "ds9-a", "--t3"], t), 1);
+  assert.equal(t.err, `ds9 create: no T3 CLI at ${cli}. Install T3 Code, or set DS9_T3_CLI.\n`);
+  assert.deepEqual(t.ds9.created, []);
+});
+test("link prints the environment", async () => {
+  t3Io();
+  t.ds9.execResults = [OK, MINT];
+  assert.equal(await main(["link", "ds9-a"], t), 0);
+  assert.equal(t.out, `Linked ds9-a to T3 as env-1.\n`);
+  assert.deepEqual(t.ds9.got[0], ["ds9-a", undefined]);
+
+  t3Io();
+  t.out = "";
+  t.ds9.execResults = [OK, MINT];
+  assert.equal(await main(["link", "ds9-a", "--cloud", "--json"], t), 0);
+  assert.deepEqual(JSON.parse(t.out), { name: "ds9-a", url: URL_A, environmentId: "env-1" });
+  assert.equal(t.out.trim().includes("\n"), false);
+  assert.deepEqual(t.ds9.got[1], ["ds9-a", "cloud"]);
+});
+test("link without a T3 CLI is refused", async () => {
+  const { cli } = t3Io(false);
+  assert.equal(await main(["link", "ds9-a"], t), 1);
+  assert.equal(t.err, `ds9 link: no T3 CLI at ${cli}. Install T3 Code, or set DS9_T3_CLI.\n`);
+});
+const URL_TOKEN = `${URL_A}/pair#token=tok123`;
+const APP_LINK = "t3code://pair?pairingUrl=" + encodeURIComponent(URL_TOKEN);
+const qrOf = (color: boolean): string => render(encode(new TextEncoder().encode(URL_TOKEN)), color);
+test("pair prints the URL, the app link and a QR", async () => {
+  t3Io();
+  t.ds9.execResults = [OK, MINT];
+  assert.equal(await main(["pair", "ds9-a"], t), 0);
+  assert.equal(t.out, `Pairing URL (single use, expires in 10 minutes):\n  ${URL_TOKEN}\n\nApp link:\n  ${APP_LINK}\n\n${qrOf(false)}\n`);
+  assert.deepEqual(t.ds9.execed[1]![0], ["t3", "pair", "--label", "phone", "--ttl", "10m"]);
+  const first = t.out.split("\n")[6]!;
+  assert.match(first, /^ +$/);
+});
+test("pair --json has a plain QR on one line of JSON", async () => {
+  t3Io();
+  t.ds9.execResults = [OK, MINT];
+  assert.equal(await main(["pair", "ds9-a", "--json"], t), 0);
+  assert.equal(t.out.trim().includes("\n"), false);
+  const data = JSON.parse(t.out);
+  assert.deepEqual(data, { url: URL_TOKEN, appLink: APP_LINK, qr: qrOf(false) });
+  assert.equal(data.qr.includes("\x1b"), false);
+});
+test("pair colors the QR only on a terminal", async () => {
+  t3Io();
+  t.ds9.execResults = [OK, MINT];
+  await main(["pair", "ds9-a"], t);
+  assert.equal(t.out.includes("\x1b"), false);
+  t.out = "";
+  t3Io();
+  t.isTTY = true;
+  t.ds9.execResults = [OK, MINT];
+  await main(["pair", "ds9-a"], t);
+  assert.ok(t.out.endsWith(qrOf(true) + "\n"));
+  t.out = "";
+  t3Io();
+  t.ds9.execResults = [OK, MINT];
+  await main(["pair", "ds9-a", "--json"], t);
+  assert.equal(JSON.parse(t.out).qr.includes("\x1b"), false);
+});
+test("pair --device is passed on, and a bad one is a usage error", async () => {
+  t3Io();
+  t.ds9.execResults = [OK, MINT];
+  assert.equal(await main(["pair", "ds9-a", "--device", "Dylan iPad"], t), 0);
+  assert.deepEqual(t.ds9.execed[1]![0], ["t3", "pair", "--label", "Dylan iPad", "--ttl", "10m"]);
+  t.ds9.got = [];
+  assert.equal(await main(["pair", "ds9-a", "--device", "bad/name"], t), 2);
+  assert.match(t.err, /not a valid device name/);
+  assert.deepEqual(t.ds9.got, []);
+});
+test("the pairing token is on two lines and in the QR, nowhere else", async () => {
+  const { runner } = t3Io();
+  t.ds9.execResults = [OK, MINT];
+  assert.equal(await main(["pair", "ds9-a"], t), 0);
+  assert.equal(t.out.split("\n").filter(l => l.includes("tok123")).length, 2);
+  assert.equal(t.err, "");
+  assert.equal(JSON.stringify(runner.calls).includes("tok123"), false);
+  // A failed mint says nothing of it either.
+  t3Io();
+  t.ds9.execResults = [OK, { exitCode: 1, stdout: "Token: tok123\n", stderr: "tok123" }];
+  t.out = "";
+  assert.equal(await main(["pair", "ds9-a"], t), 1);
+  assert.equal((t.out + t.err).includes("tok123"), false);
+});
+test("usage lists link, pair and --t3", () => {
+  assert.match(USAGE, /\[--tailnet\] \[--t3\]\n/);
+  assert.match(USAGE, /\n {2}ds9 link <box> \[--cloud\|--local\]\n/);
+  assert.match(USAGE, /\n {2}ds9 pair <box> \[--device D\] \[--cloud\|--local\]\n/);
 });

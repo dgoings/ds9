@@ -1,5 +1,5 @@
 #!/bin/sh
-# Run ds9 from the repo this shim lives in, following symlinks.
+# Run the TypeScript ds9 from the repo this shim lives in, following symlinks.
 src=$0
 while [ -h "$src" ]; do
     dir=$(cd "$(dirname "$src")" && pwd)
@@ -7,6 +7,15 @@ while [ -h "$src" ]; do
     case $src in /*) ;; *) src=$dir/$src ;; esac
 done
 root=$(cd "$(dirname "$src")/.." && pwd)
-PYTHONPATH=$root${PYTHONPATH:+:$PYTHONPATH}
-export PYTHONPATH
-exec python3 -m ds9 "$@"
+major=$(node --version 2>/dev/null | sed 's/^v//; s/\..*//')
+if [ "${major:-0}" -lt 26 ]; then
+    newest=$(ls -d "$HOME"/.local/share/nvm/v26.*/bin/node 2>/dev/null | sort -V | tail -n 1)
+    if [ -n "$newest" ]; then
+        PATH=$(dirname "$newest"):$PATH
+        export PATH
+    else
+        echo "ds9 needs Node 26 or newer; this is $(node --version 2>/dev/null || echo 'not installed')" >&2
+        exit 1
+    fi
+fi
+exec node "$root/src/cli/main.ts" "$@"

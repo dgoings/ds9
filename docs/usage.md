@@ -1,97 +1,391 @@
 # Using ds9
 
-This assumes the hub is set up ([setup.md](setup.md)). Snippets are for fish.
+`ds9` is a TypeScript library and command line (`bin/ds9`). It makes Docker
+sandboxes on the laptop (through the `sbx` CLI) and in Docker's cloud
+(through the `@docker/sandboxes` SDK). Snippets are for fish. Setting up a
+laptop from nothing is in [setup.md](setup.md).
 
-A **worker** is a Docker sandbox for one repo. It is on your tailnet as
-`https://<host>.<tailnet>.ts.net`, runs its own T3 server, and is linked to the
-hub's T3. `<host>` is the name ds9 gives it, like `ds9-myrepo-k3x9`. Every
-command takes the host.
+A sandbox is named `ds9-<something>`. DS9 keeps no database: the sandboxes
+themselves are the record, and a run's record is files inside its sandbox.
+On the laptop DS9 writes `.ds9/sandbox.json` on `ds9 net save`, a cache of
+kits fetched from a cloned repo, and for the sweep a lock file, a log and a
+launchd job (see `ds9 sweep`). It never mounts a laptop folder into a
+sandbox. `--upload` copies one in.
 
-## From an orchestrator thread
+## What works in this version
 
-Open a thread on the hub (from the desktop app, or from your phone) and ask for
-sandboxes in plain words. The `ds9-subagents` skill does the rest. For example:
+- Create, run, exec, list, stop, start and remove, on the laptop and in the
+  cloud, with open or restricted networks.
+- Upload a folder (the files Git would list), or clone `owner/name` from
+  GitHub. A clone applies the repo's own `.ds9/sandbox.json`.
+- See the hosts a sandbox reached or was refused, allow more, and save the
+  hosts a sandbox used into the project's `.ds9/sandbox.json`.
+- Run a headless Claude session in a sandbox, leave it, and pick it up later
+  (`ds9 agent`).
+- Start a long process, read its output, and stop it (`ds9 exec --detach`,
+  `ds9 runs`, `ds9 logs`, `ds9 kill`).
+- Move a sandbox between the laptop and the cloud, both ways, with its
+  sessions and its network rules (`ds9 move`).
+- Sweep idle and finished sandboxes, by hand or every hour (`ds9 sweep`).
+- Put a laptop sandbox on the tailnet and serve a port from it
+  (`ds9 create --tailnet`, `ds9 serve`).
+- Run T3 Code in a sandbox, linked to the T3 Code on the laptop, and pair a
+  phone with it (`ds9 create --t3`, `ds9 link`, `ds9 pair`).
 
-> Take the next three tasks from the board and work each in its own sandbox.
+What waits for a later plan, and what to know until then:
 
-> Run this review in a cloud sandbox so it keeps going while my laptop sleeps.
+- **A sandbox with kits can't be created in the cloud yet.** The cloud can't
+  build a kit, and this version has no command that builds a template from
+  one to pass as `--base`. So `--tailnet` and `--t3` are refused with
+  `--cloud`, and a cloud clone leaves out the kits its repo asks for. Make
+  the sandbox on the laptop and `ds9 move` it.
+- **Allowing a host in the cloud needs `sbx` signed in to the token's Docker
+  account,** or `--restart`. With `sbx`, the rule takes effect at once. With
+  `--restart` the sandbox is stopped and started again (about a minute), which
+  interrupts what is running.
+- **The cloud's network log can be two minutes old.** A short cloud command
+  rarely reports the hosts it was refused; run `ds9 net <box> --cloud` a few
+  minutes later.
+- **Open means TCP to the internet.** Not UDP, and not the laptop's own
+  `localhost`: an open laptop sandbox is denied `localhost` and
+  `host.docker.internal`, and a deny beats an allow. A sandbox that needs one
+  service on the laptop is created with
+  `--restricted --allow localhost:<port>`. `ds9 create` and
+  `ds9 net allow` refuse a `localhost` host on an open laptop sandbox and say
+  so.
+- **A run on the laptop is kept going by a process on the laptop.** If that
+  process is killed, or the laptop sleeps, the sandbox stops about 30 seconds
+  later and the run reads `lost`. A cloud run goes on with the laptop closed.
+  See "Runs".
+- **A cloud sandbox can push when the Docker cloud account has a GitHub
+  secret.** A sandbox moved to the cloud takes the secret from the account
+  by itself. A sandbox made there needs `--secret github`. With no GitHub
+  secret in the account, neither can push. See "The GitHub secret".
+- **A cloud run stops at the cloud's 24-hour ceiling.** See "The time limit of
+  a cloud run".
 
-> I'm leaving. Move the running workers to cloud.
+## Installing
 
-> Remove the finished workers.
-
-For each worker the orchestrator:
-
-1. runs `ds9 create <owner/repo> --json` (add `--cloud` for cloud). That makes
-   the sandbox, logs it into the tailnet, links it to the hub's T3, clones the
-   repo and registers it as a T3 project. It takes about a minute locally and
-   about three in cloud;
-2. calls `delegate_task` with the `environmentId` and `projectId` from that
-   JSON, with the task written as for any subagent;
-3. follows the result through T3's task notifications, then reads the worker's
-   thread to confirm the task is really finished;
-4. afterwards removes the worker (`ds9 rm`), keeps it for follow-ups, or moves
-   it to cloud.
-
-DS9 doesn't define the workflow. The orchestrator follows your instructions or
-the project's skills, and calls the board "the board". Workbook is one board
-that works.
-
-A local create refuses when three ds9 workers are already running
-(`max_local_workers`). The orchestrator tells you, and you choose `--cloud`, or
-stop a worker. It doesn't remove anything to make room.
-
-### Stopped or moved mid-task
-
-When a worker is stopped or moved, the hub's delegation status stays
-"running", because T3 can't see it. The orchestrator reads the worker's thread
-and `ds9 ls` instead. After a restart or a move, T3 normally restarts the
-interrupted turn and the worker carries on. If the thread failed, the
-orchestrator starts a new delegation to the same worker, with the task and what
-was already done.
-
-A worker's reply can also arrive as an interim message ("waiting for the
-background task") before its final answer. That is why the orchestrator reads
-the thread after a completion.
-
-### Opening a worker yourself
-
-Ask the orchestrator for a link, or run `ds9 pair <host>` (below). Scan the QR
-code with T3 on your phone, or open the https URL. The link is a credential:
-it is single use and expires in 10 minutes. Don't paste it anywhere but your own
-thread.
-
-## From a terminal
-
-Each command also takes `--json`. Progress and warnings go to stderr.
-
-### `ds9 create <owner/repo>`
+DS9 needs Node 26 or newer. With nvm:
 
 ```fish
-ds9 create dgoings/workbook
-ds9 create dgoings/workbook --cloud --task-id <id> --task-title "Fix the sync" --board workbook
-ds9 create dgoings/workbook --branch feature/x --json
+nvm install 26
 ```
 
-- `--local` (the default) runs on this machine. `--cloud` runs in Docker's
-  cloud, with a TTL of `cloud_ttl` (default 8h) and `--on-timeout stop`.
-- `--branch` is the branch to work on. Without it the worker gets a new
-  `ds9/<host>` branch from the default branch, so a backup never pushes to the
-  default branch.
-- `--task-id`, `--task-title` and `--board` are recorded in the worker's
-  metadata (`/home/agent/.ds9/worker.json`), for `ds9 ls` to show.
-- `--host <host>` finishes a worker that failed partway, or names a new one.
-  Names look like `ds9-<repo>-<4 letters or digits>`.
+`bin/ds9` runs the source directly and finds an nvm Node 26 when the default
+Node is older. Put it on your `PATH` or symlink it:
 
-It prints `host`, `side`, `url`, `environmentId`, `projectId`, `repo` and
-`branch` (JSON adds `sbx_name`). Re-running it for an existing worker only does
-what is missing.
+```fish
+ln -s (pwd)/bin/ds9 ~/.local/bin/ds9
+ds9 ls
+```
 
-### `ds9 link <host>`
+`npm install` fetches the one dependency, `@docker/sandboxes`. `npm run build`
+writes `dist/`, where `node dist/cli/main.js` is the built command.
 
-Links the worker to the hub's T3. `create` already does this. Run it again to
-renew a link: T3 links expire 30 days after linking (`ds9 ls` shows `expired`),
-and `ds9 sweep` renews any with under 7 days left.
+## The Docker token
+
+Laptop sandboxes need only `sbx`, signed in. Cloud sandboxes need a Docker
+username and a personal access token. DS9 looks for them in this order:
+
+1. the environment variables `DS9_DOCKER_USERNAME` and `DS9_DOCKER_TOKEN`;
+2. on macOS, the keychain items `ds9-docker-username` and `ds9-docker-pat`.
+
+```fish
+security add-generic-password -s ds9-docker-username -a $USER -w <username>
+security add-generic-password -s ds9-docker-pat -a $USER -w
+```
+
+(The second command prompts for the token.) With neither, the cloud isn't set
+up: `--cloud` fails with a message that says so, and the laptop still works.
+The token is never printed, logged or put on a command line. To allow a host
+in a cloud sandbox with the laptop on, `sbx` must be signed in to the same
+Docker account as the token.
+
+## The Claude token
+
+`ds9 agent` needs a Claude token from `claude setup-token`. DS9 looks for it
+in this order:
+
+1. the environment variable `CLAUDE_CODE_OAUTH_TOKEN`;
+2. on macOS, the keychain item `ds9-claude-token`, read with a 15 second
+   limit.
+
+```fish
+security add-generic-password -s ds9-claude-token -a $USER -w
+```
+
+With neither, `ds9 agent <box> "<prompt>"` fails, exit 1:
+
+```
+ds9 agent: no Claude token. Run `claude setup-token`, then set CLAUDE_CODE_OAUTH_TOKEN or store it in the keychain item ds9-claude-token
+```
+
+`agent status` and `agent attach` need no token. The token reaches one
+process, the Claude CLI in the sandbox, as `CLAUDE_CODE_OAUTH_TOKEN` in its
+environment. It is never in a file, a command line, a message or `--json`
+output. The same token works on the laptop and in the cloud.
+
+**A stored sign-in in `sbx` is refused.** `sbx`'s proxy would send a Claude
+sign-in stored in `sbx` in place of your token. Before a run on the laptop,
+DS9 runs `sbx secret ls --service anthropic -q`, and if that prints a name it
+stops:
+
+```
+ds9 agent: sbx has a stored Claude sign-in, and it would be sent in place of your token. Remove it: sbx secret rm anthropic
+```
+
+Run that `sbx secret rm anthropic` yourself if you want the token used; DS9
+never changes `sbx`'s secrets. A cloud run is not checked.
+
+## The GitHub secret
+
+A cloud sandbox is signed in to GitHub by a secret stored in the Docker
+cloud account. One command stores it:
+
+```fish
+gh auth token | sbx --cloud secret set github
+```
+
+You run it once. DS9 never stores a secret and never reads its value. The
+secret shows in the account as `docker-sbx:github`. The token is the one
+`gh` holds, so it reaches every repo you can reach.
+
+A sandbox moved to the cloud takes the secret by itself. A sandbox made in
+the cloud takes it only with `ds9 create --cloud --secret github`. With no
+GitHub secret in the account, no cloud sandbox can push.
+
+**Do not store a Claude sign-in the same way.** Do not run `sbx secret set
+anthropic` or `sbx --cloud secret set anthropic`. A stored Claude sign-in is
+sent in place of the token (see "The Claude token").
+
+## The Tailscale client
+
+`ds9 create --tailnet` and `ds9 create --t3` need a Tailscale OAuth client.
+DS9 looks for it in this order, and only when a sandbox needs it:
+
+1. the environment variables `DS9_TAILSCALE_OAUTH_ID` and
+   `DS9_TAILSCALE_OAUTH_SECRET`;
+2. on macOS, the keychain items `ds9-tailscale-oauth-id` and
+   `ds9-tailscale-oauth-secret`, each read with a 15 second limit.
+
+Make them as [setup.md](setup.md) says in "The Tailscale OAuth client": the
+scopes Devices Core (write) and Auth Keys (write), each with the tag
+`tag:sbx`. The tailnet policy needs what "The tailnet policy" there adds:
+`tag:sbx` in `tagOwners`, a rule that lets your devices reach `tag:sbx` on
+port 443, and the `disable-captive-portal-detection` node attribute for
+`tag:sbx`. The secret stays on the laptop. A sandbox only sees a one-use
+login key.
+
+## The T3 CLI
+
+`ds9 create --t3`, `ds9 link` and `ds9 rm` of a T3 sandbox use the T3 Code
+CLI on the laptop: `DS9_T3_CLI` when it is set, else `~/.t3/bin/t3`. With no
+CLI there, `create --t3` and `link` fail before they do anything:
+`no T3 CLI at <path>. Install T3 Code, or set DS9_T3_CLI.` The T3 Code app
+must be running, with **Settings, Labs, Linked environments** on (see
+[setup.md](setup.md)).
+
+## Commands
+
+Every command takes `--json`, which prints exactly one line of JSON on stdout.
+That holds for a failure too: `{"ok":false,"error":{...}}` with the step and
+the message. A usage error (an unknown command, a bad or missing flag value)
+exits 2 with the usage on stderr, and with `--json` also prints that line,
+with step `usage`. Warnings go to stderr. There is no progress output: `ds9 run` and `ds9 exec`
+print nothing until the command ends. In the commands that name an existing
+sandbox (`exec`, `runs`, `logs`, `kill`, `stop`, `start`, `rm`, `net`,
+`agent`, `serve`, `link`, `pair`), `--cloud`
+picks the copy in the cloud and `--local` the copy on the laptop. Giving both
+is a usage error: `give --cloud or --local, not both`. With neither, DS9
+takes the laptop copy when it is not stopped, else a cloud copy of that name,
+else the stopped laptop copy. A laptop sandbox reads `stopped` whenever it is
+idle, so when both sides may have the name, as after a move that did not
+finish cleanly, give the flag. Every command DS9 prints that names a copy
+gives its flag. `create` and `run` are on the laptop unless you give
+`--cloud`. `ds9 move`, `ds9 ls` and `ds9 sweep` take neither: a move finds
+the sandbox on the other side from `--to`, and the other two look at both
+sides.
+
+### `ds9 create`
+
+```fish
+ds9 create --name ds9-demo
+ds9 create --cloud --ttl 4h --restricted --allow example.com --repo octocat/Hello-World
+ds9 create --upload ./my-project --json
+```
+
+Flags: `--cloud`, `--name`, `--base` (default `claude`), `--kit`, `--repo`,
+`--ref`, `--upload DIR`, `--cpus`, `--memory GB`, `--ttl`,
+`--on-timeout stop|delete`, `--secret`, `--restricted`, `--allow HOST`,
+`--arch arm64|amd64`, `--tailnet` (see `ds9 serve`) and `--t3` (see
+`ds9 create --t3`). Without `--name` the name is `ds9-<repo or folder>-<5
+letters or digits>`. A cloud sandbox always has a time limit: `8h` unless you
+say, and `stop` when it runs out. `--repo` and `--upload` are exclusive, and
+`--ref` needs `--repo`. A failed create removes the sandbox it made, and so
+does Ctrl-C (see "Ctrl-C" under `ds9 run`).
+
+`--upload DIR` and `--repo` each read a project file, `.ds9/sandbox.json`:
+the folder's own, or the repo's. See "The project file".
+
+`--secret NAME` attaches a secret already stored in the Docker account. DS9
+never sees its value. `NAME` matches a stored secret by its name, or by the
+service it is for, so `--secret github` finds `docker-sbx:github`. When two
+secrets are for the service, name one. When the account has no GitHub secret,
+the create fails and gives the command that stores one (see "The GitHub
+secret"). A secret can only be attached at create. In the
+cloud, a private `--repo` clone needs `--secret github`, and so does the push
+`ds9 rm` makes there to back up the work. Without it that push fails, `rm`
+stops, and only `--force`, which loses the work, removes the sandbox.
+
+```json
+{"name":"ds9-demo","where":"local","network":"open","warnings":[]}
+```
+
+### `ds9 run`
+
+```fish
+ds9 run -- uname -a
+ds9 run --cloud --ttl 1h -- npm test
+ds9 run --keep --restricted --allow registry.npmjs.org -- npm ci
+```
+
+Makes a sandbox, runs one command, removes it. The command's output and exit
+code are the command's own. Inside a Git checkout it uploads the current
+folder; `--no-upload` skips that. `--cwd` and `--timeout 90s` shape the
+command (`ds9 exec` says what a timeout does); `--keep` leaves the sandbox.
+Hosts the sandbox was refused are listed on stderr (`ds9: refused example.org
+(2). Allow it next time: --allow example.org`). The sandbox is removed without
+a backup.
+
+```json
+{"exitCode":0,"stdout":"hello\n","stderr":"","box":"ds9-box-k3x9q","kept":false,"blocked":[{"host":"example.org","count":2}],"warnings":[]}
+```
+
+`truncated:true` appears when the output was cut at the size limit.
+
+**Ctrl-C** (or SIGTERM) during `ds9 run` or `ds9 create` removes the sandbox,
+without a backup, and exits 130 with `ds9: interrupted. Removed <name>`. With
+`--keep` the sandbox is left, and the line names it with the command that
+removes it (`ds9 rm <name> --force --local`, or `--cloud`); so does the line when the removal
+fails. A Ctrl-C before the sandbox is made, or one that stops `sbx create`
+before it made anything, says `ds9: interrupted before a sandbox was made`.
+A `--name` you gave is never removed when the create itself failed and a
+sandbox of that name exists, since another call may have made it: the line
+says so and names it under `Left behind:`. A second Ctrl-C stops
+waiting for the removal and exits 130 at once; the sandbox may then be left
+(`ds9 ls` shows it). With `--json` the one line is the error object, with
+step `interrupted`.
+
+### `ds9 exec <box> -- <cmd>`
+
+```fish
+ds9 exec ds9-demo -- git status
+ds9 exec ds9-demo --cloud --cwd /tmp -- ls
+```
+
+Runs a command in an existing sandbox, in `/home/agent/workspace` unless
+`--cwd`. The exit code is the command's own, and is the exit code of `ds9`,
+with one exception: on the laptop an exit code of 125 is what `sbx` gives when
+it can't run the command, and DS9 can't tell the two apart, so `ds9` reports
+it as a failure to run it, with the end of the command's output.
+
+`--timeout 90s` (forms like `90s`, `30m`, `1h30m`) stops waiting for a command
+that runs longer than that, and `ds9` fails with a "timed out" error. On the
+laptop the `sbx exec` client is killed; in the cloud the command may go on
+running in the sandbox. `ds9 run` removes its sandbox either way.
+
+`warnings` appears in the JSON only when there is one.
+
+```json
+{"exitCode":0,"stdout":"ok\n","stderr":"","blocked":[]}
+```
+
+### `ds9 exec <box> --detach -- <cmd>`
+
+```fish
+ds9 exec ds9-demo --detach -- npm run dev
+ds9 exec ds9-cloud --cloud --detach --cwd /tmp -- node server.js
+```
+
+Starts the command as a run (see "Runs") and returns at once. It prints the
+run id and the command that reads its output:
+
+```
+Started 20261128t101500z-ab12 in ds9-demo. Read it: ds9 logs ds9-demo 20261128t101500z-ab12 --local
+```
+
+With `--json`: `{"run":"20261128t101500z-ab12","box":"ds9-demo","where":"local"}`.
+The command runs in `/home/agent/workspace` unless `--cwd`. `--timeout` is
+a usage error here (`--timeout is for a command ds9 waits for`). Use this
+for a dev server, a watcher, or anything `ds9 serve` should publish.
+
+On the laptop the run is held by a process on the laptop, as an agent run
+is. A cloud run goes on with the laptop closed. Starting a long process
+renews nothing. While it runs, the hourly sweep renews a cloud sandbox's
+time limit, as for any run going (see `ds9 sweep`). So a cloud dev server
+keeps costing money until you kill it or the 24-hour ceiling is reached.
+
+### `ds9 runs <box>`
+
+```fish
+ds9 runs ds9-demo
+```
+
+Lists every run in the sandbox, oldest first: agent runs, long processes
+and service runs (see "Runs").
+
+```
+RUN                    KIND     STATE       STARTED                   COMMAND
+20261128t101500z-ab12  process  running     2026-11-28T10:15:00.000Z  npm run dev
+20261128t103000z-cd34  agent    exited (0)  2026-11-28T10:30:00.000Z  claude -p --output-format stream-json --verbose --permission
+```
+
+The command is cut at 60 characters. An agent run's command holds its
+prompt after `--`. With no runs it prints
+`No runs in ds9-demo.` With `--json`:
+
+```json
+{"runs":[{"run":"20261128t101500z-ab12","kind":"process","state":"running","startedAt":"2026-11-28T10:15:00.000Z","argv":["npm","run","dev"]}]}
+```
+
+`exitCode` appears for an exited run, and `label` for a run that has one.
+
+### `ds9 logs <box> <run>`
+
+```fish
+ds9 logs ds9-demo 20261128t101500z-ab12
+ds9 logs ds9-demo 20261128t101500z-ab12 --stderr
+ds9 logs ds9-cloud 20261128t101500z-ab12 --cloud --follow
+```
+
+Prints the run's stdout as it is so far, or its stderr with `--stderr`.
+`--follow` keeps printing as the output comes, until the run ends. Ctrl-C
+stops the following, not the run, and exits 130 with
+`ds9: stopped following. <run> is still running in <box>: ds9 logs <box> <run> --follow --local`
+(or `--cloud`).
+
+With `--json` nothing is printed until the end, then one line:
+
+```json
+{"run":"20261128t101500z-ab12","box":"ds9-demo","where":"local","stream":"stdout","state":"running","output":"ready on :3000\n"}
+```
+
+`exitCode` appears once the run has exited. A run id that is not in the
+sandbox fails with `no run <run> in <box>`.
+
+### `ds9 kill <box> <run>`
+
+```fish
+ds9 kill ds9-demo 20261128t101500z-ab12
+ds9 kill ds9-demo 20261128t101500z-ab12 --signal KILL
+```
+
+Sends a signal to the run's process: `TERM` unless `--signal` says
+`KILL`, `INT` or `HUP`. It prints `Sent TERM to <run> in <box>.` With
+`--json`: `{"run":"...","box":"ds9-demo","where":"local","signal":"TERM"}`.
+A run that is not running is refused: `<run> is not running in <box>`.
+`kill` does not wait for the run to end. Read `ds9 runs` to see it exit.
 
 ### `ds9 ls`
 
@@ -100,100 +394,379 @@ ds9 ls
 ```
 
 ```
-HOST             SIDE   STATUS   REPO@BRANCH                         TASK  AGE  LINKED
-ds9-myrepo-k3x9  local  running  dgoings/myrepo@ds9/ds9-myrepo-k3x9  -     12m  yes
+NAME              SIDE   STATUS   NETWORK     AGE
+ds9-demo          local  running  open        12m
+ds9-clone-k3x9q   cloud  running  restricted  3h
 ```
 
-It works out its answer from live state (`sbx`, the tailnet, T3's links, each
-running worker's `worker.json`). A stopped worker's repo shows `?`, because
-reading it would start the worker. Below the table it lists leftovers: stopped
-move sources and unused `moved-*` cloud templates.
+```json
+{"boxes":[{"name":"ds9-demo","where":"local","id":"ds9-demo","status":"running","network":"open","createdAt":"2026-11-27T15:00:00.000Z"}],"warnings":[]}
+```
 
-### `ds9 pair <host>`
+A cloud sandbox also has `expiresAt`. If the cloud can't be listed, the laptop's
+list is still shown and the failure is a warning. A `-` under NETWORK means DS9
+couldn't read it: a stopped cloud sandbox, or a cloud sandbox whose rules `sbx`
+has changed (`ds9 net allow` with the laptop on does that).
+
+### `ds9 stop <box>` and `ds9 start <box>`
 
 ```fish
-ds9 pair ds9-myrepo-k3x9
-ds9 pair ds9-myrepo-k3x9 --device laptop
+ds9 stop ds9-demo
+ds9 start ds9-demo
 ```
 
-Prints a pairing URL, an app link and a QR code of the URL. `--device` is the
-label for the paired device (default `phone`). The worker must be running. The
-app link (`t3code://…`) doesn't open the app from a phone: use the QR code or
-the URL. The QR code has colour codes only when the output is a terminal.
-`--json` prints `{url, appLink, qr}`, where `qr` is the QR code as plain text
-(for a code block in a chat).
+```json
+{"name":"ds9-demo","where":"local","status":"stopped"}
+```
 
-### `ds9 move <host> --to cloud`
+With no flag, `start` picks the copy the way every command does. When the
+laptop copy is stopped and the cloud has a copy of the name, it starts the
+cloud copy. When the laptop copy is not stopped and the cloud has a copy too,
+it refuses: `ds9-demo was moved to the cloud. Start that one: ds9 start
+ds9-demo --cloud`. `start ds9-demo --local` names the laptop copy, and starts
+it all the same.
+
+After a start, a sandbox made with `--tailnet` or `--t3` gets its daemons
+back as service runs where none runs (see "Runs"). A sandbox moved to the
+laptop runs no kit startup command, so this is how it gets them. A failure
+there is a warning.
+
+### `ds9 rm <box>`
 
 ```fish
-ds9 move ds9-myrepo-k3x9 --to cloud
+ds9 rm ds9-demo
+ds9 rm ds9-demo --force
 ```
 
-Moves a local worker to Docker's cloud, keeping its thread, history and
-tailnet address, so the hub's link and paired devices keep working. It:
+Removes the sandbox after a backup (below). `--force` skips the backup.
+`--local` or `--cloud` picks the copy when both sides have the name. A
+stopped laptop copy is started for its backup even when the cloud has a copy
+of its name: `rm --local` chose it.
 
-1. backs up (below);
-2. packs the Claude folders (`projects`, `sessions`, `todos`, `shell-snapshots`,
-   `statsig`), which sbx doesn't carry;
-3. runs `sbx move --to cloud --ttl <cloud_ttl> --on-timeout stop`;
-4. deletes the old tailnet node and logs the copy in under the same name;
-5. unpacks the Claude folders;
-6. waits for HTTPS at the same URL;
-7. sends the worker's thread a short resume message.
+```json
+{"name":"ds9-demo","removed":true,"backedUp":["/home/agent/workspace"],"skipped":[]}
+```
 
-It takes about two minutes. The move stops the worker's running turn, and
-running processes don't travel. The local source is left stopped; `ds9 sweep`
-removes it, or `ds9 rm <host>` does. `--to local` isn't built: it prints
-"Moving to local isn't built yet." and exits 2.
+**What `rm` backs up.** The Git checkouts directly under `/home/agent` and
+`/home/agent/workspace`, and their linked worktrees. For each, the branch that
+is checked out: uncommitted changes get a commit, `ds9: WIP before removal`,
+and the branch is pushed. On the default branch nothing is committed or pushed
+to it: the work goes to a new `ds9/<name>-wip` branch. A checkout with nothing
+to push is listed under `skipped`.
 
-If a step after the move fails, the error says the worker is now in cloud and
-what to run to finish.
+What it doesn't back up: stashes, branches that aren't checked out, ignored
+files, and a folder that came from `--upload`, which is not a checkout in the
+sandbox (an upload carries the files, not `.git`).
 
-### `ds9 start <host>`
+`rm` refuses, and removes nothing, when `/home/agent/workspace` has files that
+aren't in a checkout (an uploaded folder, say), or a checkout has a worktree
+outside `/home/agent`. Copy out what you need first, then remove with
+`--force`:
 
 ```fish
-ds9 start ds9-myrepo-k3x9
+ds9 exec ds9-demo -- sh -c 'tar -czf - . | base64' | base64 -d > ds9-demo.tgz
+ds9 rm ds9-demo --force
 ```
 
-Starts a stopped worker (one you stopped, or the sweep stopped for idling) and
-waits until it is back on the tailnet and answering over HTTPS. Its threads
-keep their history. A cloud worker's time limit starts again at the full
-`cloud_ttl`. A worker that is still stopping is waited for, up to two minutes.
-If it is already running, it says so and exits 0. `--json` prints
-`{host, sbx_name, side, url}`.
+If any other step of the backup fails, nothing is removed and the error says
+why.
 
-Starting doesn't count as activity. If the worker's last turn is older than
-`idle_stop_hours`, the next hourly sweep stops it again unless a turn has
-started by then, so delegate to it soon after starting it. A local start
-refuses when the cloud listing can't be read, since the local copy could be
-one a move left behind.
-
-If tailscaled comes back needing a login, `ds9 start` doesn't log in: it prints
-the `ds9 create <repo> --host <host>` that finishes the worker.
-`ds9 create --host <host>` on a stopped worker refuses and points here.
-
-### `ds9 stop <host>`
-
-Stops the worker and keeps its disk. `ds9 start <host>` starts it again.
-`ds9 rm` and `ds9 move` start a stopped worker themselves, to back it up.
-
-### `ds9 rm <host>`
+### `ds9 net`
 
 ```fish
-ds9 rm ds9-myrepo-k3x9
-ds9 rm ds9-myrepo-k3x9 --force
+ds9 net ds9-demo
+ds9 net allow ds9-demo example.org www.iana.org
+ds9 net allow ds9-cloud --cloud example.org --restart
+ds9 net save ds9-demo
 ```
 
-Backs the worker up, then removes its sandbox, its tailnet node and its T3
-link (and, for a cloud worker, its move sources). It works on a running
-worker. If the backup fails it removes nothing and says why. `--force` skips
-the backup and loses unsaved work.
+`ds9 net <box>` lists the hosts the sandbox reached and the hosts it was
+refused, with counts. `net allow` adds hosts to a running sandbox; in the
+cloud it uses `sbx` when that is signed in, and `--restart` takes the restart
+route instead (see "What waits for the next plan"). `net save` writes the hosts
+the sandbox reached into the project file found from the current folder (or
+`--dir`), as `--upload` finds it, or into a new `.ds9/sandbox.json` there when
+there is none.
 
-**The backup** covers every checkout in the worker. A dirty checkout gets a
-commit, `ds9: WIP before removal` (`before moving to cloud` for a move). Then
-its branch is pushed. A checkout on the default branch is never committed to
-or pushed; its changes go to a new `ds9/<host>-wip` branch. A worker with
-nothing to push needs no backup.
+```json
+{"reached":[{"host":"example.com:443","count":3}],"blocked":[{"host":"example.org:443","count":1}]}
+{"name":"ds9-demo","allowed":["example.org","www.iana.org"]}
+{"added":["example.com:443"]}
+```
+
+### `ds9 agent <box> "<prompt>"`
+
+```fish
+ds9 agent ds9-demo "Run the tests and fix the one that fails"
+ds9 agent ds9-cloud --cloud --detach --ttl 12h "Port the parser to TypeScript"
+ds9 agent ds9-demo --resume 4f1c2a9e-... "Now open a pull request"
+```
+
+Runs the Claude CLI headless in an existing sandbox, as a run (see "Runs"),
+and follows it. It needs the Claude token (see "The Claude token"). The
+prompt is one argument. A prompt that starts with `-` goes after `--`, the
+only argument there, since otherwise it reads as a flag:
+
+```fish
+ds9 agent ds9-demo --detach -- "- fix the date test"
+```
+
+A prompt both before and after `--`, or more than one argument after it, is
+a usage error. So is `--` with `agent status` or `agent attach`.
+
+**The model** is, in order:
+
+1. `--model`;
+2. the environment variable `DS9_AGENT_MODEL`, when it is set and not empty;
+3. neither: the Claude CLI picks its own default.
+
+While following, the first message that names a model prints
+`ds9: model <model>` on stderr, and `agent status --json` has it as `model`.
+
+The other flags:
+
+- `--effort E` and `--resume ID` are passed to the CLI as given. `--resume`
+  takes a session id.
+- `--permission-mode P`: `bypassPermissions` unless given. The sandbox is
+  the limit.
+- `--cwd DIR`: where the CLI runs, `/home/agent/workspace` unless given. A
+  session resumes only from the folder it started in.
+- `--ttl 8h`: for a cloud sandbox, the least time it must have left when the
+  run starts (see "The time limit of a cloud run"). On a laptop sandbox it is
+  refused: `a local sandbox has no time limit: --ttl is for a cloud sandbox`.
+- `--detach`: start the run and return.
+- `--cloud` or `--local`: the copy in the cloud, or on the laptop.
+
+A flag given with an empty value is a usage error. A `--model`, `--effort`,
+`--resume` or `--permission-mode` that starts with `-` is refused. A prompt
+may start with `-` when it comes after `--`; before it, the usage error says
+to put it there. A prompt over 100,000 bytes is refused, because a
+command line takes about 128 KB: write the task to a file in the sandbox and
+name the file in the prompt.
+
+**Following.** The text of each Claude message goes to stdout. Each tool it
+uses is `ds9: tool <name>` on stderr. When the run ends, stderr gets
+`ds9: session <id>`, a line for each host the sandbox was refused during the
+run (as `ds9 exec` prints them), and any warning. The exit code is 0, or 1
+when the run ended in an error, and then `ds9 agent: <error>` is the last
+line. With `--json` nothing is printed until the end, then one line:
+
+```json
+{"run":"20261128t101500z-ab12","box":"ds9-demo","where":"local","state":"exited","exitCode":0,"sessionId":"4f1c2a9e-...","result":"Done.","isError":false,"blocked":[]}
+```
+
+`error` and `warnings` appear when there are any.
+
+**Ctrl-C while following** stops the following, not the run. It exits 130
+with `ds9: detached. <run> is still running in <box>: ds9 agent attach <box> <run> --local` (or `--cloud`).
+With `--json` that line is the error object, with step `interrupted`.
+
+**`--detach`** prints
+
+```
+Started 20261128t101500z-ab12 in ds9-cloud. Follow it: ds9 agent attach ds9-cloud 20261128t101500z-ab12 --cloud
+```
+
+and with `--json`, `{"run":"...","box":"ds9-cloud","where":"cloud"}`. It
+prints no session id: read it with `agent status`. Warnings from the start
+(a refused renewal, say) go to stderr as `ds9: warning: <text>`, and into the
+JSON as `warnings`.
+
+### `ds9 agent status <box> [run]` and `ds9 agent attach <box> [run]`
+
+```fish
+ds9 agent status ds9-demo
+ds9 agent attach ds9-cloud 20261128t101500z-ab12 --cloud
+```
+
+Without a run id, both take the newest agent run in the sandbox. Neither
+needs the token, and neither takes the flags that start a run.
+
+`status` prints the run, its state and its session:
+
+```
+20261128t101500z-ab12  exited (exit 0)  session 4f1c2a9e-...
+Done.
+```
+
+The result follows once the run has ended. With `--json` it prints the
+status:
+
+```json
+{"run":"20261128t101500z-ab12","state":"exited","exitCode":0,"sessionId":"4f1c2a9e-...","result":"Done.","model":"claude-sonnet-5-5","isError":false}
+{"run":"20261128t101500z-ab12","state":"lost","sessionId":"4f1c2a9e-...","isError":true,"error":"the sandbox stopped or moved while this ran"}
+```
+
+`status` exits 0 whatever the state. The text form doesn't show the error of
+a run that failed or is lost; `--json` does.
+
+`attach` follows the run as `ds9 agent` does, from where its output begins,
+and ends as it does. The hosts it lists are the ones refused since the
+attach began.
+
+**The states.** `running`: the CLI is going. `exited`: it ended, with an exit
+code. `lost`: the run's process is gone and it never wrote an exit code.
+That happens when the sandbox stopped (by `ds9 stop`, the time limit, the
+laptop process that held it, or a move) while the run was going. A lost run
+does not come back. Its session is kept: start a new run with
+`--resume <sessionId>`. Do not start the task again from the top.
+
+### `ds9 move <box> --to cloud|local`
+
+```fish
+ds9 move ds9-demo --to cloud
+ds9 move ds9-demo --to cloud --ttl 12h
+ds9 move ds9-demo --to local --no-backup --json
+```
+
+Moves a sandbox to the other side with `sbx move`. The sandbox is found on
+the other side from `--to`. `--ttl` is the cloud time limit, `8h` unless
+given, and the sandbox stops when it runs out. `--ttl` with `--to local` is
+a usage error. `--no-backup` skips the backup before the move (below), and
+the report warns `not backed up before the move, as asked`. A stopped
+sandbox is still started first, as the backup would have done (the cloud
+runs no command in a stopped sandbox); if it won't start, nothing is moved.
+
+**What travels.** The files in the sandbox, its home folder included. The
+Claude session records: DS9 lists the transcripts first and packs the
+folders `projects`, `sessions`, `todos`, `shell-snapshots` and `statsig` of
+`/home/agent/.claude` into `/home/agent/.ds9/carry/claude.tgz` inside the
+sandbox. After the move it unpacks that copy only if a transcript did not
+arrive, and removes it once none is missing. The network rules: DS9 reads
+them from outside before the move and puts them back after it, because no
+rule travels on its own. An open sandbox arrives restricted, and DS9 opens
+it again. A sandbox made with `--tailnet` starts its tailnet daemon where
+none runs, logs in to the tailnet again, and serves its saved port again. A
+sandbox made with `--t3` also starts its T3 server, keeps its T3 link (see
+`ds9 create --t3`), and gets a message in each recent thread. A failure in
+these steps is a warning, since the move worked.
+
+**What does not travel: the secrets.** `sbx move` carries no secret and has
+no flag to attach one. The arrival takes the secrets of the side it lands
+on. A sandbox on the laptop has the laptop's GitHub sign-in. A sandbox that
+arrives in the cloud takes the secrets stored in the Docker cloud account
+(see "The GitHub secret").
+
+With a GitHub secret in the cloud account, a moved sandbox can push. So can
+the backup `ds9 rm --cloud` makes, and the backup before `ds9 move --to
+local`.
+
+With none, the move warns:
+
+```
+the Docker cloud account has no GitHub secret, so ds9-demo can't push from the cloud. Store one for the next move: gh auth token | sbx --cloud secret set github
+```
+
+The agent there can then commit but can't push or open a pull request, and
+neither backup can push. The way back is `ds9 move <box> --to local
+--no-backup`: the files travel with the sandbox, and the laptop copy can
+push. If the list of secrets can't be read, the move goes on and says
+nothing about it.
+
+Storing the secret after the move may not help that sandbox. Whether a
+sandbox already in the cloud takes a secret stored later was not tested. To
+be sure, move it back with `--no-backup` and move it to the cloud again.
+
+**What stops.** Every run in the sandbox. The move lists the runs that were
+going under `interrupted`, and they read `lost` after the move. Service runs
+are not listed: the layers start them again on the far side. For each
+stopped agent run, stderr gets the line that resumes it:
+
+```
+ds9: stopped agent run 20261128t101500z-ab12. Resume it: ds9 agent ds9-demo --cloud --resume 4f1c2a9e-... "<what to do next>"
+```
+
+A run that is not an agent run, or has no session id yet, is
+`ds9: stopped run <run>`. Start what you need again on the far side, with
+`ds9 exec <box> --detach` and the flag of that side.
+
+**What it prints.** `Moved ds9-demo to the cloud.`, then `Backed up: <path>`
+for each checkout it pushed, then the stopped runs and the warnings on
+stderr. With `--json`:
+
+```json
+{"name":"ds9-demo","from":"local","to":"cloud","backedUp":["/home/agent/workspace"],"skipped":[],"interrupted":[{"run":"20261128t101500z-ab12","kind":"agent","sessionId":"4f1c2a9e-..."}],"warnings":[]}
+```
+
+The JSON has no resume lines: build them from `interrupted`.
+
+**The steps, in order.** It backs up first, as `ds9 rm` does, with the
+commit message `ds9: WIP before moving to the cloud` (or `to the laptop`). A
+stopped sandbox is started for that, even when the far side has a copy of
+its name. Files outside a checkout are no refusal here: they travel. A
+failed backup moves nothing, and says `Nothing was moved. Fix that and
+retry, or run the move with --no-backup: the files travel with the
+sandbox.` From the cloud it first says that a cloud sandbox can push only
+when the Docker cloud account has a GitHub secret. Then the rules are read,
+the sessions packed, `sbx move` run (with a 30 minute limit), the arrival
+found and started, the cloud account's secrets checked on a move to the
+cloud, the sessions checked, the rules put back. Last, the copy
+it left is removed, and so are the templates `moved-<name>-<hash>` that
+earlier moves of this sandbox left on that side.
+
+**A copy on the far side.** `sbx move` refuses while a sandbox of that name
+is on the far side. DS9 removes it, without a backup, only when it is
+`stopped` and was made before the sandbox being moved (an arrival gets a new
+creation time, so that copy is what an earlier move left). This is decided
+before anything changes, and checked again from a new listing just before
+the removal. The move warns: `removed an older copy of ds9-demo in the
+cloud, left by an earlier move`. Every error the move gives after that
+removal ends with `An older copy of ds9-demo in the cloud, left by an
+earlier move, was removed first.` A far copy that is running, starting,
+stopping, stopped but newer, or without a creation time, is refused (below).
+
+A sandbox that is already on the `--to` side is not found, since `ds9 move`
+looks on the other side: `ds9 move ds9-demo --to cloud` for a cloud sandbox
+fails with `no local sandbox named ds9-demo`.
+
+**Refused before anything changes:**
+
+- the cloud isn't set up (`the cloud isn't set up, and a move needs the
+  Docker token`);
+- the far side can't be listed;
+- a sandbox of that name is running on the far side:
+  `ds9-demo also exists in the cloud and is running. Remove the one you don't want first: ds9 rm ds9-demo --local, or ds9 rm ds9-demo --cloud`;
+- a sandbox of that name on the far side that DS9 can't tell is the older
+  copy: `ds9-demo also exists on the laptop (stopped), and ds9 can't tell
+  that it is an older copy, so it is not removed. Remove the one you don't
+  want first: ds9 rm ds9-demo --local, or ds9 rm ds9-demo --cloud`. A laptop
+  arrival reads `stopped` as soon as it is idle, so this is the usual case
+  after a move to the laptop that left its cloud copy;
+- a `--ttl` that is not a duration.
+
+If `sbx move` fails and nothing arrived, the error says `Nothing was
+moved.` If it fails in another way, or hits its limit, the error says `The
+move may have happened. Check: ds9 ls`.
+
+**A failure after the move** removes nothing. Both copies are kept, and the
+new copy is stopped, so the sweep, which removes a stopped copy whose twin
+is running, leaves both. The error names the new copy, the step that failed,
+and how to try again:
+
+```
+ds9 move: ds9-demo is now in the cloud, but putting its network rules back failed: <why>. The new copy was stopped, and the copy on the laptop was not removed. To try again: check with ds9 ls that the copy on the laptop is still there, then ds9 rm ds9-demo --force --cloud, and run the move again.
+Left behind: local sandbox ds9-demo, cloud sandbox ds9-demo
+```
+
+If the new copy can't be stopped, the error says `The new copy could not be
+stopped (<why>)` in place of `The new copy was stopped`, and the step's
+failure is still the error. If the new copy was never found, there is
+nothing to stop and no copy DS9 has seen to remove: `ds9-demo may now be in
+the cloud, but finding it failed: <why>. The copy on the laptop was not
+removed. Check: ds9 ls`.
+
+A restricted sandbox that arrives open is stopped there, and the move fails:
+`ds9-demo was restricted and arrived open in the cloud. It was stopped, and
+the copy on the laptop was not removed. To try again: check with ds9 ls that
+the copy on the laptop is still there, then ds9 rm ds9-demo --force --cloud,
+and run the move again.` A source that can't be removed at the end is a
+warning that names the command to remove it, with its flag: `Remove it: ds9
+rm ds9-demo --force --local`.
+
+A stopped laptop sandbox with a stopped, older cloud copy moves: the backup
+(or, with `--no-backup`, the move itself) starts the laptop copy, and the
+cloud copy is cleared at its step. That state comes from a move to the
+laptop whose cloud source stayed, or from a copy left earlier.
 
 ### `ds9 sweep`
 
@@ -202,94 +775,661 @@ ds9 sweep --dry-run
 ds9 sweep
 ```
 
-Stops idle local workers, removes finished ones and renews links, backing each
-worker up first. The thresholds are in setup.md, step 11. The hourly job runs
-it; `--dry-run` lists what it would do. Another sweep running at the same time
-makes this one do nothing.
+Renews, stops and removes sandboxes by these rules. Hours are whole hours,
+rounded down, and a sandbox exactly at a limit counts.
 
-### `ds9 install-sweep` and `ds9 uninstall-sweep`
+- **renew:** a cloud sandbox that is running, has under 2 hours left, and has
+  a run going. Its limit is made 8 hours from now. A cloud sandbox with no
+  run going is left to reach its limit. A renewal the cloud refuses, as it
+  does past the 24-hour ceiling, is that action's failure.
+- **stop:** a laptop sandbox that is running, that `sbx` last used 4 hours
+  ago or more, with no run going and no run whose files changed in the last
+  4 hours. A cloud sandbox is never stopped: its time limit does that.
+- **remove:** a sandbox that is `stopped`, has no copy of the same name on
+  the other side, and has been stopped 72 hours: by `sbx`'s last use on the
+  laptop, by when it was made in the cloud. It goes through `ds9 rm`, so
+  the backup runs first, and a failed backup keeps that sandbox. A missing
+  time keeps it, with a warning.
+- **remove move source:** a stopped sandbox whose name is running on the
+  other side, stopped for an hour, while the running copy is itself an hour
+  old, and only when the stopped copy was made before the running one. A
+  sandbox that arrives by a move is made then, so the older copy is the one
+  the move left. It is removed without a backup: the newer copy has the work.
+  A laptop sandbox reads `stopped` whenever it is idle, so a stopped copy
+  that is the newer one, or a pair whose times can't be read, gets no action
+  and a warning: `ds9-demo is on both sides, and the stopped copy on the
+  laptop is the newer one; leaving both. Remove the one you don't want: ds9
+  rm ds9-demo --local, or ds9 rm ds9-demo --cloud`. Just before the removal
+  it lists both sides again and checks the times again.
+- **remove move template:** a `moved-` template an hour old whose sandbox is
+  not on its side.
+- **upkeep:** each layer's care of a running sandbox that no action above
+  stopped or removed. The T3 layer renews a sandbox's T3 link when it
+  expires within 7 days (see `ds9 create --t3`). A failed upkeep is a
+  warning.
 
-Install or remove the hourly launchd job. See setup.md, step 11.
+A name running on both sides gets no action and a warning. The sweep reads a
+sandbox's runs (one command, with a 60 second limit) only when it is past a
+limit above; a run that can't be read keeps the sandbox, with a warning.
+Before each action it lists both sides again, and skips the action when the
+sandbox is gone or its status changed. One failed action does not stop the
+rest.
 
-## Adding a project kit
+A service run (see "Runs") is not counted as a run going, so the intent is
+that a laptop sandbox that only keeps its daemons is still stopped when idle.
+This was not measured: the idle test uses `sbx`'s last-use clock, and nobody
+checked whether the process that holds a service run keeps that clock fresh. In a T3
+sandbox a thread that is running counts as a run going, and the newest
+change to a thread counts as activity.
 
-The base kits (`kits/harness`, `kits/tailnet`) give every worker the T3
-runtime, `git`, GitHub egress and the tailnet. A repo adds its own tools, and
-the network hosts it needs, with a project kit.
+**The names it sweeps.** Every name that starts `ds9-`, whoever made it.
+Other sandboxes are left alone.
 
-Declare it in a file in the repo, `.ds9/sandbox.json`:
+It prints one line per action, then the warnings:
 
-```json
-{"kits": ["./.ds9/kit", "docker.io/acme/shared-kit:1.2"]}
+```
+stop ds9-demo-k3x9q: idle 5h (limit 4h)
+renew ds9-port-x7k2p: a run is going, 90m left
+renewed the T3 link of ds9-t3-q8w2e (it expires in 6d)
+remove move source ds9-api-m4n8q: left by a move FAILED: ds9-api-m4n8q is now running, not stopped
+warning: the cloud isn't set up, so cloud sandboxes and templates were not swept
 ```
 
-Each entry is one of:
+`[dry run] ` marks a dry run, and ` FAILED: <why>` a failed action. With
+no actions and no warnings it prints `nothing to sweep`; with no actions and
+a warning it prints only the warning. With `--json`:
 
-- **a folder in the repo** (starts with `./`, like `./.ds9/kit`). ds9 fetches
-  it from GitHub at the commit the worker is created from, and keeps a copy in
-  `~/.ds9/cache/kits/`. The path must stay inside the repo;
-- **a kit reference** (`registry/name:tag` or `registry/name@digest`), passed
-  to sbx as is.
+```json
+{"actions":[{"kind":"stop","name":"ds9-demo-k3x9q","where":"local","reason":"idle 5h (limit 4h)","done":true}],"warnings":[]}
+```
 
-Kits are applied after the base kits, in order. With no file, a worker gets the
-base kits alone. ds9 reads the file with `gh` from the branch the worker is
-created on (the default branch if you gave none), so it has to be pushed to
-GitHub, and your `gh` login must be able to read the repo.
+`--dry-run` lists what a real run would do, and does nothing. A real run
+takes the lock `~/.ds9/sweep.lock` (under `DS9_HOME` when that is set),
+which holds its process number. While another sweep holds it, the sweep does
+nothing and warns `another sweep is running` (`"locked":true` in the JSON).
+A lock whose process is gone is replaced.
 
-A kit folder holds a manifest and, if needed, a Dockerfile. Copy
-`.ds9/kit/workbook.yaml` and `workbook.dockerfile` in this repo (the `workbook`
-CLI and its agent context) as a starting point. Rules that matter:
+With no Docker credentials the sweep is the laptop's only, and warns. If the
+cloud is set up and can't be listed, nothing is swept: `ds9 sweep: can't
+list cloud sandboxes (<why>), so nothing was swept`, exit 1. The exit code
+is 0 otherwise, failed actions included.
 
-- Write it as a **v3 mixin**: `# syntax=docker/sandbox-kit:3`,
-  `schemaVersion: "3"`, `kind: mixin`. ds9 builds on the v3 claude workload.
-  Don't add Docker's `t3code-kit`; it is a v2 mixin, and with it every install
-  step fails.
-- Put every host the sandbox needs in the kit's `network-policy@1` rules.
-  Kit rules survive a move to cloud; `--allow-network` rules don't, and ds9
-  doesn't use them.
-- Put system packages in the kit. The base image runs `apt-get update` in the
-  background at each start, so an install step that uses apt can hit its lock;
-  retry it in the Dockerfile.
-- Don't put secrets in a kit. Workers get GitHub and Anthropic access through
-  the sbx secrets from setup step 4.
+### `ds9 sweep install` and `ds9 sweep uninstall`
 
-Local kit folders are built on the hub with the `ds9-builder` builder. A cloud
-create uploads them, which is most of its three minutes.
+```fish
+ds9 sweep install --dry-run
+ds9 sweep install
+ds9 sweep uninstall
+```
 
-### Notes for kit authors
+`install` writes the launchd job `com.ds9.sweep` to
+`~/Library/LaunchAgents/com.ds9.sweep.plist` and loads it. It prints
+`Installed and loaded <plist>. It runs ds9 sweep every hour. The log is
+~/.ds9/log/sweep.log`. The job runs this checkout's `bin/ds9 sweep` every
+hour, not at load, so leave the checkout where it is. A loaded job of that
+label, an older one included, is unloaded and loaded again: `install`
+replaces it.
 
-Found while building the base kits (2026-10-29 to 31):
-- **Hooks see only the env vars they declare.** A lifecycle hook that needs
-  the proxy, the CA or other sandbox variables has to list them. Hooks also
-  get the image's bare `PATH`, without `~/.local/bin` (where `claude` lives),
-  so set `PATH` in the hook.
-- **A credential belongs to one kit.** The base sandbox already owns
-  `github`; a second kit that declares it is a composition conflict.
-- **`t3 pair --tailscale` doesn't work in a sandbox.** It probes the node's
-  own `ts.net` URL, which the egress proxy refuses. The tailnet kit's
-  `ds9-t3-pair` uses plain `t3 pair` and builds the tailnet URL itself.
-- **Tailscale Serve needs Let's Encrypt egress** for its HTTPS certificate;
-  the tailnet kit allows it.
-- **The Claude CLI version is set at create.** Current models need `2.1.293`
-  or later. `docker/sbx-kit-claude:latest` is republished with each release,
-  and the CLI updates itself in the background as long as
-  `downloads.claude.ai` is allowed (the harness kit allows it).
-- **Git identity.** A worker has none unless something sets it. If it has
-  none, `ds9 create` copies the hub's global `user.name` and `user.email`
-  (and warns when the hub has no `user.email`).
+`install` is for the person who owns the laptop to run. An agent never runs
+it.
 
-## When something goes wrong
+The log is `~/.ds9/log/sweep.log`, stdout and stderr both, in your home
+folder even when `DS9_HOME` is set. Only two variables reach the job: the
+`PATH` of the shell that installed it, so it finds `sbx` and Node 26, and
+`DS9_HOME` when it is set. No token does, and neither does `DS9_T3_CLI`: the
+job's T3 upkeep uses `~/.t3/bin/t3`. The job reads the Docker token from
+the keychain (see "The Docker token"). When the keychain can't be read, as
+when it is locked, the cloud counts as not set up: the job sweeps the laptop
+only and warns in the log. With no `PATH`, `install` fails.
 
-- **A create stops partway.** The error names the host. Re-run with
-  `--host <host>` to finish it, or `ds9 rm <host>`.
-- **`ds9 rm` refuses.** The backup failed: fix the push (for example a branch
-  protection rule) and run it again. Use `--force` only to give up unsaved work.
-- **`ds9 ls` shows the link as `no` or `expired`.** Run `ds9 link <host>`.
-  `unreachable` usually means the worker is stopped or its tailnet node is
-  offline.
-- **Logs in a worker,** read with `sbx exec <host> -- …` (`sbx --cloud exec`
-  for a cloud worker; both reject `--user`, so use `sudo` inside):
-  `/var/log/sbx-kit-startup.log` (the kits' startup steps),
-  `/var/log/ds9-tailscaled.log` (tailscaled; needs `sudo`), and
-  `/home/agent/.t3/ds9-t3-serve.log` (T3).
-- **The sweep job's log:** `~/.ds9/log/sweep.log`.
+`uninstall` unloads the job and deletes the plist, and prints
+`Removed <plist>`. `--dry-run` prints the plist and the commands each would
+run, and does neither. Anywhere but macOS both fail with `the sweep job is a
+macOS launchd job`. With `--json` both print
+`{"plistPath":"...","plist":"...","commands":[[...]]}`.
+
+### `ds9 create --tailnet` and `ds9 serve <box> <port>`
+
+```fish
+ds9 create --name ds9-web --tailnet
+ds9 serve ds9-web 3000
+```
+
+`--tailnet` puts a new sandbox on your tailnet, with its name as its
+hostname. It needs the Tailscale client (see "The Tailscale client"). It is
+on `create` only, not `run`, and only for a sandbox made on the laptop: with
+`--cloud` it is refused, since a cloud create can't take a kit yet. To have
+one in the cloud, make it on the laptop and `ds9 move` it.
+
+It adds the kit `kits/tailnet`, which runs `tailscaled` and allows
+`tailscale.com`, `*.tailscale.com` and `acme-v02.api.letsencrypt.org`. It
+publishes nothing by itself. The create waits up to 180 seconds for
+`tailscaled`, deletes any old node of that name on the tailnet, makes a
+one-use login key (tagged `tag:sbx`, already approved, good for 10 minutes)
+and passes it to `ds9-tailscale-login` in the sandbox on stdin. If that
+fails, the create fails and removes the sandbox. With no client it fails
+with a message that names the variables and keychain items.
+
+`ds9 serve <box> <port> [--cloud]` serves that port of the sandbox over
+HTTPS on the tailnet (`tailscale serve --bg --https=443
+http://127.0.0.1:<port>`), and prints the URL:
+
+```
+https://ds9-web.tail1234.ts.net
+```
+
+With `--json`: `{"name":"ds9-web","port":3000,"url":"https://ds9-web.tail1234.ts.net"}`.
+The port is a whole number from 1 to 65535; anything else is a usage error.
+Something in the sandbox has to listen on that port: start it with
+`ds9 exec <box> --detach`. `serve` saves the port in
+`/home/agent/.ds9/tailnet-serve`, so a move serves it again. After a move
+the arrival starts `tailscaled` where it is not running, and logs in again
+when it is not on the tailnet. A failure there is a warning, since the move
+worked.
+
+`ds9 rm` deletes the sandbox's node from the tailnet, unless a sandbox of
+that name is still on the other side, or the other side can't be listed. A
+node is a `tag:sbx` device whose hostname is the sandbox's name; its
+Tailscale name is not matched, so removing `ds9-web` leaves the node of
+`ds9-web-2` alone. A
+node that can't be deleted is a warning, and `rm --json` then has
+`warnings`.
+
+### `ds9 create --t3`
+
+```fish
+ds9 create --t3 --repo octocat/Hello-World
+```
+
+Makes a sandbox that runs T3 Code and shows up in the T3 Code on the laptop,
+where you can watch and steer its threads. From there a phone can pair with
+it (`ds9 pair`). It needs the T3 CLI (see "The T3 CLI") and the Tailscale
+client, because `--t3` brings the tailnet layer with it.
+
+It adds two kits besides the tailnet kit: `kits/base` (GitHub egress, the
+Git identity) and `kits/t3`, which installs the latest T3 Code and starts the
+T3 server on port 3773 inside the sandbox. "Latest" is the newest release
+when Docker builds the kit. Docker keeps a built kit, so a later T3 release
+arrives only when the kit is built again. The server publishes nothing by
+itself. Once the sandbox is on the tailnet, the create:
+
+1. serves port 3773, as `ds9 serve` does;
+2. waits up to 180 seconds for T3 to answer at the sandbox's tailnet
+   address, asked from the laptop;
+3. links it to the laptop's T3 Code: a pairing code made in the sandbox goes
+   to `t3 environment link`, with full access;
+4. adds `/home/agent/workspace` as a T3 project, when it is a checkout, and
+   keeps the project id in `/home/agent/.ds9/t3.json`.
+
+If a step fails, the create fails and removes the sandbox, as any failed
+create does. It prints the sandbox and its T3 address:
+
+```
+ds9-hello-world-k3x9q  local  open
+T3: https://ds9-hello-world-k3x9q.tail1234.ts.net
+```
+
+```json
+{"name":"ds9-hello-world-k3x9q","where":"local","network":"open","warnings":[],"url":"https://ds9-hello-world-k3x9q.tail1234.ts.net"}
+```
+
+**Only on the laptop.** With `--cloud` it is refused: `the t3 layer
+needs a kit, and a cloud create can't take kits yet. Create it on the laptop
+and move it: ds9 move <name> --to cloud`. A T3 sandbox gets to the cloud by
+`ds9 move`.
+
+**The link.** T3 Code holds it. DS9 keeps no record of it, and finds a
+sandbox's link by its tailnet address in `t3 environment list --json`. The
+link keeps working across a stop and a start, and across a move either way
+(measured, see `docs/spikes.md`). A link expires after 30 days. The hourly
+sweep renews it when it expires within 7 days, for a running sandbox. For a
+sandbox that was stopped past that, start it and run `ds9 link`.
+
+**After a move** the T3 server is started where it is not running, and each
+thread changed in the last day gets a message that names the side it
+arrived on:
+
+```
+This sandbox just moved to the cloud. Running processes were stopped; restart anything you need (dev servers, watchers) and carry on where you left off.
+```
+
+(`to the laptop` on a move back.) A failure there is a warning.
+
+**`ds9 rm`** of a T3 sandbox unlinks it from the laptop's T3 Code, unless a
+sandbox of that name is still on the other side. A link that can't be
+removed is a warning that names the command to remove it.
+
+### `ds9 link <box>`
+
+```fish
+ds9 link ds9-hello-world-k3x9q
+ds9 link ds9-hello-world-k3x9q --cloud
+```
+
+Links a T3 sandbox to the laptop's T3 Code again. That is also how a link
+is renewed: a new link expires 30 days on. The sandbox must be
+running, and made with `--t3`:
+
+```
+Linked ds9-hello-world-k3x9q to T3 as <environmentId>.
+```
+
+With `--json`: `{"name":"...","url":"https://...","environmentId":"..."}`.
+A stopped sandbox is refused with `<box> is stopped. Start it first: ds9
+start <box> --local` (or `--cloud`). One without T3 is refused with `<box>
+has no T3 server. Make one with ds9 create --t3`.
+
+### `ds9 pair <box>`
+
+```fish
+ds9 pair ds9-hello-world-k3x9q
+ds9 pair ds9-hello-world-k3x9q --device "Work iPad" --cloud
+```
+
+Makes a pairing link for a phone or another device, so it can open the
+sandbox's T3 threads. `--device` is the name the device gets in T3,
+`phone` unless given: letters, digits, space, `.`, `_` and `-`, up to 40
+characters. It prints three things: the pairing URL, an app link, and a QR
+code of the URL. The link works once and expires in 10 minutes.
+
+**Give the person the QR.** They scan it with the phone. The app link does
+not open the app from a phone. The URL and the app link hold the pairing
+token, so do not paste them into a chat, an issue or a file. On a terminal
+the QR is drawn in color. With `--json`: `{"url":"...","appLink":"...","qr":"..."}`,
+where `qr` is the QR as text.
+
+The sandbox must be running, and made with `--t3`, as for `ds9 link`.
+
+## The network
+
+The default is **open**: every internet host over TCP. **Restricted** comes from
+`--restricted`, `network: "restricted"`, or `"network": "restricted"` in
+`.ds9/sandbox.json`; it reaches only the hosts you list (plus the ones the
+agent needs to work).
+
+The usual way to a tight list is to start open, then restrict:
+
+1. Run the work in an open sandbox: `ds9 create --name ds9-try`.
+2. See what it used: `ds9 net ds9-try`.
+3. Save it: `ds9 net save ds9-try` writes `.ds9/sandbox.json` with
+   `"network": "restricted"` and the hosts. Commit it.
+4. Later creates with `--upload .`, and clones of the repo once the file is
+   pushed, read that file and start restricted with those hosts. If a
+   restricted sandbox is refused a host it needs, `ds9 net allow` it and
+   `ds9 net save` again. Work done in an uploaded sandbox has to be copied
+   out, or pushed from a clone, because `ds9 rm` can't back it up.
+
+DS9 never turns a file from inside a sandbox into network rules. A clone's
+project file is read from GitHub, not from the sandbox.
+
+## The project file
+
+A project says what its sandboxes need in `.ds9/sandbox.json`:
+
+```json
+{"kits": ["./.ds9/kit"], "network": "restricted", "allow": ["registry.npmjs.org"]}
+```
+
+`kits` is a list of kits: a `./` folder in the project, or a kit reference
+(`registry/name:tag`). `network` is `open` (the default) or `restricted`.
+`allow` is a list of hosts. Any other key is an error. `--restricted` and
+`--kit` add to what the file says, and `--allow` is joined with its `allow`
+list.
+
+**An uploaded folder.** `--upload DIR` reads the file from `DIR` or from the
+nearest folder above it, up to the top of the checkout (the folder with
+`.git`). A `./` kit is found from the folder that holds `.ds9`. Outside a
+checkout only `DIR` is looked at.
+
+**A clone.** `--repo owner/name` reads the repo's file at `--ref`, or at the
+default branch, with `gh` on the laptop, before the sandbox is made. A repo
+with no file gets nothing from it. The file comes from the repo, so DS9 does
+not trust it:
+
+- Every kit entry is checked before any is fetched. A `./` entry must stay
+  inside the repo, and no part of its path may start with `-`. Anything
+  else must look like a kit reference. A bad entry fails the create.
+- A `./` kit folder is fetched from that commit with a sparse clone into
+  `~/.ds9/cache/kits/<owner>-<name>-<commit>/` (under `DS9_HOME` when that is
+  set). A folder that is a symlink, or sits under one, is refused.
+- A laptop host in its `allow` list is left out, with a warning that gives
+  the `--allow` flag to add it yourself. A laptop host is `localhost` or a
+  name under it, `docker.internal` or a name under it (such as
+  `host.docker.internal`), a loopback address (`127.0.0.1`, `::1`,
+  `0.0.0.0`), or a `*` pattern that would match `localhost` or
+  `host.docker.internal` (such as `local*` or `*.internal`). Case, a
+  trailing dot and the port don't matter. The same host given with
+  `--allow` is kept: your own `--allow` is never left out.
+- On the laptop, a repo whose file lists kits gets a warning that names
+  them. A kit can add network rules, and its build steps run on the
+  laptop's Docker when the sandbox is made, so read a repo's kits before
+  you clone it.
+- In the cloud its kits are left out, since a cloud create can't take kits
+  yet. Nothing is said about it. They are checked but not fetched. Its
+  `network` and `allow` still apply.
+
+A restricted clone always gets `github.com:443`, so the clone works.
+
+## Git identity
+
+A new sandbox gets a Git identity, so commits work. The identity comes from, in
+order:
+
+1. the `git` option, which only the library takes: `git: { name, email }`
+   (the command line has no flag for it);
+2. the laptop's `git config --global user.name` and `user.email`.
+
+A sandbox that already has an identity (a clone or an image that sets one)
+keeps it: DS9 never replaces one. If no identity is found anywhere, `create`
+still succeeds, with a warning that commits there will fail. A failure setting
+it is a warning too, and the sandbox stays.
+
+## Runs
+
+A run is a command that goes on after the call that started it: an agent
+run (`ds9 agent`, `box.agent`) or a long process (`ds9 exec --detach`,
+`box.start`). Its record is
+a folder inside the sandbox, `/home/agent/.ds9/runs/<run>/`: `meta.json`
+(the command, its folder, its label and when it started; never its
+environment), `boot` (the sandbox's boot id), `pid`, `stdout`, `stderr`, and
+`exit` once it has ended. So DS9 still keeps no database, and any machine can
+read a run, before or after a move. A run id is the UTC time it started and
+four random characters, `20261128t101500z-ab12`, so ids sort by time.
+
+A run reads `running`, `exited` with its exit code, or `lost`. It is `lost`
+when its process is gone and it wrote no exit code, or when the sandbox's
+boot id has changed since it started, which happens whenever the sandbox
+stops and starts again and after a move. Then the run is over, whatever
+process has its number now.
+
+**On the laptop a run is kept going by a process on the laptop.** A laptop
+sandbox stops by itself about 30 seconds after the last `sbx exec` ends. So
+DS9 starts a run with an `sbx exec` that stays attached, as a process on the
+laptop that DS9 doesn't wait for. It outlives the `ds9` command that started
+it. If that process is killed, or the laptop sleeps, the sandbox stops about
+30 seconds later and the run reads `lost`. A laptop sandbox that is stopped
+is started again by the next command, a run's start included.
+
+**A cloud run goes on with the laptop closed.** It is started through
+Docker's API, and nothing on the laptop holds it. A cloud sandbox that is not
+running is refused, so a run never starts one by surprise:
+`ds9-cloud is stopped. Start it first: ds9 start ds9-cloud --cloud`.
+
+**Service runs.** A layer keeps its daemon going as a run of its own,
+labelled `ds9 service: <layer>`: `tailscaled` for the tailnet layer, the T3
+server for the T3 layer. It starts one when a sandbox is started or arrives
+from a move, and only where the daemon is not already running. This is
+needed because a sandbox moved to the laptop runs none of its kits' startup
+commands. `ds9 runs` shows service runs. A move does not list them under
+`interrupted`, and the sweep does not count them as a run going.
+
+**Input to a cloud sandbox goes through `sbx` on the laptop.** The API can't
+pass stdin to a command. A command given input in a cloud sandbox (the
+tailnet login after a move is one) runs as `sbx --cloud exec -i` on the
+laptop. A client made with `createCloud` alone refuses it:
+`passing input to a cloud sandbox needs sbx`. A run's own stdin is closed.
+The live suite checked this path: `sbx --cloud exec -i` passes stdin, and a
+cloud run's record is written as a file.
+
+### The time limit of a cloud run
+
+A cloud sandbox stops at its time limit, and every run in it stops too. Two
+things renew it:
+
+- **Each agent run's start.** Before an agent run starts in a cloud sandbox, DS9
+  makes sure the limit is at least `--ttl` away, `8h` unless given. When it is
+  sooner, DS9 renews it; a renewal is counted from now. A renewal the cloud
+  refuses doesn't stop the run. It is a warning:
+  `could not make <name>'s time limit 8h: <why>. The run stops when the sandbox does, at <time>`.
+- **The sweep, while a run goes.** `ds9 sweep` renews a running cloud sandbox
+  with under 2 hours left and a run going, to 8 hours from then. Installed,
+  the job does this every hour, so a sandbox gets two tries before its limit.
+  The job needs the laptop awake: with the laptop closed, nothing renews it.
+
+Starting a long process (`ds9 exec --detach`, `box.start`) renews nothing. But
+while it runs, it counts as a run going, so the sweep renews the limit every
+time it comes under 2 hours, up to the 24-hour ceiling. A forgotten cloud dev
+server therefore keeps the sandbox, and its cost, until you kill the process
+or the ceiling is reached. Only a service run (see "Runs") does not count.
+
+**The 24-hour ceiling.** The cloud gives a sandbox at most 24 hours from
+when it was made, and refuses a renewal past that. At the ceiling, as at any limit, a sandbox
+made with the default `--on-timeout stop` is stopped, not removed, and the run
+reads `lost`. `ds9 move` always moves with `stop`. A sandbox made with
+`ds9 create --cloud --on-timeout delete` is removed at its limit, and then
+there is nothing to resume. For a stopped one, to go on:
+
+```fish
+ds9 start ds9-cloud --cloud
+ds9 agent status ds9-cloud --cloud --json      # state lost; keep the sessionId
+ds9 agent ds9-cloud --cloud --resume <sessionId> "Go on with the task"
+```
+
+Whether a sandbox started again after the ceiling gets a new limit was not
+measured. If the cloud refuses the renewal at that run's start, the start
+says so in a warning.
+
+## Coming from the Python `ds9`
+
+The Python CLI is gone. Its code is kept under the git tag `v1-python`.
+This `ds9` does most of what it did, with these left out on purpose:
+
+- `worker.json` and the task fields (`--task-id`, `--task-title`,
+  `--board`). DS9 keeps no record of a sandbox beyond its name.
+- `--branch`, and the `ds9/<host>` branch a Python create made. `--ref`
+  checks out an existing ref. T3 makes its own branch for a thread.
+- `--host` to finish a half-made worker. A failed create removes what it
+  made. `ds9 link <box>` links again.
+- The local capacity limit (`max_local_workers`), and `~/.ds9/config.json`
+  as a whole. The T3 CLI's path is `DS9_T3_CLI`, else `~/.t3/bin/t3`.
+- The `ds9 ls` columns REPO@BRANCH, TASK and LINKED, and its "Leftovers"
+  block. `ds9 link <box>` reports a link. The sweep reports leftovers.
+- The clone at `/home/agent/<repo>`. A clone is now at
+  `/home/agent/workspace`.
+- The `ds9-t3-pair` script in the kit. No code called it.
+
+Some commands changed name: `ds9 install-sweep` is `ds9 sweep install`, and
+`ds9 uninstall-sweep` is `ds9 sweep uninstall`. `ds9 create <owner/repo>` is
+`ds9 create --t3 --repo <owner/repo>`.
+
+**Workers the Python CLI made.** No command treats them apart. The sweep owns
+every name that starts `ds9-`, so an old worker is swept like any other
+sandbox: stopped when idle, and removed, after its backup, once it has been
+stopped 72 hours. `ds9 rm`, `ds9 move` and the rest work on it by its name.
+Nothing reads its `worker.json`.
+
+**The hourly job.** The Python job had the label `com.ds9.sweep`, the same
+as this one. `ds9 sweep install` replaces it.
+
+If you installed the job of the TypeScript CLI before it was named `ds9`,
+remove that job by hand: `launchctl bootout gui/$(id -u)/com.ds9.sweep-ts`,
+then delete `~/Library/LaunchAgents/com.ds9.sweep-ts.plist`. `ds9 sweep
+uninstall` only knows the label `com.ds9.sweep`.
+
+## The library
+
+```ts
+import { createDs9 } from "ds9";
+
+const ds9 = createDs9({ docker: { username, token } }); // docker is only for the cloud
+const box = await ds9.create({
+  where: "local",
+  network: "restricted",
+  allow: ["example.com"],
+  git: { name: "Ada", email: "ada@example.com" },
+});
+const r = await box.exec(["curl", "-s", "https://example.com"]);
+console.log(r.exitCode, r.stdout);
+console.log(await box.network.blocked());
+await box.remove(); // backs up first; { force: true } skips that
+```
+
+`ds9.run({ where, command, upload, ... })` is create, exec and remove in one.
+`ds9.list()`, `ds9.get(name, where?)` and `box.files.read/write`,
+`box.stop()`, `box.resume()`, `box.renew("1h")` are the rest. Every failure is
+a `Ds9Error` with the step, the command, and what was left behind.
+`create` and `run` take `signal`, an `AbortSignal`: aborting it removes the
+sandbox (`run` with `keep: true` leaves it) and rejects with step
+`interrupted`, whose `leftBehind` names the sandbox when it is still there.
+
+The cloud alone, with no `sbx` and no `node:child_process`, so it runs in a
+server or a worker:
+
+```ts
+import { createCloud } from "ds9/cloud";
+
+const ds9 = createCloud({ docker: { username, token } });
+const out = await ds9.run({ where: "cloud", ttl: "1h", command: ["uname", "-m"] });
+console.log(out.stdout); // aarch64
+```
+
+`createCloud` has no laptop to ask, so it can't read the laptop's Git identity
+(pass `git`), and `box.network.allow` without `{ restart: true }` is refused
+there, because the allow rule would need `sbx`. It also has no move, no sweep
+and no tailnet layer, and it refuses input to a command (see "Runs"):
+`box.move` fails with `a move runs on a laptop with sbx`, and `ds9.sweep` with
+`a sweep runs on a laptop with sbx`.
+
+### Long processes
+
+```ts
+const box = await ds9.get("ds9-demo");
+const p = await box.start(["sh", "-c", "echo started; sleep 300"], { label: "demo", env: { GREETING: "hi" } });
+console.log(p.id, await p.state()); // { state: "running" }
+
+// Later, from any client:
+const again = await (await ds9.get("ds9-demo")).process(p.id);
+const page = await again.output({ from: 0 }); // { data, next, end }
+for await (const chunk of again.follow({ from: page.next })) process.stdout.write(chunk);
+await again.signal("TERM");
+console.log(await again.wait()); // { state: "exited", exitCode: 143 }
+console.log(await box.processes()); // every run's record, oldest first
+```
+
+`box.start(argv, { label, cwd, env })` returns a handle at once. The command
+runs in `/home/agent/workspace` unless `cwd` says. `env` reaches the command
+and is never written down. The handle:
+
+- `state()`: `{ state: "running" }`, `{ state: "exited", exitCode }` or
+  `{ state: "lost" }`.
+- `output({ stream, from, maxBytes })`: a page of `stdout` (or `stderr`),
+  from byte `from`, at most 262,144 bytes unless `maxBytes` says, and never
+  more than 4,194,304. `next` is the `from` of the next page; `end` says the
+  file had no more when it was read. A run with no output yet gives an empty
+  page.
+- `follow({ stream, from, pollMs, signal })`: the output as it comes, until
+  the run has ended and all of it is read. Aborting `signal` stops the
+  following, not the run.
+- `wait({ timeoutMs, pollMs })`: resolves when the run has exited or is lost.
+  At the timeout it rejects with step `wait`, and the run goes on.
+- `signal("TERM" | "KILL" | "INT" | "HUP")`: refused when the run is not
+  running.
+
+`box.process(id)` finds a run by its id (`no run <id> in <name>` when there
+is none). `box.processes()` lists the records, oldest first. A run that
+can't start is cleaned up, and the error says what was left behind, if
+anything.
+
+### Agent runs
+
+```ts
+const run = await box.agent({ prompt: "Fix the failing test", token, model: "claude-sonnet-5-5" });
+console.log(run.id, run.warnings);
+for await (const m of run.messages()) console.log(m.type); // the CLI's stream-json lines
+const s = await run.wait(); // { run, state, exitCode, sessionId, result, model, isError }
+
+// Later, from any client: the newest agent run, or one by id
+const later = await (await ds9.get("ds9-demo")).agentRun(run.id);
+console.log(await later.status());
+const next = await box.agent({ prompt: "Now open a pull request", token, resume: s.sessionId });
+```
+
+`box.agent` takes `prompt` and `token` (both required), and `model`,
+`effort`, `resume`, `permissionMode`, `cwd`, `label` and `ttl`. With no
+`model` the Claude CLI picks. `ttl` is for a cloud sandbox only. It is
+refused before anything runs on the grounds `ds9 agent` names (an empty
+`effort` or `resume` is not refused here, only by the command), and on the
+laptop when `sbx` has a stored Claude sign-in. `run.warnings` holds what went
+wrong at the start without stopping it, such as a refused renewal.
+`run.proc` is the run's long-process handle.
+
+`status()` reads the run's output: `sessionId` is the last one a line gave,
+`result` and `isError` come from the CLI's `result` line, and `model` from
+its first line. `isError` and `error` appear once the run has ended. With no
+`result` line, `error` is the end of stderr. A lost run has
+`isError: true` and `error: "the sandbox stopped or moved while this ran"`.
+`wait()` waits, then gives the status.
+
+### Moves
+
+```ts
+const { box: there, report } = await box.move({ to: "cloud", ttl: "8h" });
+for (const r of report.interrupted) {
+  if (r.kind === "agent" && r.sessionId !== undefined) await there.agent({ prompt: "Go on", token, resume: r.sessionId });
+}
+```
+
+`box.move({ to, ttl, backup })` resolves with the arrival and the report that
+`ds9 move --json` prints. `ttl` is for a move to the cloud only. `backup:
+false` is `--no-backup`. A box already
+on the `to` side is refused: `ds9-demo is already in the cloud`.
+
+### The sweep
+
+```ts
+const plan = await ds9.sweep({ dryRun: true }); // { actions, warnings }
+const done = await ds9.sweep();                 // each action with done, and error when it failed
+```
+
+Only `createDs9` has a sweep. The lock is under `DS9_HOME`, or `~/.ds9`.
+The hourly job is a command, `ds9 sweep install`, not a library call.
+
+### The tailnet layer
+
+```ts
+import { createDs9 } from "ds9";
+import { serve } from "ds9/tailnet";
+
+const ds9 = createDs9({ tailnet: { credentials: async () => ({ id, secret }) } });
+const box = await ds9.create({ where: "local", layers: ["tailnet"] });
+await box.start(["node", "server.js"]); // listens on 3000
+console.log(await serve(box, 3000)); // https://<name>.<tailnet>.ts.net
+await box.remove(); // also deletes its tailnet node
+```
+
+`createDs9` has the tailnet layer only when it is given `tailnet`; without it
+`layers: ["tailnet"]` fails with `no layer named tailnet`. `credentials` is
+called only when a sandbox needs the client, and may resolve to `undefined`
+when there is none. `ds9/tailnet` also exports `tailnetLayer`, `TailscaleApi`
+and `tailscaleCredentials(env, runner)`, the reader `ds9` uses.
+`box.remove()`'s report has `warnings` when a layer had one.
+
+### The T3 layer
+
+```ts
+import { createDs9 } from "ds9";
+import { link, pair } from "ds9/t3";
+
+const ds9 = createDs9({ tailnet: { credentials }, t3: { cli: `${home}/.t3/bin/t3` } });
+const box = await ds9.create({ where: "local", repo: "octocat/Hello-World", layers: ["t3"] });
+```
+
+`createDs9` has the T3 layer only when it is given `t3`, and `t3` needs
+`tailnet`: without it `createDs9` throws `the t3 layer needs tailnet
+credentials`. `layers: ["t3"]` brings the tailnet layer with it. `ds9/t3`
+also exports `link`, `pair`, `workerUrl`, the `T3` CLI wrapper, `t3Cli(env,
+home)`, which finds the CLI as `ds9` does, and the QR encoder (`encode`,
+`render`). `pair` returns `{ url, appLink }`, and these hold the pairing
+token, so show the person a QR of `url` and keep both out of logs.
+
+## Checking it against the real services
+
+`npm test` runs the unit tests with fakes. The live tests are listed as
+skipped. `npm run test:live` runs them for real: it makes sandboxes named
+`ds9-live-<5 characters>` on the laptop and in the cloud, takes a while, and
+needs `sbx` signed in and the Docker token. The agent tests also need the
+Claude token. The tailnet and T3 tests need the Tailscale client and
+Tailscale running on the laptop. The T3 tests also need the T3 CLI, with
+`t3 environment list --json` working. Without
+them those tests are skipped, with the reason. Each live test removes what
+it made, and unlinks what it linked.

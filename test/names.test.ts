@@ -22,11 +22,9 @@ test("a generated name is valid, and the longest is 38 characters", () => {
   validateName(name);
   assert.equal(name.length, 38);
 });
-// The Python ds9 sweep acts on ds9-<anything>-<4 letters or digits>; a five-character suffix never has that shape.
-test("a generated name ends in five letters or digits, which the Python sweep's pattern doesn't match", () => {
+test("a generated name ends in five letters or digits", () => {
   const name = generateName("my-app", new Set());
   assert.match(name, /^ds9-my-app-[a-z0-9]{5}$/);
-  assert.doesNotMatch(name, /^ds9-[a-z0-9-]+-[a-z0-9]{4}$/);
 });
 test("the name message gives the pattern's real limit", () =>
   assert.throws(() => validateName("ds9-" + "a".repeat(36)), (e: Ds9Error) => /at most 39 characters/.test(e.message)));

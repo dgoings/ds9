@@ -1,12 +1,12 @@
 ---
 name: ds9-subagents
-description: Use when a task should run in a DS9 sandbox instead of an ordinary subagent - it needs the project's own environment or isolation from the laptop, it must keep going while the laptop sleeps or is closed, or Dylan asks for a sandbox, the cloud or ds9. Also use when a DS9 sandbox or agent run already exists and needs checking, moving, resuming or removing.
+description: Use when a task should run in a DS9 sandbox instead of an ordinary subagent - it needs the project's own environment or isolation from the laptop, it must keep going while the laptop sleeps or is closed, or Dylan asks for a sandbox, the cloud, ds9, or a sandbox he can watch from T3 or a phone. Also use when a DS9 sandbox or agent run already exists and needs checking, moving, resuming or removing.
 ---
 
 # DS9 sandboxes with a Claude agent
 
 DS9 makes a sandbox on the laptop or in the cloud and runs a headless Claude agent in it.
-The command is `ds9t`. Its output and its errors write it as `ds9`: type `ds9t` each time.
+The command is `ds9`.
 Add `--json` to every command. It prints one line of JSON. A failure prints `{"ok":false,"error":{"step":...,"message":...}}` and exits with a code other than 0.
 
 ## When to use it
@@ -28,47 +28,58 @@ A cloud run goes on with the laptop closed.
 
 ## The lifecycle
 
-`--cloud` says the sandbox is in the cloud. Give it to `agent`, `agent status`, `agent attach`, `start`, `stop`, `rm`, `exec`, `net` and `serve` for a cloud sandbox, and leave it out for a laptop sandbox.
+`--cloud` says the sandbox is in the cloud. Give it to `agent`, `agent status`, `agent attach`, `start`, `stop`, `rm`, `exec`, `runs`, `logs`, `kill`, `net`, `serve`, `link` and `pair` for a cloud sandbox, and leave it out for a laptop sandbox.
 `--local` names the copy on the laptop, for when both sides have a sandbox of that name, as an error from `move` or `sweep` may say.
 `create` takes `--cloud` to make the sandbox in the cloud. `move` takes `--to cloud` or `--to local`, and no `--cloud`. `ls` and `sweep` take neither.
 Below, `[--cloud]` means: add it for a cloud sandbox.
 
 1. **Create one sandbox for the task.**
-   `ds9t create --repo owner/name --json` on the laptop.
-   `ds9t create --cloud --repo owner/name --secret github --json` in the cloud.
+   `ds9 create --repo owner/name --json` on the laptop.
+   `ds9 create --cloud --repo owner/name --secret github --json` in the cloud.
    Use `--upload <dir>` in place of `--repo` for a local folder that is not on GitHub.
    An uploaded folder has no Git, so the agent can't commit or push, and `rm` refuses it (see "Cleaning up").
    Keep `name` from the output (`{"name":"ds9-name-k3x9q","where":"cloud",...}`). That is `<box>` below.
    Leave out `--name`. DS9 makes a free name that starts with `ds9-`, and the sweep and the cloud listing only see such names.
    If Dylan wants a name, it is `ds9-`, then lowercase letters, digits and `-`, at most 39 characters: a letter or digit right after `ds9-`, and no `-` at the end.
-   It must not end in `-` and four letters or digits, as `ds9-shop-test` does. The sweep leaves that shape alone, so a long cloud run under such a name is never renewed.
+   It must not end in `-`.
    In the cloud, `--secret github` lets the agent push and lets `rm` back up the work. A sandbox made in the cloud can only be given a secret at create.
    The secret has to be in the Docker cloud account first. If `create` says there is no secret named github, stop and tell Dylan the command to run:
    `gh auth token | sbx --cloud secret set github`. Never run it yourself.
    Add no other flags unless Dylan or the task asks for them.
 2. **Start the agent, detached.**
-   `ds9t agent <box> "<task text>" --detach [--cloud] --json`.
+   `ds9 agent <box> "<task text>" --detach [--cloud] --json`.
    Keep `run` from the output: `{"run":"20261128t101500z-a1b2","box":"<box>","where":"cloud"}`.
    Add `--model <model>` only when Dylan or the task names a model.
    Add `--ttl <hours>h` only for a cloud run expected to take more than 8 hours.
    Pick it as the expected time plus a margin: a run of about 11 hours gets `--ttl 13h`. Never more than `24h`.
    Pass no `--permission-mode`. The default lets the agent work without asking.
-3. **Get the session id.** `ds9t agent status <box> <run> [--cloud] --json` reads `{"run":...,"state":"running","sessionId":"..."}`.
+3. **Get the session id.** `ds9 agent status <box> <run> [--cloud] --json` reads `{"run":...,"state":"running","sessionId":"..."}`.
    Keep `sessionId`. It is how a stopped run goes on later. It appears a few seconds after the start.
 4. **Do other work.** Read `agent status` again only when there is a reason: Dylan asks, or you need the result to go on.
    When the state is `exited`, `result` holds the agent's final answer, and `isError` says whether it failed.
-   `ds9t agent attach <box> <run> [--cloud]` follows a run until it ends. Use it only when you must wait for the result now.
+   `ds9 agent attach <box> <run> [--cloud]` follows a run until it ends. Use it only when you must wait for the result now.
 5. **Tell Dylan where it is.** If he asked to hear when it is done, or the laptop will close, tell him the sandbox name, the run id,
-   and the one command that reads the result: `ds9t agent status <box> <run> [--cloud] --json`.
+   and the one command that reads the result: `ds9 agent status <box> <run> [--cloud] --json`.
    Say that a cloud run goes on with the laptop closed. There is no notification when it ends.
    Read the status when he is back or asks.
 6. **Clean up** when the work has landed (see below).
 
-`ds9t ls --json` lists every sandbox on both sides, with `status` and, for the cloud, `expiresAt`.
+`ds9 ls --json` lists every sandbox on both sides, with `status` and, for the cloud, `expiresAt`.
+
+## Watching from T3 or a phone
+
+When Dylan wants to watch or steer the sandbox from T3 Code or a phone, create it with `--t3`, on the laptop:
+`ds9 create --t3 --repo owner/name --json`. The output has `url`, its T3 address. The sandbox shows up in the T3 Code app.
+A T3 sandbox can't be created in the cloud. To get one there, create it on the laptop and `ds9 move` it.
+For a phone, run `ds9 pair <box>` and give Dylan the QR it prints, to scan. Never give him the URL or the app link: they hold a pairing token, and the app link does not open on a phone.
+Never put the pairing output in a file, an issue or the task text. A pairing works once and expires in 10 minutes. Run `ds9 pair` again for another.
+The link survives a stop, a start and a move. It expires after 30 days, and the hourly sweep renews it while the sandbox runs.
+If T3 says the link has expired, start the sandbox and link it again: `ds9 start <box> [--cloud] --json`, then `ds9 link <box> [--cloud] --json`.
+`ds9 rm` unlinks a T3 sandbox from T3 Code.
 
 ## The Claude token
 
-`ds9t agent` finds the token by itself: from `CLAUDE_CODE_OAUTH_TOKEN`, else from the keychain item `ds9-claude-token`.
+`ds9 agent` finds the token by itself: from `CLAUDE_CODE_OAUTH_TOKEN`, else from the keychain item `ds9-claude-token`.
 If it says there is no Claude token, stop and tell Dylan. He runs `claude setup-token` and stores it.
 If it says sbx has a stored Claude sign-in, stop and tell Dylan. Never run an `sbx` command yourself.
 Never put a token in a command, a flag, a file or the task text. `--secret` is not for the Claude token.
@@ -102,7 +113,7 @@ Never put a secret in the task text.
 | `exited`, `isError` true | It failed. `result` or `error` says why. | Report it. Resume with a fix if the cause is clear. |
 | `lost` | The sandbox stopped or moved while the run went on. The work so far is in the sandbox. | Resume the session. With no `sessionId`, and no other run `running`, start the task again in the same sandbox. |
 
-To resume: `ds9t agent <box> --resume <sessionId> "<what to do next>" --detach [--cloud] --json`.
+To resume: `ds9 agent <box> --resume <sessionId> "<what to do next>" --detach [--cloud] --json`.
 Say what to do next, for example "Go on with the task. You were stopped partway."
 Before you start a task again, read `agent status` for a run that is still `running`, so the task never runs twice.
 Use one sandbox per task. Reuse a sandbox only for a follow-up on the same task, with `--resume <sessionId>`.
@@ -113,13 +124,15 @@ Known before the start: create with `--cloud` and `--secret github`, as in step 
 Already running on the laptop: move it, then resume each stopped agent run.
 A sandbox moved to the cloud takes the Docker cloud account's GitHub secret. So the agent there can push and open a pull request.
 
-1. `ds9t move <box> --to cloud --json`. It takes about a minute. It stops the runs in the sandbox.
+1. `ds9 move <box> --to cloud --json`. It takes about a minute. It stops the runs in the sandbox.
 2. The output lists them under `interrupted`: `[{"run":"20261128t101500z-a1b2","kind":"agent","sessionId":"..."}]`.
    Read `warnings` too. If one says the Docker cloud account has no GitHub secret, follow "No GitHub secret in the cloud" below.
-3. For each agent run: `ds9t agent <box> --cloud --resume <sessionId> "Go on with the task. You were stopped by a move." --detach --json`.
+3. For each agent run: `ds9 agent <box> --cloud --resume <sessionId> "Go on with the task. You were stopped by a move." --detach --json`.
+   For each plain command (`"kind":"process"`), such as a dev server, start it again: `ds9 exec <box> --cloud --detach --json -- <the command>`.
+   `ds9 runs <box> --cloud --json` lists the runs and their commands. `ds9 logs <box> <run> --cloud --json` reads one's output.
 4. Keep the new `run` id. The sandbox keeps its name in the cloud.
-5. When the run has exited, read its result with `--cloud` and clean up there: `ds9t rm <box> --cloud --json`. Nothing has to move back.
-   To move it back for more work on the laptop: `ds9t move <box> --to local --json`. It backs up first, which pushes unsaved work to a branch.
+5. When the run has exited, read its result with `--cloud` and clean up there: `ds9 rm <box> --cloud --json`. Nothing has to move back.
+   To move it back for more work on the laptop: `ds9 move <box> --to local --json`. It backs up first, which pushes unsaved work to a branch.
    Give `--local` after a move back: if the move could not remove the cloud copy, a bare name would pick that one.
 
 **No GitHub secret in the cloud.** Only when a warning from the move says so. The sandbox then can't push from the cloud.
@@ -127,43 +140,43 @@ Tell Dylan what the warning says, and that the pull request can't be opened unti
 A secret stored now may not reach a sandbox already in the cloud (not tested), so follow this path anyway.
 In step 3, end the resume text with:
 "Commit your work on your branch, and do not push: this sandbox can't push."
-When the laptop is back and the run has exited, move it back: `ds9t move <box> --to local --no-backup --json`.
+When the laptop is back and the run has exited, move it back: `ds9 move <box> --to local --no-backup --json`.
 The backup before that move would have to push from the cloud, and can't. `--no-backup` skips it: the files travel with the sandbox.
 Then push from the laptop with a short follow-up run, using the `sessionId` from the last `agent status`:
-`ds9t agent <box> --local --resume <sessionId> "Push your branch and open a pull request with gh. End with the pull request link." --detach --json`.
-Or, if the work only needs saving, `ds9t rm <box> --local --json`, which pushes it to a branch first.
+`ds9 agent <box> --local --resume <sessionId> "Push your branch and open a pull request with gh. End with the pull request link." --detach --json`.
+Or, if the work only needs saving, `ds9 rm <box> --local --json`, which pushes it to a branch first.
 
 Move before the laptop closes. If it closed first, the run reads `lost`: move the sandbox, then resume the session the same way.
 A laptop run that reads `lost`, when the laptop will close again before the run ends: move the sandbox to the cloud first, and resume there.
 
 ## A long cloud run
 
-The cloud stops a sandbox at its time limit. At the start of each run, `ds9t agent` makes the limit at least 8 hours away, or `--ttl` away.
+The cloud stops a sandbox at its time limit. At the start of each run, `ds9 agent` makes the limit at least 8 hours away, or `--ttl` away.
 `create` gives a cloud sandbox a limit of 8 hours, or `--ttl`. At the limit it is stopped, not removed: its files and its run records stay.
-`agent status` on a stopped cloud sandbox fails and says to start it. `ds9t start <box> --cloud --json` brings it back, and then `agent status` can be read.
+`agent status` on a stopped cloud sandbox fails and says to start it. `ds9 start <box> --cloud --json` brings it back, and then `agent status` can be read.
 The limit can't be more than 24 hours. A run that needs longer is stopped at the limit.
 Start the sandbox, as above. The run now reads `lost`: resume the session.
 
 ## Cleaning up
 
-When the work has landed (pushed, pull request open, or result reported): `ds9t rm <box> [--cloud] --json`.
+When the work has landed (pushed, pull request open, or result reported): `ds9 rm <box> [--cloud] --json`.
 It pushes unsaved work to a branch first. `backedUp` lists what it pushed.
 If that push fails, it removes nothing and says why. Report the message to Dylan and leave the sandbox.
 Remove the sandbox whether the task passed or failed, once you have its result.
 An uploaded folder can't be backed up, so `rm` refuses it. After you read the result, ask Dylan whether the files in the sandbox can go.
-On his yes, `ds9t rm <box> --force [--cloud] --json`. Otherwise leave it: he copies out what he needs first.
+On his yes, `ds9 rm <box> --force [--cloud] --json`. Otherwise leave it: he copies out what he needs first.
 
 ## Never
 
 - Never poll `agent status` in a loop. It burns your context and the result comes no sooner.
 - Never pass `--force` to `rm` unless Dylan says the work can be lost. It skips the backup.
-- Never remove a sandbox, or run `ds9t sweep`, to make room. Other sandboxes hold other work.
-  Remove another sandbox only when Dylan names it, with `ds9t rm <name> [--cloud] --json`, which backs up first.
-  If he asks to clear space without naming any, show him `ds9t ls --json` or `ds9t sweep --dry-run --json`, and let him choose.
-- Never run `ds9t sweep` without `--dry-run` unless Dylan asks.
+- Never remove a sandbox, or run `ds9 sweep`, to make room. Other sandboxes hold other work.
+  Remove another sandbox only when Dylan names it, with `ds9 rm <name> [--cloud] --json`, which backs up first.
+  If he asks to clear space without naming any, show him `ds9 ls --json` or `ds9 sweep --dry-run --json`, and let him choose.
+- Never run `ds9 sweep` without `--dry-run` unless Dylan asks.
 - Never put a token or secret in a command or the task text.
 - Never run an `sbx` command. Tell Dylan what the error says.
-- Never invent a workflow, flag or command the project doesn't have. Run `ds9t` with no arguments for the usage.
+- Never invent a workflow, flag or command the project doesn't have. Run `ds9` with no arguments for the usage.
 
 ## Example
 
@@ -171,22 +184,22 @@ Dylan: "Fix the failing date test in acme/shop and open a PR."
 The laptop stays on, so the sandbox goes on the laptop.
 
 ```
-ds9t create --repo acme/shop --json
+ds9 create --repo acme/shop --json
   -> {"name":"ds9-shop-p2m7d","where":"local",...}
-ds9t agent ds9-shop-p2m7d "Fix the failing test in test/date.test.ts. Run each long command in the foreground with a timeout, for example timeout 20m npm test. Commit on a new branch named ds9/fix-date-test and push it. Open a pull request with gh. If gh can't, say so in your final answer. End with your final answer: what you changed, the test results, the branch, and the pull request link if there is one. Never end by saying you are waiting for something." --detach --json
+ds9 agent ds9-shop-p2m7d "Fix the failing test in test/date.test.ts. Run each long command in the foreground with a timeout, for example timeout 20m npm test. Commit on a new branch named ds9/fix-date-test and push it. Open a pull request with gh. If gh can't, say so in your final answer. End with your final answer: what you changed, the test results, the branch, and the pull request link if there is one. Never end by saying you are waiting for something." --detach --json
   -> {"run":"20261128t101500z-a1b2","box":"ds9-shop-p2m7d","where":"local"}
-ds9t agent status ds9-shop-p2m7d 20261128t101500z-a1b2 --json
+ds9 agent status ds9-shop-p2m7d 20261128t101500z-a1b2 --json
   -> {"run":"20261128t101500z-a1b2","state":"running","sessionId":"5f0c..."}
 ```
 
 Twenty minutes later Dylan says: "I'm leaving now." The sandbox moves to the cloud. The move gives no warning about a GitHub secret, so the resumed agent can push from there.
 
 ```
-ds9t move ds9-shop-p2m7d --to cloud --json
+ds9 move ds9-shop-p2m7d --to cloud --json
   -> {"name":"ds9-shop-p2m7d","to":"cloud",...,"interrupted":[{"run":"20261128t101500z-a1b2","kind":"agent","sessionId":"5f0c..."}],"warnings":[]}
-ds9t agent ds9-shop-p2m7d --cloud --resume 5f0c... "Go on with the task. You were stopped by a move." --detach --json
+ds9 agent ds9-shop-p2m7d --cloud --resume 5f0c... "Go on with the task. You were stopped by a move." --detach --json
   -> {"run":"20261128t104100z-c3d4","box":"ds9-shop-p2m7d","where":"cloud"}
 ```
 
-Later, `ds9t agent status ds9-shop-p2m7d 20261128t104100z-c3d4 --cloud --json` reads `exited`. The agent pushed the branch and opened the pull request from the cloud, and its `result` has the link.
-Report it to Dylan, then `ds9t rm ds9-shop-p2m7d --cloud --json`.
+Later, `ds9 agent status ds9-shop-p2m7d 20261128t104100z-c3d4 --cloud --json` reads `exited`. The agent pushed the branch and opened the pull request from the cloud, and its `result` has the link.
+Report it to Dylan, then `ds9 rm ds9-shop-p2m7d --cloud --json`.

@@ -20,7 +20,7 @@
 # environment and passed to the one exec by name. It is never printed.
 set -u
 cd "$(dirname "$0")/../.." || exit 1
-DS9=bin/ds9t
+DS9=bin/ds9
 
 on() { if [ "$1" = cloud ]; then shift; sbx --cloud "$@"; else shift; sbx "$@"; fi; }
 
