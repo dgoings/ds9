@@ -32,7 +32,7 @@ test("the T3 kit takes the latest T3 by default, and pins its port", () => {
   assert.ok(yaml.includes("T3_VERSION"));
   assert.ok(yaml.includes("T3CODE_TELEMETRY_ENABLED"));
   assert.ok(yaml.includes("DS9_T3_PORT"));
-  assert.ok(yaml.includes('"t3@${{ kit.args.t3Version }}"'));
+  assert.equal(/^provides:/m.test(yaml), false);
   assert.ok(yaml.includes("release-assets.githubusercontent.com:443"));
   assert.ok(yaml.includes("objects.githubusercontent.com:443"));
   assert.ok(yaml.includes("dockerfile: t3.dockerfile"));

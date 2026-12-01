@@ -25,8 +25,7 @@ args:
     description: Loopback port of the t3 server
     env: DS9_T3_PORT
 
-provides:
-  - "t3@${{ kit.args.t3Version }}"
+# No `provides`: sbx wants a version number in it, and refuses "t3@latest".
 
 capabilities:
   - type: com.docker.sandbox/network-policy@1
