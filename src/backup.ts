@@ -43,9 +43,10 @@ export async function backUp(box: Box, why?: { move: Where }): Promise<BackupRep
   }
 }
 
-// The caller chose this copy, so a copy of the name on the other side is no refusal.
+// The caller chose this copy, so a copy of the name on the other side is no refusal. The sandbox is started only to back
+// it up, before a removal or a move, so the layers are not told.
 async function start(box: Box): Promise<void> {
-  try { await box.resume({ chosen: true }); } catch (e) {
+  try { await box.resume({ chosen: true, layers: false }); } catch (e) {
     throw new Ds9Error("backup", `could not start stopped sandbox ${box.info.name} to back it up: ${reason(e)}`, { ...commandOf(e), cause: e });
   }
 }

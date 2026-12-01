@@ -209,7 +209,8 @@ export function makeSweeper(deps: { ds9: Ds9; runner: Runner; home: string; now?
   }
 
   // One action, after listing again: a sandbox that is gone, or whose status is not the one that was planned for, is skipped.
-  async function perform(a: SweepAction, templates: Template[]): Promise<SweepAction> {
+  // A removal's warnings go to `warnings`, each with the sandbox's name.
+  async function perform(a: SweepAction, templates: Template[], warnings: string[]): Promise<SweepAction> {
     const skip = (error: string): SweepAction => ({ ...a, done: false, error });
     try {
       const now = await sides();
@@ -235,8 +236,10 @@ export function makeSweeper(deps: { ds9: Ds9; runner: Runner; home: string; now?
       const box = await deps.ds9.get(a.name, a.where);
       if (a.kind === "renew") await box.renew(`${LIMITS.renewToHours}h`);
       else if (a.kind === "stop") await box.stop();
-      else if (a.kind === "remove") await box.remove();
-      else await box.remove({ force: true });   // the live copy on the other side has the work
+      else {
+        const report = a.kind === "remove" ? await box.remove() : await box.remove({ force: true });   // a source: the live copy on the other side has the work
+        for (const w of report.warnings ?? []) warnings.push(`${a.name}: ${w}`);
+      }
       return { ...a, done: true };
     } catch (e) { return skip(reason(e)); }
   }
@@ -251,9 +254,10 @@ export function makeSweeper(deps: { ds9: Ds9; runner: Runner; home: string; now?
     try {
       const g = await gather(clock());
       const actions: SweepAction[] = [];
-      for (const a of g.plan.actions) actions.push(await perform(a, g.templates));
+      const removals: string[] = [];
+      for (const a of g.plan.actions) actions.push(await perform(a, g.templates, removals));
       const care = await upkeep(g.boxes, actions, clock(), false);
-      return { actions: [...actions, ...care.actions], warnings: [...g.warnings, ...g.plan.warnings, ...care.warnings] };
+      return { actions: [...actions, ...care.actions], warnings: [...g.warnings, ...g.plan.warnings, ...removals, ...care.warnings] };
     } finally {
       rmSync(lockPath, { force: true });
     }

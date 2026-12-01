@@ -190,6 +190,7 @@ class World {
   templateListError: Error | undefined;
   activity: Record<string, string | Error | { exitCode: number; stderr: string }> = {};   // by name: what the activity script prints
   removeFails: Record<string, Error> = {};
+  removeWarnings: Record<string, string[]> = {};
   renewFails: Record<string, Error> = {};
   calls: string[] = [];
   execed: [string, string[], { cwd?: string } | undefined][] = [];
@@ -236,7 +237,8 @@ class World {
         this.calls.push(`remove ${info.name} ${info.where}${opts?.force === true ? " force" : ""}`);
         const err = this.removeFails[info.name]; if (err !== undefined) throw err;
         const side = this.side(info.where); side.splice(side.findIndex(b => b.name === info.name), 1);
-        return { name: info.name, removed: true, backedUp: [], skipped: [] };
+        const warnings = this.removeWarnings[info.name];
+        return { name: info.name, removed: true, backedUp: [], skipped: [], ...(warnings === undefined ? {} : { warnings }) };
       },
     } as unknown as Box;
   }
@@ -332,6 +334,18 @@ test("removal goes through the backup, and a failed backup skips only that sandb
   ]);
   assert.deepEqual(calls("remove"), ["remove ds9-a-aaaaa local", "remove ds9-b-bbbbb local", "remove ds9-s-sssss local force"]);
   assert.equal("error" in r.actions[1]!, false);
+});
+test("a removal's warnings are in the sweep's warnings", async () => {
+  w.local = [local("ds9-a-aaaaa", "stopped", 100), local("ds9-s-sssss", "stopped", 5, 6)];
+  w.cloud = [cloudBox("ds9-s-sssss", "running", { made: 3, expires: 5 })];
+  w.removeWarnings["ds9-a-aaaaa"] = ["couldn't unlink ds9-a-aaaaa from T3 (busy). Unlink it: t3 environment unlink e1"];
+  w.removeWarnings["ds9-s-sssss"] = ["the x layer failed after ds9-s-sssss was removed: broke"];
+  const r = await sweeper()();
+  assert.deepEqual(r.actions.map(a => [a.kind, a.done]), [["remove", true], ["remove-source", true]]);
+  assert.deepEqual(r.warnings, [
+    "ds9-a-aaaaa: couldn't unlink ds9-a-aaaaa from T3 (busy). Unlink it: t3 environment unlink e1",
+    "ds9-s-sssss: the x layer failed after ds9-s-sssss was removed: broke",
+  ]);
 });
 test("a sandbox that started again between the plan and the action is not stopped or removed", async () => {
   w.local = [local("ds9-a-aaaaa", "stopped", 100), local("ds9-b-bbbbb", "running", 5), local("ds9-c-ccccc", "stopped", 100)];

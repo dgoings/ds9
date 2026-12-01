@@ -1,7 +1,7 @@
 import { Box, WORKDIR, type BoxTools, type MoveOptions, type MoveReport } from "./box.ts";
 import { Ds9Error } from "./errors.ts";
 import { generateName, validateName } from "./names.ts";
-import { allowHost, hostName, LAPTOP, parseDuration } from "./units.ts";
+import { allowHost, hostName, isLaptop, LAPTOP, parseDuration } from "./units.ts";
 import { newlyBlocked } from "./netlog.ts";
 import type { Backend, BoxInfo, CreateSpec, ExecOptions, ExecResult, Network, NetworkEntry, Project, SweepResult, Where } from "./types.ts";
 
@@ -124,6 +124,20 @@ const interrupted = (name: string, removed: boolean): Ds9Error => removed
   ? new Ds9Error("interrupted", `interrupted: ${name} was removed`)
   : new Ds9Error("interrupted", `interrupted: ${name} is still there`, { leftBehind: [name] });
 
+// Tells every layer a move arrived. A layer's throw is a warning, and the others still run.
+export function movedHook(layers: Record<string, Layer>): (box: Box) => Promise<string[]> {
+  return async b => {
+    const warnings: string[] = [];
+    for (const [x, layer] of Object.entries(layers)) {
+      if (layer.moved === undefined) continue;
+      try { warnings.push(...await layer.moved(b)); } catch (e) {
+        warnings.push(`the ${x} layer failed after ${b.info.name} was moved: ${reason(e)}`);
+      }
+    }
+    return warnings;
+  };
+}
+
 // With no Deps.repoProject, a clone's project file comes from inside the sandbox, so nothing in it is applied: it
 // only says whether to warn.
 async function asksForMore(backend: Backend, name: string): Promise<boolean> {
@@ -238,7 +252,7 @@ export function makeDs9(deps: Deps): Ds9 {
       // carries the rules, so this holds in the cloud as well.
       const callerAllow = (options.allow ?? []).map(allowHost);
       const fileAllow = (project?.allow ?? []).map(allowHost);
-      const leftOut = repoKits === undefined ? [] : [...new Set(fileAllow.filter(h => LAPTOP.has(hostName(h)) && !callerAllow.includes(h)))];
+      const leftOut = repoKits === undefined ? [] : [...new Set(fileAllow.filter(h => isLaptop(h) && !callerAllow.includes(h)))];
       const allow = [...new Set([...fileAllow.filter(h => !leftOut.includes(h)), ...callerAllow])];
       // The cloud can't build kits, so a repo's are left out there, with a warning.
       const skipRepoKits = where === "cloud" && repoKits !== undefined && repoKits.length > 0;
@@ -259,6 +273,11 @@ export function makeDs9(deps: Deps): Ds9 {
       const warnings: string[] = [];
       if (leftOut.length > 0) {
         warnings.push(`this repo's .ds9/sandbox.json allows ${leftOut.join(", ")}, which is this laptop. It was left out. To allow it: ${leftOut.map(h => `--allow ${h}`).join(" ")}`);
+      }
+      // Named as the file writes them, not as the paths they were fetched to.
+      if (repoKits !== undefined && repoKits.length > 0 && !skipRepoKits) {
+        const named = project !== undefined && project.kits.length > 0 ? project.kits : repoKits;
+        warnings.push(`${options.repo} brought its own kits: ${named.join(", ")}. A kit can add network rules and runs build steps on this laptop.`);
       }
       if (skipRepoKits) warnings.push("this repo's .ds9/sandbox.json asks for kits, and a cloud create can't take kits yet. Create it on the laptop and move it.");
       const taken = new Set<string>();

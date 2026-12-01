@@ -255,10 +255,29 @@ test("a failed unlink is a warning with the command to run", async () => {
   assert.deepEqual(await layer.removed!(info, false), [
     `couldn't unlink ds9-a from T3 (t3 environment unlink exited 1: busy). Unlink it: ${CLI} environment unlink a1`,
   ]);
+  // A listing that fails says nothing about this sandbox, so it is no warning: most sandboxes have no T3.
   ({ layer } = setup([[["tailscale"], SUFFIX], [[CLI, "environment", "list"], { code: 2, stderr: "down" }]]));
+  assert.deepEqual(await layer.removed!(info, false), []);
+});
+
+test("removed without the tailnet URL unlinks only an environment of the sandbox's name, and is quiet otherwise", async () => {
+  const NO_TAILSCALE: [string[], Partial<RunResult>] = [["tailscale"], { code: 1, stderr: "not logged in" }];
+  // No environment of this name: nothing to say.
+  let { runner, layer } = setup([NO_TAILSCALE, [[CLI, "environment", "list"], json([env("b1", "https://ds9-b.tail1.ts.net", "2026-12-01T00:00:00Z"), env("x", "https://ds9-ab.tail1.ts.net", "2026-12-01T00:00:00Z")])]]);
+  assert.deepEqual(await layer.removed!(info, false), []);
+  assert.equal(runner.calls.some(c => c.argv[2] === "unlink"), false);
+  // One whose host starts with the name and a dot is unlinked by its id.
+  ({ runner, layer } = setup([NO_TAILSCALE, [[CLI, "environment", "list"], json([env("a1", "https://ds9-a.tail9.ts.net/", "2026-12-01T00:00:00Z"), env("b1", "https://ds9-b.tail1.ts.net", "2026-12-01T00:00:00Z")])]]));
+  assert.deepEqual(await layer.removed!(info, false), []);
+  assert.deepEqual(runner.calls.filter(c => c.argv[2] === "unlink").map(c => c.argv), [[CLI, "environment", "unlink", "a1"]]);
+  // A failed unlink names the environment.
+  ({ layer } = setup([NO_TAILSCALE, [[CLI, "environment", "list"], json([env("a1", "https://ds9-a.tail9.ts.net", "2026-12-01T00:00:00Z")])], [[CLI, "environment", "unlink", "a1"], { code: 1, stderr: "busy" }]]));
   assert.deepEqual(await layer.removed!(info, false), [
-    `couldn't unlink ds9-a from T3 (t3 environment list exited 2: down). Unlink it: ${CLI} environment unlink`,
+    `couldn't unlink ds9-a from T3 (t3 environment unlink exited 1: busy). Unlink it: ${CLI} environment unlink a1`,
   ]);
+  // A listing that fails too: nothing to say.
+  ({ layer } = setup([NO_TAILSCALE, [[CLI, "environment", "list"], { code: 2, stderr: "down" }]]));
+  assert.deepEqual(await layer.removed!(info, false), []);
 });
 
 test("activity reads running and last from the threads", async () => {
@@ -340,41 +359,34 @@ const upkeepRunner = (expiresAt: string, relink: boolean): [string[], Partial<Ru
 test("upkeep renews a link within 7 days and one that expired", async () => {
   assert.equal(RENEW_WITHIN_DAYS, 7);
   let { runner, layer } = setup(upkeepRunner("2026-12-05T13:00:00Z", true));
-  backend.execAnswers = [ok(), ok(), MINTED];
+  backend.execAnswers = [ok(), MINTED];
   assert.deepEqual(await layer.upkeep!(box, { now: NOW, dryRun: false }), ["renewed the T3 link of ds9-a (it expires in 5d)"]);
   assert.equal(runner.calls.filter(c => c.argv[2] === "link").length, 1);
 
   ({ runner, layer } = setup(upkeepRunner("2026-11-28T11:00:00Z", true)));
-  backend.execAnswers = [ok(), ok(), MINTED];
+  backend.execAnswers = [ok(), MINTED];
   assert.deepEqual(await layer.upkeep!(box, { now: NOW, dryRun: false }), ["renewed the T3 link of ds9-a (it expired 2d ago)"]);
   assert.equal(runner.calls.filter(c => c.argv[2] === "link").length, 1);
 
   ({ runner, layer } = setup(upkeepRunner("2026-11-30T07:00:00Z", true)));
-  backend.execAnswers = [ok(), ok(), MINTED];
+  backend.execAnswers = [ok(), MINTED];
   assert.deepEqual(await layer.upkeep!(box, { now: NOW, dryRun: false }), ["renewed the T3 link of ds9-a (it expired 5h ago)"]);
 });
 
 test("upkeep says hours when less than a day is left", async () => {
   const { layer } = setup(upkeepRunner("2026-12-01T08:00:00Z", true));
-  backend.execAnswers = [ok(), ok(), MINTED];
+  backend.execAnswers = [ok(), MINTED];
   assert.deepEqual(await layer.upkeep!(box, { now: NOW, dryRun: false }), ["renewed the T3 link of ds9-a (it expires in 20h)"]);
 });
 
 test("upkeep leaves a link with 8 days left, and a sandbox with no link", async () => {
   let { runner, layer } = setup(upkeepRunner("2026-12-08T12:00:00Z", false));
-  backend.execAnswers = [ok()];
   assert.deepEqual(await layer.upkeep!(box, { now: NOW, dryRun: false }), []);
   assert.equal(runner.calls.some(c => c.argv[2] === "link"), false);
 
   ({ runner, layer } = setup([[["tailscale"], SUFFIX], [[CLI, "environment", "list"], json([env("x", "https://other", "2026-11-01T00:00:00Z")])]]));
-  backend.execAnswers = [ok()];
   assert.deepEqual(await layer.upkeep!(box, { now: NOW, dryRun: false }), []);
   assert.equal(runner.calls.some(c => c.argv[2] === "link"), false);
-
-  ({ runner, layer } = setup());
-  backend.execAnswers = [no()];
-  assert.deepEqual(await layer.upkeep!(box, { now: NOW, dryRun: false }), []);
-  assert.deepEqual(runner.calls, []);
 
   installed = false;
   backend.calls = [];
@@ -382,9 +394,19 @@ test("upkeep leaves a link with 8 days left, and a sandbox with no link", async 
   assert.deepEqual(backend.calls, []);
 });
 
+// An exec could count as use and keep a laptop sandbox from ever going idle, so a sandbox with no link sees none.
+test("upkeep runs no command in a sandbox that has no link", async () => {
+  const { layer } = setup([[["tailscale"], SUFFIX], [[CLI, "environment", "list"], json([env("x", "https://other", "2026-11-01T00:00:00Z")])]]);
+  assert.deepEqual(await layer.upkeep!(box, { now: NOW, dryRun: false }), []);
+  assert.deepEqual(execs(), []);
+  // With 8 days left there is nothing to renew, and nothing is run either.
+  const later = setup(upkeepRunner("2026-12-08T12:00:00Z", false));
+  assert.deepEqual(await later.layer.upkeep!(box, { now: NOW, dryRun: true }), []);
+  assert.deepEqual(execs(), []);
+});
+
 test("a dry-run upkeep links nothing and says would renew", async () => {
   const { runner, layer } = setup(upkeepRunner("2026-12-02T12:00:00Z", false));
-  backend.execAnswers = [ok()];
   assert.deepEqual(await layer.upkeep!(box, { now: NOW, dryRun: true }), ["would renew the T3 link of ds9-a (it expires in 2d)"]);
   assert.equal(runner.calls.some(c => c.argv[2] === "link"), false);
   assert.equal(argvs().some(a => a[0] === "t3"), false);

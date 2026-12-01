@@ -1,6 +1,7 @@
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { makeDs9, type Ds9, type Layer } from "../src/core.ts";
+import { makeDs9, movedHook, type Ds9, type Layer } from "../src/core.ts";
+import { Box } from "../src/box.ts";
 import { Ds9Error } from "../src/errors.ts";
 import type { BoxInfo, CreateSpec, Where } from "../src/types.ts";
 import { FakeBackend } from "./fakes.ts";
@@ -170,4 +171,40 @@ test("resume runs every layer's started and returns the warnings", async () => {
   assert.deepEqual(warnings, ["a warns", "the b layer failed after ds9-a was started: broke"]);
   const none = makeDs9({ local });
   assert.deepEqual(await (await none.get("ds9-a", "local")).resume(), []);
+});
+
+test("resume hands the layers a running box, so a layer can start a run in a cloud sandbox", async () => {
+  cloud.boxes = [{ ...info("ds9-c", "cloud"), status: "stopped" }];
+  // The box keeps the record it was listed with: the fake's start must not change it behind the box's back.
+  cloud.start = async name => { cloud.calls.push(["start", name]); };
+  const seen: string[] = [];
+  const d = makeDs9({ local, cloud, layers: { a: { started: async b => { seen.push(b.info.status); await b.processes(); return []; } } } });
+  assert.deepEqual(await (await d.get("ds9-c", "cloud")).resume(), []);
+  assert.deepEqual(seen, ["running"]);
+});
+
+test("a start for a backup or a move tells no layer", async () => {
+  local.boxes = [{ ...info("ds9-a", "local"), status: "stopped" }];
+  const told: string[] = [];
+  const d = makeDs9({ local, layers: { a: { started: async b => { told.push(b.info.name); return ["a warns"]; } } } });
+  assert.deepEqual(await (await d.get("ds9-a", "local")).resume({ chosen: true, layers: false }), []);
+  assert.deepEqual(told, []);
+  assert.deepEqual(local.calls.filter(c => c[0] === "start"), [["start", "ds9-a"]]);
+  // The backup before a removal starts a stopped sandbox the same way.
+  local.boxes = [{ ...info("ds9-b", "local"), status: "stopped" }];
+  await (await d.get("ds9-b", "local")).remove();
+  assert.deepEqual(told, []);
+});
+
+test("every layer's moved runs, and one that throws is a warning", async () => {
+  const told: string[] = [];
+  const hook = movedHook({
+    a: { moved: async b => { told.push(`a ${b.info.name}`); return ["a warns"]; } },
+    b: { moved: async () => { throw new Error("broke"); } },
+    plain: {},
+    c: { moved: async () => { told.push("c"); return []; } },
+  });
+  const b = new Box(info("ds9-a", "cloud"), cloud, cloud);
+  assert.deepEqual(await hook(b), ["a warns", "the b layer failed after ds9-a was moved: broke"]);
+  assert.deepEqual(told, ["a ds9-a", "c"]);
 });

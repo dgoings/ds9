@@ -32,6 +32,7 @@ const SAVE = `mkdir -p /home/agent/.ds9 && cat > ${T3_FILE}.tmp && mv ${T3_FILE}
 type Row = Record<string, unknown>;
 const reason = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 const detail = (r: ExecResult): string => r.stderr.trim() || r.stdout.trim() || `exit ${r.exitCode}`;
+const hostOf = (url: string): string => { try { return new URL(url).hostname.toLowerCase(); } catch { return ""; } };
 const span = (ms: number): string => {
   const hours = Math.floor(ms / HOUR_MS);
   return hours >= 24 ? `${Math.floor(hours / 24)}d` : `${hours}h`;
@@ -168,15 +169,17 @@ export function t3Layer(deps: {
       return warnings;
     },
 
+    // Runs for every sandbox, most with no T3, so nothing that goes wrong before a link is found is a warning.
     async removed(info, twin) {
       if (twin || !deps.t3.installed()) return [];
-      const failed = (why: unknown, id?: string): string =>
-        `couldn't unlink ${info.name} from T3 (${reason(why)}). Unlink it: ${deps.t3.cli} environment unlink${id === undefined ? "" : ` ${id}`}`;
-      let at;
-      try {
-        const url = await workerUrl(deps.runner, info.name);
-        at = environmentsAt(await deps.t3.environments(), url);
-      } catch (e) { return [failed(e)]; }
+      const failed = (why: unknown, id: string): string =>
+        `couldn't unlink ${info.name} from T3 (${reason(why)}). Unlink it: ${deps.t3.cli} environment unlink ${id}`;
+      let url: string | undefined;
+      try { url = await workerUrl(deps.runner, info.name); } catch { url = undefined; }
+      let all;
+      try { all = await deps.t3.environments(); } catch { return []; }
+      // Without the tailnet's name, a link is one whose host is this sandbox's name on some tailnet.
+      const at = url !== undefined ? environmentsAt(all, url) : all.filter(e => e.urls.some(u => hostOf(u).startsWith(`${info.name}.`)));
       const warnings: string[] = [];
       for (const e of at) {
         try { await deps.t3.unlink(e.environmentId); } catch (why) { warnings.push(failed(why, e.environmentId)); }
@@ -199,8 +202,10 @@ export function t3Layer(deps: {
       return { running: rows.some(r => r["status"] === "running"), ...(last === undefined ? {} : { last }) };
     },
 
+    // Only the laptop is asked until a link is found: a command in the sandbox could count as use, and keep a laptop
+    // sandbox from ever going idle. link() checks the sandbox has T3.
     async upkeep(box, { now: at, dryRun }) {
-      if (!deps.t3.installed() || !(await hasT3(box))) return [];
+      if (!deps.t3.installed()) return [];
       const name = box.info.name;
       const url = await workerUrl(deps.runner, name);
       let expires = -Infinity;

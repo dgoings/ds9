@@ -157,6 +157,23 @@ test("a repo's file can't allow the laptop: the host is left out, with a warning
   assert.deepEqual(open.warnings.filter(w => w.includes("sandbox.json")),
     ["this repo's .ds9/sandbox.json allows localhost:3000, host.docker.internal:5432, which is this laptop. It was left out. To allow it: --allow localhost:3000 --allow host.docker.internal:5432"]);
 });
+test("a repo's file can't reach the laptop by another spelling either", async () => {
+  const sly = { project: { kits: [], network: "restricted" as const, allow: ["host.docker.internal.:5432", "gateway.docker.internal:443", "local*:3000", "127.0.0.1:8080", "example.com:443"] }, kits: [] };
+  const box = await makeDs9(repoDeps(sly)).create({ where: "local", name: "ds9-a", repo: "a/b" });
+  assert.deepEqual(createSpec(local).allow, ["example.com:443", "github.com:443"]);
+  assert.deepEqual(box.warnings.filter(w => w.includes("sandbox.json")),
+    ["this repo's .ds9/sandbox.json allows host.docker.internal.:5432, gateway.docker.internal:443, local*:3000, 127.0.0.1:8080, which is this laptop. It was left out. To allow it: --allow host.docker.internal.:5432 --allow gateway.docker.internal:443 --allow local*:3000 --allow 127.0.0.1:8080"]);
+});
+test("a local clone says which kits the repo brought", async () => {
+  const box = await makeDs9(repoDeps(restrictedRepo)).create({ where: "local", name: "ds9-a", repo: "a/b" });
+  assert.deepEqual(box.warnings.filter(w => w.includes("kits")),
+    ["a/b brought its own kits: ./.ds9/kit, org/kit:1. A kit can add network rules and runs build steps on this laptop."]);
+  local.calls = [];
+  const none = { project: { kits: [], network: "open" as const, allow: [] }, kits: [] };
+  assert.equal((await makeDs9(repoDeps(none)).create({ where: "local", name: "ds9-b", repo: "a/b" })).warnings.some(w => w.includes("brought")), false);
+  // In the cloud the kits are left out, so the warning is the one that says so.
+  assert.equal((await makeDs9(repoDeps(restrictedRepo)).create({ where: "cloud", name: "ds9-c", repo: "a/b" })).warnings.some(w => w.includes("brought")), false);
+});
 test("a laptop host the caller allows is kept", async () => {
   const laptop = { project: { kits: [], network: "restricted" as const, allow: ["host.docker.internal:5432", "example.com:443"] }, kits: [] };
   const box = await makeDs9(repoDeps(laptop)).create({ where: "local", name: "ds9-a", repo: "a/b", allow: ["host.docker.internal:5432"] });

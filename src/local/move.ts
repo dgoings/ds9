@@ -96,7 +96,7 @@ export function makeMover(deps: {
     if (opts.backup === false) {
       warnings.push("not backed up before the move, as asked");
       if (box.info.status !== "running") {
-        try { await box.resume({ chosen: true }); } catch (e) {
+        try { await box.resume({ chosen: true, layers: false }); } catch (e) {
           throw new Ds9Error("move", `could not start ${name} to move it: ${trim(reason(e))}. Nothing was moved.`, { cause: e });
         }
       }

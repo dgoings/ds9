@@ -32,6 +32,27 @@ export function allowHost(text: string): string {
   return host;
 }
 
+// The names a glob in an allow entry is tried against: if it would match one, it could reach the laptop.
+const LAPTOP_NAMES = ["localhost", "host.docker.internal"];
+
+// True when an allow entry, with or without its port, could reach the laptop: localhost and its sub-names, docker.internal
+// and its sub-names, a loopback address, or a glob that would match localhost or host.docker.internal. Trailing dots and
+// case don't count.
+export function isLaptop(entry: string): boolean {
+  const text = entry.toLowerCase();
+  const bracketed = /^\[([^\]]*)\](?::\d+)?$/.exec(text);
+  const bare = bracketed !== null ? bracketed[1]! : (text.match(/:/g) ?? []).length > 1 ? text : hostName(text);
+  const name = bare.replace(/\.+$/, "");
+  if (name === "localhost" || name.endsWith(".localhost")) return true;
+  if (name === "docker.internal" || name.endsWith(".docker.internal")) return true;
+  if (/^127\.\d+\.\d+\.\d+$/.test(name) || name === "0.0.0.0" || name === "::1" || name === "::") return true;
+  if (name.includes("*")) {
+    const glob = new RegExp(`^${name.split("*").map(p => p.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`);
+    return LAPTOP_NAMES.some(n => glob.test(n));
+  }
+  return false;
+}
+
 export function hostName(entry: string): string {
   const i = entry.lastIndexOf(":");
   return i === -1 ? entry : entry.slice(0, i);

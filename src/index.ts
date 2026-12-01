@@ -1,8 +1,7 @@
-import { makeDs9, type Ds9, type GitIdentity, type Layer } from "./core.ts";
+import { makeDs9, movedHook, type Ds9, type GitIdentity, type Layer } from "./core.ts";
 import { CloudBackend } from "./cloud/backend.ts";
 import type { CloudApi } from "./cloud/api.ts";
 import { sdkApi } from "./cloud/sdk.ts";
-import type { Box } from "./box.ts";
 import { makeMover } from "./local/move.ts";
 import { SbxBackend, execResult, parseCloudRules } from "./local/sbx.ts";
 import { check, spawnRunner, type Runner } from "./proc.ts";
@@ -84,11 +83,6 @@ export function createDs9(options: Ds9Options = {}): Ds9 {
     ...(options.t3 === undefined ? {} : { t3: t3Layer({ t3: new T3(runner, options.t3.cli), runner, kits: [BASE_KIT, T3_KIT] }) }),
     ...options.layers,
   };
-  const moved = async (box: Box): Promise<string[]> => {
-    const warnings: string[] = [];
-    for (const layer of Object.values(layers)) if (layer.moved !== undefined) warnings.push(...await layer.moved(box));
-    return warnings;
-  };
   const home = process.env.DS9_HOME ?? join(homedir(), ".ds9");
   const ds9 = makeDs9({
     local,
@@ -103,7 +97,7 @@ export function createDs9(options: Ds9Options = {}): Ds9 {
     kitPath: (dir, entry) => resolve(dir, entry),
     repoProject: (repo, ref, opts) => repoProject({ runner, home }, repo, ref, opts),
     snapshot: dir => snapshot(dir, runner),
-    move: makeMover({ runner, local, cloud, after: moved }),
+    move: makeMover({ runner, local, cloud, after: movedHook(layers) }),
     layers,
   });
   return { ...ds9, sweep: makeSweeper({ ds9, runner, home }) };
