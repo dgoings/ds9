@@ -2,7 +2,7 @@
 // A port of ds9/kits.py. The file comes from the repo, so it is untrusted: every entry is checked before any is
 // fetched, a path stays inside the repo and never reaches git as an option, and a fetched folder that is a
 // symlink, or sits under one, is refused.
-import { lstat, mkdir, realpath, rename, rm, stat } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, realpath, rename, rm, stat } from "node:fs/promises";
 import { dirname, join, posix, sep } from "node:path";
 import { Ds9Error } from "../errors.ts";
 import { parseProject } from "../project.ts";
@@ -72,18 +72,24 @@ async function commitSha(runner: Runner, repo: string, ref: string | undefined):
 
 const isDir = (path: string): Promise<boolean> => stat(path).then(s => s.isDirectory(), () => false);
 
+// A cache step that failed, as a Ds9Error that names the repo and the folder.
+async function caching<T>(repo: string, folder: string, work: Promise<T>): Promise<T> {
+  try { return await work; } catch (e) {
+    throw new Ds9Error("kits", `${repo}: could not cache the kit ${folder}: ${e instanceof Error ? e.message : String(e)}`, { cause: e });
+  }
+}
+
 // The cached copy of `folder` at `sha`, fetched when it isn't there.
-async function fetchFolder(deps: { runner: Runner; home: string; pid?: number }, repo: string, sha: string, entry: string, folder: string): Promise<string> {
-  const root = join(deps.home, "cache", "kits", `${repo.replace("/", "-")}-${sha}`);
+async function fetchFolder(runner: Runner, home: string, repo: string, sha: string, entry: string, folder: string): Promise<string> {
+  const root = join(home, "cache", "kits", `${repo.replace("/", "-")}-${sha}`);
   const dest = join(root, ...folder.split("/"));
   if (await isDir(dest)) return dest;
-  await mkdir(dirname(root), { recursive: true });
-  // A scratch clone beside the cache entry, so the move into place stays on one filesystem and a half finished
-  // fetch is never a cache hit.
-  const scratch = `${root}.fetch-${deps.pid ?? process.pid}`;
-  await rm(scratch, { recursive: true, force: true });
+  await caching(repo, folder, mkdir(dirname(root), { recursive: true }));
+  // A scratch clone of its own beside the cache entry, so the move into place stays on one filesystem, a half
+  // finished fetch is never a cache hit, and two fetches at once never share one.
+  const scratch = await caching(repo, folder, mkdtemp(`${root}.fetch-`));
   try {
-    await sparseCheckout(deps.runner, repo, sha, entry, folder, scratch);
+    await sparseCheckout(runner, repo, sha, entry, folder, scratch);
     const fetched = join(scratch, ...folder.split("/"));
     // The repo controls the checkout, so a symlink anywhere on the path could point outside it: the real path must
     // stay under the scratch clone.
@@ -93,12 +99,11 @@ async function fetchFolder(deps: { runner: Runner; home: string; pid?: number },
     if (!inside || link || !(await isDir(fetched))) {
       throw new Ds9Error("kits", `${repo}: kit entry ${q(entry)} is not a folder at ${sha.slice(0, 12)}`);
     }
-    await mkdir(dirname(dest), { recursive: true });
-    try { await rename(fetched, dest); } catch (e) {
-      if (!(await isDir(dest))) throw e; // a fetch of the same folder at the same time is fine
-    }
+    await caching(repo, folder, mkdir(dirname(dest), { recursive: true }));
+    // A fetch of the same folder that finished first has put it there already: its copy is kept.
+    await caching(repo, folder, rename(fetched, dest).catch(async e => { if (!(await isDir(dest))) throw e; }));
   } finally {
-    await rm(scratch, { recursive: true, force: true });
+    await caching(repo, folder, rm(scratch, { recursive: true, force: true }));
   }
   return dest;
 }
@@ -126,7 +131,9 @@ async function sparseCheckout(runner: Runner, repo: string, sha: string, entry: 
 
 // The project file of `repo` at `ref` (its default branch when there is none), read with gh, and its kits:
 // references unchanged, `./` entries as absolute paths in `<home>/cache/kits`. Undefined: the repo has no file.
-export async function repoProject(deps: { runner: Runner; home: string; pid?: number }, repo: string, ref?: string):
+// With `fetch: false` every entry is still checked, but no commit is looked up and nothing is cloned: the `./`
+// entries come back as written.
+export async function repoProject(deps: { runner: Runner; home: string }, repo: string, ref?: string, opts?: { fetch?: boolean }):
   Promise<{ project: Project; kits: string[] } | undefined> {
   if (!REPO.test(repo)) throw new Ds9Error("project", `${q(repo)} is not an owner/name GitHub repo`);
   // Git refuses a ref with a part that starts with a dot, so one can only be a way to walk the API's paths.
@@ -142,12 +149,13 @@ export async function repoProject(deps: { runner: Runner; home: string; pid?: nu
   }
   // Every entry is checked before any is fetched.
   const entries = project.kits.map(entry => classify(repo, entry));
+  if (opts?.fetch === false) return { project, kits: entries.map(e => e.entry) };
   let sha: string | undefined;
   const kits: string[] = [];
   for (const e of entries) {
     if (e.kind === "reference") { kits.push(e.entry); continue; }
     sha ??= await commitSha(deps.runner, repo, ref);
-    kits.push(await fetchFolder(deps, repo, sha, e.entry, e.folder));
+    kits.push(await fetchFolder(deps.runner, deps.home, repo, sha, e.entry, e.folder));
   }
   return { project, kits };
 }

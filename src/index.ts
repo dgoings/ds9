@@ -101,7 +101,7 @@ export function createDs9(options: Ds9Options = {}): Ds9 {
       return r.code === 0 && r.stdout.trim() !== "";
     },
     kitPath: (dir, entry) => resolve(dir, entry),
-    repoProject: (repo, ref) => repoProject({ runner, home }, repo, ref),
+    repoProject: (repo, ref, opts) => repoProject({ runner, home }, repo, ref, opts),
     snapshot: dir => snapshot(dir, runner),
     move: makeMover({ runner, local, cloud, after: moved }),
     layers,

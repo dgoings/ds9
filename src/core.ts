@@ -46,7 +46,8 @@ export interface Deps {
   kitPath?: (dir: string, entry: string) => string;
   // The project file of a GitHub repo at a ref, and its kits: references unchanged, `./` entries fetched to local
   // paths. Undefined: the repo has none. Without it a clone applies nothing from its file, and warns when it asks for more.
-  repoProject?: (repo: string, ref?: string) => Promise<{ project: Project; kits: string[] } | undefined>;
+  // With `fetch: false` the entries are checked but not fetched, and `./` entries come back as written.
+  repoProject?: (repo: string, ref?: string, opts?: { fetch?: boolean }) => Promise<{ project: Project; kits: string[] } | undefined>;
   gitIdentity?: () => Promise<GitIdentity | undefined>;
   saveAllow?: (dir: string, hosts: string[]) => Promise<{ added: string[]; project: Project }>;
   // True when sbx on this laptop holds a stored Claude sign-in.
@@ -221,17 +222,24 @@ export function makeDs9(deps: Deps): Ds9 {
     let removal: Promise<boolean> | undefined;
     const discard = (): Promise<boolean> => (removal ??= removeSure(() => backend.remove(made!), backend, made!));
     try {
+      if (options.name !== undefined) validateName(options.name);
       let project: Project | undefined;
       let projectDir: string | undefined;
-      // A repo's kits as repoProject fetched them.
+      // A repo's kits as repoProject gave them. Set only when the project file came from a repo.
       let repoKits: string[] | undefined;
       if (options.upload !== undefined && deps.project !== undefined) ({ dir: projectDir, project } = await step(signal, deps.project(options.upload)));
       if (options.repo !== undefined && deps.repoProject !== undefined) {
-        const found = await step(signal, deps.repoProject(options.repo, options.ref));
+        // The cloud can't take kits, so they are only checked there, not fetched.
+        const found = await step(signal, deps.repoProject(options.repo, options.ref, { fetch: where === "local" }));
         if (found !== undefined) ({ project, kits: repoKits } = found);
       }
       const network: Network = options.network ?? project?.network ?? "open";
-      const allow = [...new Set([...(project?.allow ?? []), ...(options.allow ?? [])].map(allowHost))];
+      // A repo's file can't open the laptop: a laptop host in it is left out unless the caller allows it too. A move
+      // carries the rules, so this holds in the cloud as well.
+      const callerAllow = (options.allow ?? []).map(allowHost);
+      const fileAllow = (project?.allow ?? []).map(allowHost);
+      const leftOut = repoKits === undefined ? [] : [...new Set(fileAllow.filter(h => LAPTOP.has(hostName(h)) && !callerAllow.includes(h)))];
+      const allow = [...new Set([...fileAllow.filter(h => !leftOut.includes(h)), ...callerAllow])];
       // The cloud can't build kits, so a repo's are left out there, with a warning.
       const skipRepoKits = where === "cloud" && repoKits !== undefined && repoKits.length > 0;
       const kits = [
@@ -248,8 +256,10 @@ export function makeDs9(deps: Deps): Ds9 {
         }
       }
 
-      if (options.name !== undefined) validateName(options.name);
       const warnings: string[] = [];
+      if (leftOut.length > 0) {
+        warnings.push(`this repo's .ds9/sandbox.json allows ${leftOut.join(", ")}, which is this laptop. It was left out. To allow it: ${leftOut.map(h => `--allow ${h}`).join(" ")}`);
+      }
       if (skipRepoKits) warnings.push("this repo's .ds9/sandbox.json asks for kits, and a cloud create can't take kits yet. Create it on the laptop and move it.");
       const taken = new Set<string>();
       for (const w of ["local", "cloud"] as const) {

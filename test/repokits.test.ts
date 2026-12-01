@@ -106,7 +106,7 @@ test("a kit reference passes through unchanged, with nothing fetched", async () 
 });
 test("a path resolves into the cache", async () => {
   const k = kitRunner([[fileAt("main"), declaring(["./.ds9/kit", "org/kit:1"])], [commitAt("main"), { stdout: SHA + "\n" }]]);
-  const out = await repoProject({ runner: k.run, home, pid: 7 }, REPO, "main");
+  const out = await repoProject({ runner: k.run, home }, REPO, "main");
   assert.deepEqual(out!.kits, [cacheDir(), "org/kit:1"]);
   assert.deepEqual(out!.project.kits, ["./.ds9/kit", "org/kit:1"]);
   assert.ok(existsSync(join(cacheDir(), "kit.yaml")));
@@ -115,7 +115,7 @@ test("a path resolves into the cache", async () => {
   assert.ok(fetch.includes("--depth"));
   assert.deepEqual(fetch.slice(-2), ["origin", SHA]);
   assert.equal(k.gitCalls().find(c => c.argv.includes("sparse-checkout"))!.argv.at(-1), ".ds9/kit");
-  assert.equal(k.gitCalls()[0]!.argv.at(-1), join(home, "cache", "kits", `dgoings-ds9-${SHA}.fetch-7`));
+  assert.ok(k.gitCalls()[0]!.argv.at(-1)!.startsWith(join(home, "cache", "kits", `dgoings-ds9-${SHA}.fetch-`)));
   // The scratch clone is gone, and so is anything half finished.
   assert.deepEqual(readdirSync(join(home, "cache", "kits")), [`dgoings-ds9-${SHA}`]);
 });
@@ -188,7 +188,7 @@ test("a failed git step names the repo, the entry and why", async () => {
   ]);
   await assert.rejects(repoProject({ runner: fake.run, home }, REPO),
     refused(`${REPO}: kit entry './.ds9/kit': git fetch failed: fatal: could not read Username`));
-  assert.equal(existsSync(join(home, "cache", "kits", `dgoings-ds9-${SHA}.fetch-${process.pid}`)), false);
+  assert.deepEqual(readdirSync(join(home, "cache", "kits")).filter(n => n.includes(".fetch-")), []);
 });
 test("the network steps carry gh's credential helper and never prompt", async () => {
   const k = kitRunner([[FILE, declaring(["./.ds9/kit"])], [commitAt("HEAD"), { stdout: SHA }]]);
@@ -222,4 +222,54 @@ test("a symlinked kit folder is refused", async () => {
   await assert.rejects(repoProject({ runner: k.run, home }, REPO), refused("'./.ds9/kit'"));
   assert.equal(existsSync(cacheDir()), false);
   assert.throws(() => lstatSync(cacheDir()));
+});
+test("two fetches of the same folder at once share one cache entry and leave no scratch", async () => {
+  const answers = (): [string[], FakeAnswer][] => [[fileAt("main"), declaring(["./.ds9/kit"])], [commitAt("main"), { stdout: SHA }]];
+  // The second call starts once the first has checked out, and the first goes on once the second has made its
+  // scratch clone: with one scratch path, the second would wipe the first's checkout.
+  const signal = (): [Promise<void>, () => void] => { let done!: () => void; return [new Promise<void>(r => { done = r; }), () => done()]; };
+  const [checkedOut, markCheckedOut] = signal();
+  const [started, markStarted] = signal();
+  const a = kitRunner(answers());
+  const b = kitRunner(answers());
+  const first: Runner = async (argv, opts) => {
+    const r = await a.run(argv, opts);
+    if (argv.includes("checkout")) { markCheckedOut(); await started; }
+    return r;
+  };
+  let waited = false;
+  const second: Runner = async (argv, opts) => {
+    if (!waited) { waited = true; await checkedOut; }
+    const r = await b.run(argv, opts);
+    if (argv[0] === "git" && argv[1] === "init") markStarted();
+    return r;
+  };
+  const [x, y] = await Promise.all([repoProject({ runner: first, home }, REPO, "main"), repoProject({ runner: second, home }, REPO, "main")]);
+  assert.deepEqual(x!.kits, [cacheDir()]);
+  assert.deepEqual(y!.kits, [cacheDir()]);
+  assert.ok(existsSync(join(cacheDir(), "kit.yaml")));
+  assert.deepEqual(readdirSync(join(home, "cache", "kits")), [`dgoings-ds9-${SHA}`]);
+});
+test("with fetch off, every entry is checked but nothing is looked up or cloned", async () => {
+  const fake = new FakeRunner([[fileAt("main"), declaring(["./.ds9/kit/", "org/kit:1"])]]);
+  const out = await repoProject({ runner: fake.run, home }, REPO, "main", { fetch: false });
+  assert.deepEqual(out, { project: { kits: ["./.ds9/kit/", "org/kit:1"], network: "open", allow: [] }, kits: ["./.ds9/kit/", "org/kit:1"] });
+  assert.deepEqual(fake.calls.map(c => c.argv), [fileAt("main")]);
+  assert.equal(existsSync(join(home, "cache")), false);
+  for (const entry of ["./../x", "./a/-b", "workbook"]) {
+    const f = new FakeRunner([[FILE, declaring([entry])]]);
+    await assert.rejects(repoProject({ runner: f.run, home }, REPO, undefined, { fetch: false }), refused(`${REPO}: kit entry '${entry}'`), entry);
+    assert.equal(f.calls.length, 1, entry);
+  }
+});
+test("a cache that can't be written names the repo and the folder", async () => {
+  writeFileSync(join(home, "cache"), "not a folder");
+  const k = kitRunner([[FILE, declaring(["./.ds9/kit"])], [commitAt("HEAD"), { stdout: SHA }]]);
+  await assert.rejects(repoProject({ runner: k.run, home }, REPO), (e: unknown) => {
+    assert.ok(e instanceof Ds9Error);
+    assert.equal(e.step, "kits");
+    assert.ok(e.message.startsWith(`${REPO}: could not cache the kit .ds9/kit: `), e.message);
+    return true;
+  });
+  assert.deepEqual(k.gitCalls(), []);
 });
