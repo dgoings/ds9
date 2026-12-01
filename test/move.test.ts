@@ -537,3 +537,15 @@ test("--no-backup starts a stopped source, as the backup would, and then moves",
   await setUp("cloud", { status: "stopped" }).move({ to: "local" });
   assert.equal(cloud.calls.some(c => c[0] === "start"), false);
 });
+
+test("a move does not list a service run as interrupted", async () => {
+  delete parts.running;
+  const meta = (id: string, label?: string): string => JSON.stringify({ id, kind: "process", ...(label === undefined ? {} : { label }), argv: ["x"], cwd: "/home/agent/workspace", startedAt: "2026-11-28T10:00:00Z" });
+  const ok = (stdout: string) => ({ exitCode: 0, stdout, stderr: "" });
+  local.execAnswers = [
+    ok([meta("s1", "ds9 service: tailnet"), meta("p2")].join("\n") + "\n"),
+    ok(meta("p2")), ok("running\n"),
+  ];
+  const { report } = await setUp("local").move({ to: "cloud" });
+  assert.deepEqual(report.interrupted, [{ run: "p2", kind: "process" }]);
+});

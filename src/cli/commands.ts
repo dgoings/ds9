@@ -223,7 +223,7 @@ const ls: Command = {
 };
 
 // `w` is the flag given: undefined when ds9.get chose the copy.
-function lifecycle(act: (b: Box, w: Where | undefined) => Promise<void>): Command {
+function lifecycle(act: (b: Box, w: Where | undefined) => Promise<string[]>): Command {
   return {
     options: { ...side, ...json },
     plan: p => {
@@ -231,17 +231,17 @@ function lifecycle(act: (b: Box, w: Where | undefined) => Promise<void>): Comman
       const w = where(p.values);
       return async ds9 => {
         const b = await ds9.get(name, w);
-        await act(b, w);
+        const warnings = await act(b, w);
         // The box's own record is from before the change, so the status is what the change makes it.
         const status = act === stopIt ? "stopped" : "running";
-        out(p.io, p.values, { name, where: b.info.where, status }, `${name}  ${status}\n`);
-        warn(p.io, p.values, b.warnings);
+        out(p.io, p.values, { name, where: b.info.where, status, ...(warnings.length > 0 ? { warnings } : {}) }, `${name}  ${status}\n`);
+        warn(p.io, p.values, [...b.warnings, ...warnings]);
         return 0;
       };
     },
   };
 }
-const stopIt = (b: Box): Promise<void> => b.stop();
+const stopIt = async (b: Box): Promise<string[]> => { await b.stop(); return []; };
 const stop = lifecycle(stopIt);
 // With --local the person named the laptop copy, so a cloud copy of its name is no refusal.
 const start = lifecycle((b, w) => b.resume(w === "local" ? { chosen: true } : {}));

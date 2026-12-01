@@ -507,3 +507,9 @@ test("an upkeep that throws is a warning", async () => {
   assert.deepEqual(r.actions.map(a => [a.kind, a.name]), [["upkeep", "ds9-b-bbbbb"]]);
   assert.deepEqual(r.warnings, [`${NAME}: the t3 layer's upkeep failed: no t3`]);
 });
+
+test("a service run is not activity: with nothing else going, an idle sandbox is stopped", () => {
+  // The sweep reads the sandbox's runs without its service runs, so only a service run going reads as no run and no last time.
+  const s = state({ local: [local("ds9-a-aaaaa", "running", 5)], activity: { "ds9-a-aaaaa": { running: false } } });
+  assert.deepEqual(planSweep(s, now).actions, [{ kind: "stop", name: "ds9-a-aaaaa", where: "local", reason: "idle 5h (limit 4h)" }]);
+});

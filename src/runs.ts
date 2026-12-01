@@ -1,6 +1,8 @@
 import { Ds9Error } from "./errors.ts";
 import type { ExecOptions, ExecResult, SpawnOptions } from "./types.ts";
 
+export const SERVICE = "ds9 service: "; // a run's label starts with this when a layer keeps it going for the sandbox itself
+export const isService = (info: { label?: string }): boolean => info.label?.startsWith(SERVICE) === true;
 export const RUNS = "/home/agent/.ds9/runs";
 const DEFAULT_CWD = "/home/agent/workspace";
 const DEFAULT_PAGE = 262_144;
@@ -26,8 +28,8 @@ const PAGE = 'f="$1/$2"; [ -f "$f" ] || { echo 0; exit 0; }; wc -c < "$f"; tail 
 const SIGNAL = 'kill -"$2" "$(cat "$1/pid")"';
 const REMOVE = 'rm -rf "$1"';
 // "$1" is the runs folder and "$2" the STATE script. Prints "yes" when a run is running or starting, else "no", then the newest
-// time any file under the runs folder changed, in seconds. stat -c is GNU's and stat -f is BSD's: the sandbox has the first.
-const ACTIVITY = 'r=no; for d in "$1"/*/; do [ -d "$d" ] || continue; case "$(sh -c "$2" ds9-run "${d%/}")" in running|starting) r=yes;; esac; done; echo $r; find "$1" -type f -exec sh -c \'for f; do stat -c %Y "$f" 2>/dev/null || stat -f %m "$f"; done\' ds9-run {} + 2>/dev/null | sort -n | tail -1; true';
+// time any file under the runs folder changed, in seconds. A service run (see SERVICE) counts for neither. stat -c is GNU's and stat -f is BSD's: the sandbox has the first.
+const ACTIVITY = 'o=$(for d in "$1"/*/; do [ -d "$d" ] || continue; grep -q \'"label":"ds9 service: \' "${d}meta.json" 2>/dev/null && continue; s=$(sh -c "$2" ds9-run "${d%/}"); if [ "$s" = running ] || [ "$s" = starting ]; then echo yes; fi; find "$d" -type f -exec sh -c \'for f; do stat -c %Y "$f" 2>/dev/null || stat -f %m "$f"; done\' ds9-run {} + 2>/dev/null; done); if echo "$o" | grep -q yes; then echo yes; else echo no; fi; echo "$o" | grep -v yes | sort -n | tail -1; true';
 const LIST = 'for m in "$1"/*/meta.json; do [ -f "$m" ] && { cat "$m"; echo; }; done; true';
 
 const ACTIVITY_LIMIT_MS = 60_000;

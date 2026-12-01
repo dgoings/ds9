@@ -80,6 +80,7 @@ class FakeDs9 {
   saved: string[] = [];
   stopped: string[] = [];
   started: string[] = [];
+  resumeWarnings: string[] = [];
   warnings: string[] = [];
   fail: Error | undefined;
   status: BoxInfo["status"] = "running";
@@ -122,7 +123,7 @@ class FakeDs9 {
       agent: async (o: AgentOptions) => { self.agents.push(o); return self.fakeRun; },
       agentRun: async (id?: string) => { self.agentRunIds.push(id); return self.fakeRun; },
       stop: async () => { self.stopped.push(info.name); self.status = "stopped"; },
-      resume: async () => { self.started.push(info.name); self.status = "running"; },
+      resume: async () => { self.started.push(info.name); self.status = "running"; return self.resumeWarnings; },
       move: async (o: MoveOptions) => {
         if (self.moveFails) throw self.moveFails;
         self.moves.push(o);
@@ -302,6 +303,14 @@ test("stop and start", async () => {
   await main(["start", "ds9-a", "--json"], { ...t, stdout: s => { json += s; } });
   assert.deepEqual(t.ds9.started, ["ds9-a"]);
   assert.deepEqual(JSON.parse(json), { name: "ds9-a", where: "local", status: "running" });
+});
+test("ds9 start prints a layer's warning", async () => {
+  t.ds9.resumeWarnings = ["the tailnet layer failed after ds9-a was started: boom"];
+  assert.equal(await main(["start", "ds9-a"], t), 0);
+  assert.equal(t.err, "ds9: warning: the tailnet layer failed after ds9-a was started: boom\n");
+  let json = "";
+  await main(["start", "ds9-a", "--json"], { ...t, stdout: s => { json += s; } });
+  assert.deepEqual(JSON.parse(json), { name: "ds9-a", where: "local", status: "running", warnings: ["the tailnet layer failed after ds9-a was started: boom"] });
 });
 test("rm passes --force", async () => {
   await main(["rm", "ds9-a", "--force"], t);

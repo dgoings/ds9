@@ -155,3 +155,19 @@ test("a create whose sandbox could not be removed runs no hook", async () => {
   await assert.rejects(d.create({ where: "local", name: "ds9-a", layers: ["b"] }), (e: Ds9Error) => e.leftBehind.join() === "ds9-a");
   assert.deepEqual(told, []);
 });
+
+test("resume runs every layer's started and returns the warnings", async () => {
+  local.boxes = [{ ...info("ds9-a", "local"), status: "stopped" }];
+  const order: string[] = [];
+  const started = makeDs9({ local, layers: {
+    a: { started: async b => { order.push(`a ${b.info.name} after ${local.calls.at(-1)![0]}`); return ["a warns"]; } },
+    plain: {},
+    b: { started: async () => { throw new Error("broke"); } },
+    c: { started: async () => { order.push("c"); return []; } },
+  } });
+  const warnings = await (await started.get("ds9-a", "local")).resume();
+  assert.deepEqual(order, ["a ds9-a after start", "c"]);
+  assert.deepEqual(warnings, ["a warns", "the b layer failed after ds9-a was started: broke"]);
+  const none = makeDs9({ local });
+  assert.deepEqual(await (await none.get("ds9-a", "local")).resume(), []);
+});

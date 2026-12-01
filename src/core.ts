@@ -30,6 +30,7 @@ export interface Layer {
   needs?: string[];                                             // layers chosen with this one, and set up before it
   created?(box: Box): Promise<string[]>;                        // the last step of create. Its strings are warnings. A throw fails the create, which removes the sandbox.
   moved?(box: Box): Promise<string[]>;                          // on the arrival of a move
+  started?(box: Box): Promise<string[]>;                        // after a stopped sandbox was started. The strings are warnings.
   removed?(info: BoxInfo, twin: boolean): Promise<string[]>;    // after a removal. twin: a sandbox of that name may still be on the other side.
   // What is going on in a sandbox that DS9's own runs don't show. Undefined: nothing of this layer's is in it.
   activity?(box: Box): Promise<{ running: boolean; last?: string } | undefined>;
@@ -155,6 +156,16 @@ export function makeDs9(deps: Deps): Ds9 {
         if (layer.removed === undefined) continue;
         try { warnings.push(...await layer.removed(info, twin)); } catch (e) {
           warnings.push(`the ${x} layer failed after ${info.name} was removed: ${reason(e)}`);
+        }
+      }
+      return warnings;
+    };
+    tools.started = async b => {
+      const warnings: string[] = [];
+      for (const [x, layer] of Object.entries(layers)) {
+        if (layer.started === undefined) continue;
+        try { warnings.push(...await layer.started(b)); } catch (e) {
+          warnings.push(`the ${x} layer failed after ${b.info.name} was started: ${reason(e)}`);
         }
       }
       return warnings;

@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { mkdir, readFile, unlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { activity, getProc, listProcs, newRunId, startProc, type Proc, type Target } from "../src/runs.ts";
+import { activity, getProc, isService, listProcs, newRunId, SERVICE, startProc, type Proc, type Target } from "../src/runs.ts";
 import { spawnDetached, spawnRunner } from "../src/proc.ts";
 import { Ds9Error } from "../src/errors.ts";
 
@@ -150,4 +150,23 @@ test("a record that can't be written removes the run folder and fails the start"
   await assert.rejects(startProc(own, ["true"]), (e: Ds9Error) =>
     e.step === "start" && e.message === "could not write the run's record in host: disk full" && e.leftBehind.length === 0);
   assert.deepEqual(readdirSync(own.runs), []);
+});
+
+test("isService knows a service label", () => {
+  assert.equal(SERVICE, "ds9 service: ");
+  assert.equal(isService({ label: "ds9 service: tailnet" }), true);
+  assert.equal(isService({ label: "tailnet" }), false);
+  assert.equal(isService({}), false);
+});
+test("a service run is neither running nor a last activity", async () => {
+  const own: Target = { ...hostTarget(), runs: join(root, "runs-service") };
+  const svc = await startProc(own, ["sleep", "60"], { label: SERVICE + "tailnet" }); started.push(svc);
+  assert.deepEqual(await activity(own), { running: false });
+  const work = await startProc(own, ["sleep", "60"], { label: "build" }); started.push(work);
+  const busy = await activity(own);
+  assert.equal(busy.running, true);
+  await work.signal("KILL"); await work.wait({ pollMs: 20 });
+  const when = new Date("2020-01-01T00:00:00Z");
+  for (const f of readdirSync(`${own.runs}/${work.id}`)) await utimes(`${own.runs}/${work.id}/${f}`, when, when);
+  assert.deepEqual(await activity(own), { running: false, last: "2020-01-01T00:00:00.000Z" });
 });

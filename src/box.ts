@@ -22,6 +22,8 @@ export interface BoxTools {
   move?: (box: Box, opts: MoveOptions) => Promise<{ box: Box; report: MoveReport }>;
   // Tells the layers a sandbox was removed; their warnings.
   removed?: (info: BoxInfo) => Promise<string[]>;
+  // Tells the layers a stopped sandbox was started; their warnings.
+  started?: (box: Box) => Promise<string[]>;
 }
 
 const DEFAULT_TTL = "8h";
@@ -120,7 +122,7 @@ export class Box {
 
   // A local sandbox with a cloud copy of its name is refused: that one is the copy to start. `chosen` is for a caller that has
   // already chosen this copy (the backup before a removal or a move), and starts it all the same.
-  async resume(opts: { chosen?: boolean } = {}): Promise<void> {
+  async resume(opts: { chosen?: boolean } = {}): Promise<string[]> {
     const name = this.info.name;
     if (this.info.where === "local" && this.cloud !== undefined && opts.chosen !== true) {
       let twins: BoxInfo[];
@@ -132,6 +134,7 @@ export class Box {
       }
     }
     await this.backend.start(name);
+    return this.tools.started === undefined ? [] : this.tools.started(this);
   }
 
   // The sandbox goes to the other side, with its work backed up, its sessions and its network rules. See src/local/move.ts.
