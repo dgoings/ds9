@@ -1928,3 +1928,27 @@ minutes. Two of them are new:
   sandbox exits 0. With no GitHub secret in the account the test is skipped.
 
 Only exit codes are read. No `ds9-live-` sandbox was left on either side.
+
+### A real push from a moved sandbox (2026-11-30)
+
+Dylan approved one real push (review page, item 30). With `bin/ds9t` at
+157a33d:
+
+- `ds9t create --name ds9-live-push --repo dgoings/ds9` on the laptop, then
+  `ds9t move ds9-live-push --to cloud --ttl 1h`. The move gave no warning.
+- In the cloud sandbox: a new branch `ds9-live-push-check`, one empty commit,
+  `git push origin ds9-live-push-check`. Exit codes 0, 0, 0.
+- From the laptop, `git ls-remote origin ds9-live-push-check` showed the
+  branch at the sandbox's commit.
+- In the cloud sandbox, `git push origin --delete ds9-live-push-check` exited
+  0. From the laptop the branch was gone.
+
+So a sandbox moved to the cloud can push to a private repo, and delete a
+branch there. Only exit codes of `git` in the sandbox were read.
+
+Removed: the sandbox (`ds9t rm ds9-live-push --cloud --force`), and the cloud
+template the move left, `moved-ds9-live-push-f7dbb3cc`, by hand. The sweep
+would have removed that template.
+
+Still not tested: a moved sandbox's `gh` while the laptop is asleep, and
+whether a sandbox already in the cloud takes a secret stored later.
