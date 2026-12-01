@@ -140,7 +140,10 @@ async function ds9t<T = Record<string, unknown>>(args: string[], opts: CliOption
   if (opts.token === true) env.CLAUDE_CODE_OAUTH_TOKEN = token!;
   const what = `ds9 ${args.slice(0, 2).join(" ")}`;
   const { stdout, stderr } = await new Promise<{ stdout: string; stderr: string }>(done => {
-    execFile(DS9T, [...args, "--json"], { cwd: ROOT, env, timeout: opts.timeoutMs ?? 10 * MINUTE, maxBuffer: 64 * 1024 * 1024 },
+    // --json goes before a "--": what follows that is the command for the sandbox.
+    const cut = args.indexOf("--");
+    const argv = cut < 0 ? [...args, "--json"] : [...args.slice(0, cut), "--json", ...args.slice(cut)];
+    execFile(DS9T, argv, { cwd: ROOT, env, timeout: opts.timeoutMs ?? 10 * MINUTE, maxBuffer: 64 * 1024 * 1024 },
       (_e, out, err) => done({ stdout: String(out), stderr: String(err) }));
   });
   const lines = stdout.split("\n").filter(l => l.trim() !== "");

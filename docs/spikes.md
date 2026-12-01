@@ -2017,3 +2017,33 @@ pairing QR, and so does the output of `t3 pair`.
 Removed: the link (`t3 environment unlink`), the sandbox, its tailnet node,
 and the laptop template `moved-ds9-live-t3chk-02bb6bcb`. No cloud template
 was left.
+
+## The live suite with the T3 layer (2026-12-01)
+
+`npm run test:live` on `ds9/t3-layer`, 25 tests. 22 passed on the first run,
+in 20 minutes. The three that failed were a mistake in the test helper: it
+put `--json` after the `--` of an `exec`, where it is part of the command.
+With that fixed, the three pass. The new tests, all real:
+
+- **A long process from the command line,** on the laptop and in the cloud.
+  `exec --detach` starts it, `runs` shows it running, `logs` has its first
+  line, `kill` ends it. Each step is its own `ds9` process.
+- **`create --t3`.** Both kits build, the sandbox joins the tailnet, T3
+  answers on the tailnet, and the laptop's T3 lists the link. `link` returns
+  the same environment. `pair` returns a URL at the sandbox's own address.
+  `rm` unlinks it. About 90 seconds in all.
+- **A T3 sandbox across a move to the cloud and back.** The link is the same
+  environment on both sides. Back on the laptop, DS9 started the tailnet
+  daemon and the T3 server itself, as two runs labelled `ds9 service:`, and
+  the laptop got 200 again. About 5 minutes.
+- **A clone applies the repo's project file.** `create --repo dgoings/ds9`
+  gives no warning, and `workbook`, which the repo's kit provides, is in the
+  sandbox.
+
+Nothing named `ds9-live-` was left: no sandbox, no template on either side,
+no T3 link, no tailnet node.
+
+Not measured: whether the laptop process that holds a service run keeps
+Docker's idle clock fresh. A T3 sandbox moved back to the laptop after the
+laptop restarts: the runs are gone then, and `ds9 start` starts them again
+(unit-tested only).
