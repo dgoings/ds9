@@ -13,7 +13,7 @@ let sleeps: number[];
 const sleep = async (ms: number): Promise<void> => { sleeps.push(ms); };
 const uid = 501;
 const service = `gui/501/${LABEL}`;
-const program = "/src/ds9/bin/ds9t";
+const program = "/src/ds9/bin/ds9";
 const deps = () => ({ runner: runner.run, home, uid, program, env: { PATH: "/p" } as Record<string, string | undefined>, sleep });
 const plistFile = () => join(home, "Library", "LaunchAgents", `${LABEL}.plist`);
 const argvs = () => runner.calls.map(c => c.argv);
@@ -27,13 +27,13 @@ beforeEach(() => {
 afterEach(() => { rmSync(home, { recursive: true, force: true }); });
 
 test("the plist runs ds9 sweep every hour and logs to the ds9 log folder", () => {
-  const x = plist({ program: "/src/ds9/bin/ds9t", path: "/opt/homebrew/bin:/usr/bin", log: "/Users/d/.ds9/log/sweep-ts.log", env: {} });
-  for (const part of ["<string>com.ds9.sweep-ts</string>", "<string>/src/ds9/bin/ds9t</string>", "<string>sweep</string>", "<integer>3600</integer>", "<key>RunAtLoad</key>", "<false/>", "/Users/d/.ds9/log/sweep-ts.log", "/opt/homebrew/bin:/usr/bin"]) assert.ok(x.includes(part), part);
-  assert.equal(x.split("/Users/d/.ds9/log/sweep-ts.log").length - 1, 2);
+  const x = plist({ program: "/src/ds9/bin/ds9", path: "/opt/homebrew/bin:/usr/bin", log: "/Users/d/.ds9/log/sweep.log", env: {} });
+  for (const part of ["<string>com.ds9.sweep</string>", "<string>/src/ds9/bin/ds9</string>", "<string>sweep</string>", "<integer>3600</integer>", "<key>RunAtLoad</key>", "<false/>", "/Users/d/.ds9/log/sweep.log", "/opt/homebrew/bin:/usr/bin"]) assert.ok(x.includes(part), part);
+  assert.equal(x.split("/Users/d/.ds9/log/sweep.log").length - 1, 2);
 });
 test("values are escaped for XML", () => {
-  const x = plist({ program: "/a&b/<c>/ds9t", path: "/p&q:/x<y>", log: "/l&<>.log", env: { DS9_HOME: "/h&<>" } });
-  for (const part of ["/a&amp;b/&lt;c&gt;/ds9t", "/p&amp;q:/x&lt;y&gt;", "/l&amp;&lt;&gt;.log", "/h&amp;&lt;&gt;"]) assert.ok(x.includes(part), part);
+  const x = plist({ program: "/a&b/<c>/ds9", path: "/p&q:/x<y>", log: "/l&<>.log", env: { DS9_HOME: "/h&<>" } });
+  for (const part of ["/a&amp;b/&lt;c&gt;/ds9", "/p&amp;q:/x&lt;y&gt;", "/l&amp;&lt;&gt;.log", "/h&amp;&lt;&gt;"]) assert.ok(x.includes(part), part);
   assert.equal(/&(?!amp;|lt;|gt;)/.test(x), false);
   assert.equal(x.includes("<c>"), false);
 });
@@ -54,7 +54,7 @@ test("install writes the plist, makes the log folder, and bootstraps", async () 
   assert.equal(job.plistPath, plistFile());
   assert.ok(existsSync(join(home, ".ds9", "log")));
   assert.deepEqual(readdirSync(join(home, "Library", "LaunchAgents")), [`${LABEL}.plist`]);
-  assert.ok(readFileSync(plistFile(), "utf8").includes(join(home, ".ds9", "log", "sweep-ts.log")));
+  assert.ok(readFileSync(plistFile(), "utf8").includes(join(home, ".ds9", "log", "sweep.log")));
   assert.deepEqual(argvs(), [["launchctl", "print", service], ["launchctl", "bootstrap", "gui/501", plistFile()]]);
   assert.deepEqual(job.commands.at(-1), ["launchctl", "bootstrap", "gui/501", plistFile()]);
 });
@@ -85,7 +85,7 @@ test("a dry run writes and runs nothing", async () => {
   const job = await installSweep({ ...deps(), home: fresh, env: { PATH: "/p" } }, { dryRun: true });
   assert.equal(existsSync(fresh), false);
   assert.deepEqual(runner.calls, []);
-  assert.ok(job.plist.includes("<string>com.ds9.sweep-ts</string>"));
+  assert.ok(job.plist.includes("<string>com.ds9.sweep</string>"));
   assert.deepEqual(job.commands.at(-1), ["launchctl", "bootstrap", "gui/501", join(fresh, "Library", "LaunchAgents", `${LABEL}.plist`)]);
   const gone = await uninstallSweep({ runner: runner.run, home: fresh, uid }, { dryRun: true });
   assert.deepEqual(runner.calls, []);

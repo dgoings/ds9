@@ -20,7 +20,7 @@ export interface Io {
   signal?: AbortSignal;
   // For the keychain; spawnRunner unless given.
   runner?: Runner;
-  // For ds9 sweep install and uninstall; the user's home folder, user id, `bin/ds9t` of this checkout and platform unless given.
+  // For ds9 sweep install and uninstall; the user's home folder, user id, `bin/ds9` of this checkout and platform unless given.
   // True when stdout is a terminal, which is when pair colors its QR.
   isTTY?: boolean;
   home?: string; uid?: number; program?: string; platform?: string;

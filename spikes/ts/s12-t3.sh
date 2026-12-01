@@ -4,7 +4,7 @@
 #   s12-t3.sh make | inside | serve | link | restart | to-cloud | to-local | wake | project | clean <environmentId>
 set -eu
 N=ds9-live-t3chk
-DS9="$(cd "$(dirname "$0")/../.." && pwd)/bin/ds9t"
+DS9="$(cd "$(dirname "$0")/../.." && pwd)/bin/ds9"
 T3="${DS9_T3_CLI:-$HOME/.t3/bin/t3}"
 suffix() { tailscale status --json | sed -nE 's/.*"MagicDNSSuffix": *"([^"]+)".*/\1/p' | head -1; }
 U="https://$N.$(suffix)"

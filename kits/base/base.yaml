@@ -2,7 +2,7 @@
 # Base mixin for agent sandboxes. Layer it onto the v3 claude workload (the
 # `claude` shortcut is v2 and drops v3 mixin layers):
 #
-#   sbx create docker.io/docker/sbx-kit-claude:latest <repo> --kit ./kits/ts/base
+#   sbx create docker.io/docker/sbx-kit-claude:latest <repo> --kit ./kits/base
 schemaVersion: "3"
 displayName: DS9 base
 description: >-

@@ -590,7 +590,7 @@ async function sweepJob(p: Parsed, verb: "install" | "uninstall", dryRun: boolea
   const uid = io.uid ?? process.getuid!();
   const opts = dryRun ? { dryRun } : {};
   const job = verb === "install"
-    ? await installSweep({ runner, home, uid, program: io.program ?? fileURLToPath(new URL("../../bin/ds9t", import.meta.url)), env: io.env }, opts)
+    ? await installSweep({ runner, home, uid, program: io.program ?? fileURLToPath(new URL("../../bin/ds9", import.meta.url)), env: io.env }, opts)
     : await uninstallSweep({ runner, home, uid }, opts);
   out(io, p.values, job, sweepJobText(verb, job, dryRun));
   return 0;

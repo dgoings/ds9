@@ -14,7 +14,6 @@ export function slug(text: string): string {
   return s === "" ? "box" : s;
 }
 
-// Five characters: the Python ds9 sweep acts on names that end in -<4 letters or digits>, and leaves these alone.
 function randomSuffix(): string {
   let out = "";
   for (let i = 0; i < 5; i++) out += ALPHABET[Math.floor(Math.random() * ALPHABET.length)];

@@ -403,8 +403,8 @@ test("createDs9 registers the t3 layer after tailnet, and refuses it without tai
   assert.deepEqual(Object.keys(ds9.layers), ["tailnet", "t3"]);
   const kits = ds9.layers["t3"]!.kits!;
   assert.equal(kits.length, 2);
-  assert.match(kits[0]!, /\/kits\/ts\/base$/);
-  assert.match(kits[1]!, /\/kits\/ts\/t3$/);
+  assert.match(kits[0]!, /\/kits\/base$/);
+  assert.match(kits[1]!, /\/kits\/t3$/);
   assert.deepEqual(Object.keys(createDs9({ runner: runner.run, tailnet }).layers), ["tailnet"]);
   assert.throws(() => createDs9({ runner: runner.run, t3: { cli: CLI } }),
     (e: Ds9Error) => e instanceof Ds9Error && e.message === "the t3 layer needs tailnet credentials");

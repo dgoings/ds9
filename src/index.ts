@@ -30,10 +30,10 @@ export interface Ds9Options {
 }
 
 // This package's tailnet kit, from src/ or dist/.
-const TAILNET_KIT = fileURLToPath(new URL("../kits/ts/tailnet", import.meta.url));
+const TAILNET_KIT = fileURLToPath(new URL("../kits/tailnet", import.meta.url));
 // The kits of the T3 layer, the same way.
-const BASE_KIT = fileURLToPath(new URL("../kits/ts/base", import.meta.url));
-const T3_KIT = fileURLToPath(new URL("../kits/ts/t3", import.meta.url));
+const BASE_KIT = fileURLToPath(new URL("../kits/base", import.meta.url));
+const T3_KIT = fileURLToPath(new URL("../kits/t3", import.meta.url));
 
 // One API for the life of the entry, so its token is kept between calls. Undefined while there are no credentials.
 function tailnetApi(options: NonNullable<Ds9Options["tailnet"]>): () => Promise<TailscaleApi | undefined> {

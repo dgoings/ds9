@@ -873,36 +873,36 @@ function jobIo(platform = "darwin"): { io: Io; out: () => string; err: () => str
   const home = mkdtempSync(join(tmpdir(), "ds9-cli-home-"));
   const runner = new FakeRunner([[["launchctl", "print"], { code: 113 }]]);
   const state = { out: "", err: "" };
-  const io: Io = { stdout: s => { state.out += s; }, stderr: s => { state.err += s; }, cwd, env: { PATH: "/p" }, runner: runner.run, home, uid: 501, program: "/src/ds9/bin/ds9t", platform };
+  const io: Io = { stdout: s => { state.out += s; }, stderr: s => { state.err += s; }, cwd, env: { PATH: "/p" }, runner: runner.run, home, uid: 501, program: "/src/ds9/bin/ds9", platform };
   return { io, out: () => state.out, err: () => state.err, runner, home };
 }
 test("ds9 sweep install and uninstall reach the job, and --dry-run prints what would happen", async () => {
   const j = jobIo();
-  const file = join(j.home, "Library", "LaunchAgents", "com.ds9.sweep-ts.plist");
+  const file = join(j.home, "Library", "LaunchAgents", "com.ds9.sweep.plist");
   assert.equal(await main(["sweep", "install", "--dry-run"], j.io), 0);
   assert.equal(existsSync(file), false);
   assert.deepEqual(j.runner.calls, []);
-  assert.match(j.out(), /<string>com\.ds9\.sweep-ts<\/string>/);
+  assert.match(j.out(), /<string>com\.ds9\.sweep<\/string>/);
   assert.match(j.out(), /launchctl bootstrap gui\/501 /);
 
   const real = jobIo();
   assert.equal(await main(["sweep", "install"], real.io), 0);
-  const plistPath = join(real.home, "Library", "LaunchAgents", "com.ds9.sweep-ts.plist");
-  assert.equal(real.out(), `Installed and loaded ${plistPath}. It runs ds9 sweep every hour. The log is ~/.ds9/log/sweep-ts.log\n`);
+  const plistPath = join(real.home, "Library", "LaunchAgents", "com.ds9.sweep.plist");
+  assert.equal(real.out(), `Installed and loaded ${plistPath}. It runs ds9 sweep every hour. The log is ~/.ds9/log/sweep.log\n`);
   assert.ok(existsSync(plistPath));
   assert.ok(real.runner.calls.every(c => c.argv[0] === "launchctl"));
 
   const gone = jobIo();
   mkdirSync(join(gone.home, "Library", "LaunchAgents"), { recursive: true });
-  writeFileSync(join(gone.home, "Library", "LaunchAgents", "com.ds9.sweep-ts.plist"), "x");
+  writeFileSync(join(gone.home, "Library", "LaunchAgents", "com.ds9.sweep.plist"), "x");
   assert.equal(await main(["sweep", "uninstall"], gone.io), 0);
-  assert.equal(gone.out(), `Removed ${join(gone.home, "Library", "LaunchAgents", "com.ds9.sweep-ts.plist")}\n`);
-  assert.equal(existsSync(join(gone.home, "Library", "LaunchAgents", "com.ds9.sweep-ts.plist")), false);
+  assert.equal(gone.out(), `Removed ${join(gone.home, "Library", "LaunchAgents", "com.ds9.sweep.plist")}\n`);
+  assert.equal(existsSync(join(gone.home, "Library", "LaunchAgents", "com.ds9.sweep.plist")), false);
 
   const dry = jobIo();
   assert.equal(await main(["sweep", "uninstall", "--dry-run"], dry.io), 0);
   assert.deepEqual(dry.runner.calls, []);
-  assert.match(dry.out(), /launchctl bootout gui\/501\/com\.ds9\.sweep-ts/);
+  assert.match(dry.out(), /launchctl bootout gui\/501\/com\.ds9\.sweep/);
   for (const x of [j, real, gone, dry]) rmSync(x.home, { recursive: true, force: true });
 });
 test("ds9 sweep install and uninstall --json print the job on one line", async () => {

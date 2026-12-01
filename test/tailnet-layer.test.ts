@@ -35,14 +35,14 @@ beforeEach(() => {
     free: async (host: string) => { apiCalls.push(`free ${host}`); if (fail.free) throw fail.free; return []; },
     mintKey: async () => { apiCalls.push("mintKey"); if (fail.mintKey) throw fail.mintKey; return KEY; },
   } as unknown as TailscaleApi;
-  layer = tailnetLayer({ api: async () => (credentials ? api : undefined), kit: "/kits/ts/tailnet", sleep: async ms => { slept.push(ms); } });
+  layer = tailnetLayer({ api: async () => (credentials ? api : undefined), kit: "/kits/tailnet", sleep: async ms => { slept.push(ms); } });
 });
 
 const execs = () => backend.calls.filter(c => c[0] === "exec");
 const argvs = () => execs().map(c => c[2] as string[]);
 
 test("the layer adds its kit", () => {
-  assert.deepEqual(layer.kits, ["/kits/ts/tailnet"]);
+  assert.deepEqual(layer.kits, ["/kits/tailnet"]);
 });
 
 test("created waits for tailscaled, frees the name, and logs in with the key on stdin only", async () => {

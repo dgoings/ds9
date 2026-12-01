@@ -6,7 +6,7 @@ import { join } from "node:path";
 import type { Box } from "../src/box.ts";
 import { makeDs9, type Ds9, type Layer } from "../src/core.ts";
 import { Ds9Error } from "../src/errors.ts";
-import { LIMITS, makeSweeper, planSweep, PYTHON_WORKER, type SweepState } from "../src/local/sweep.ts";
+import { LIMITS, makeSweeper, planSweep, type SweepState } from "../src/local/sweep.ts";
 import type { Template } from "../src/local/templates.ts";
 import type { BoxInfo, ExecResult, Where } from "../src/types.ts";
 
@@ -143,16 +143,12 @@ test("a moved template with no sandbox is removed after an hour; one in use, a y
   assert.equal(plan({ cloud: [cloudBox("ds9-a-aaaaa", "running", { expires: 5 })], templates: [t] }).actions.length, 1);
   assert.deepEqual(plan({ templates: [template("cloud", t.name, 2)] }).actions.map(a => [a.name, a.where]), [[t.name, "cloud"]]);
 });
-test("names in the Python worker shape, and names that are not ds9's, get no action", () => {
-  assert.equal(PYTHON_WORKER.test("ds9-app-ab12"), true);
-  assert.equal(PYTHON_WORKER.test("ds9-a-aaaaa"), false);
+test("every ds9- name is swept, and names that are not ds9's get no action", () => {
   const s = state({
-    local: [local("ds9-app-ab12", "stopped", 500), local("other-thing", "stopped", 500), local("ds9-idle-wxyz", "running", 9)],
-    cloud: [cloudBox("ds9-cloud-ab12", "running", { expires: 1 })],
-    activity: { "ds9-idle-wxyz": { running: false }, "ds9-cloud-ab12": { running: true } },
-    templates: [template("local", "moved-ds9-app-ab12-93e532cc", 5), template("local", "moved-other-thing-93e532cc", 5)],
+    local: [local("ds9-fix-auth", "stopped", 500), local("other-thing", "stopped", 500)],
+    templates: [template("local", "moved-other-thing-93e532cc", 5)],
   });
-  assert.deepEqual(planSweep(s, now), { actions: [], warnings: [] });
+  assert.deepEqual(planSweep(s, now).actions.map(a => [a.kind, a.name]), [["remove", "ds9-fix-auth"]]);
 });
 test("the order is renewals, stops, removes, sources, templates", () => {
   const s = state({
@@ -183,7 +179,7 @@ let base: string;
 let home: string;
 let lock: string;
 let w: World;
-beforeEach(() => { base = home = mkdtempSync(join(tmpdir(), "ds9-sweep-")); lock = join(home, "sweep-ts.lock"); w = new World(); });
+beforeEach(() => { base = home = mkdtempSync(join(tmpdir(), "ds9-sweep-")); lock = join(home, "sweep.lock"); w = new World(); });
 afterEach(() => rmSync(base, { recursive: true, force: true }));
 
 class World {
@@ -296,7 +292,7 @@ test("the lock's folder is made when it is missing", async () => {
   home = join(home, "a", "b");
   await sweeper()();
   assert.equal(existsSync(home), true);
-  assert.equal(existsSync(join(home, "sweep-ts.lock")), false);
+  assert.equal(existsSync(join(home, "sweep.lock")), false);
 });
 test("a lock left by a dead process is replaced, and the lock is removed after a failure", async () => {
   w.local = [local(NAME, "stopped", 100)];

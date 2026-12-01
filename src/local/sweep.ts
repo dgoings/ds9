@@ -10,8 +10,6 @@ import type { BoxInfo, SweepAction, Where } from "../types.ts";
 import { movedTemplates, removeTemplate, sandboxOf, type Template } from "./templates.ts";
 
 export const LIMITS = { idleStopHours: 4, stoppedMaxAgeHours: 72, leftoverMinAgeHours: 1, renewUnderHours: 2, renewToHours: 8 };
-// The shape of the names the Python `ds9 sweep` owns. DS9's own names end in five characters to stay out of it.
-export const PYTHON_WORKER = /^ds9-[a-z0-9-]+-[a-z0-9]{4}$/;
 
 type Activity = { running: boolean; last?: string } | { unknown: string };
 export interface SweepState {
@@ -23,7 +21,7 @@ export interface SweepState {
 const HOUR = 3_600_000;
 const MINUTE = 60_000;
 const reason = (e: unknown): string => (e instanceof Error ? e.message : String(e));
-const inScope = (name: string): boolean => name.startsWith("ds9-") && !PYTHON_WORKER.test(name);
+const inScope = (name: string): boolean => name.startsWith("ds9-");
 const hours = (ms: number): number => Math.floor(ms / HOUR);
 const other = (where: Where): Where => (where === "local" ? "cloud" : "local");
 
@@ -141,7 +139,7 @@ function takeLock(path: string, pid: number, alive: (pid: number) => boolean): b
 
 export function makeSweeper(deps: { ds9: Ds9; runner: Runner; home: string; now?: () => Date; pid?: number; alive?: (pid: number) => boolean }): Ds9["sweep"] {
   const clock = deps.now ?? (() => new Date());
-  const lockPath = join(deps.home, "sweep-ts.lock");
+  const lockPath = join(deps.home, "sweep.lock");
 
   // Both sides, listed now. A cloud that is set up and can't be listed stops the sweep: without it a move source can't be told
   // from a finished sandbox.

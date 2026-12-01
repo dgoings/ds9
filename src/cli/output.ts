@@ -127,6 +127,6 @@ export function errorJson(e: Ds9Error): string {
 export function sweepJobText(verb: "install" | "uninstall", job: Job, dryRun: boolean): string {
   if (dryRun) return job.plist + job.commands.map(c => c.join(" ") + "\n").join("");
   return verb === "install"
-    ? `Installed and loaded ${job.plistPath}. It runs ds9 sweep every hour. The log is ~/.ds9/log/sweep-ts.log\n`
+    ? `Installed and loaded ${job.plistPath}. It runs ds9 sweep every hour. The log is ~/.ds9/log/sweep.log\n`
     : `Removed ${job.plistPath}\n`;
 }

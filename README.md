@@ -13,8 +13,7 @@ Tailscale and `ds9` live there. Each worker runs its own T3 server on your
 tailnet and is linked to the hub's T3, so you can also open a worker's thread
 from a phone or another laptop.
 
-`ds9` is a Python CLI (`bin/ds9`, standard library only, Python 3.9 or
-newer). Every command works from a terminal and has `--json` for agents. An
+`ds9` is a TypeScript CLI (`bin/ds9`, Node 26). Every command works from a terminal and has `--json` for agents. An
 orchestrator uses it through the `ds9-subagents` skill in `skills/`.
 
 | Command | What it does |
@@ -47,7 +46,7 @@ orchestrator uses it through the `ds9-subagents` skill in `skills/`.
 
 ## The TypeScript version
 
-A TypeScript library and command line (`src/`, `bin/ds9t`) makes sandboxes
+A TypeScript library and command line (`src/`, `bin/ds9`) makes sandboxes
 on the laptop and in Docker's cloud without the hub: `create` (with
 `--tailnet`), `run`, `exec`, `ls`, `stop`, `start`, `rm`, `net` (with `allow`
 and `save`), `agent` (with `status` and `attach`), `move`, `sweep` (with
@@ -58,16 +57,15 @@ Tests: `npm test`; against the real services: `npm run test:live`.
 
 ## Layout
 
-- `bin/ds9` and `ds9/`: the CLI.
-- `kits/harness` and `kits/tailnet`: the base sandbox kits (the T3 runtime
-  and GitHub egress; tailscaled and Tailscale Serve).
+- `bin/ds9` and `src/`: the CLI and the library.
+- `kits/base`, `kits/t3` and `kits/tailnet`: the sandbox kits (GitHub egress;
+  the T3 runtime; tailscaled and Tailscale Serve).
 - `.ds9/`: this repo's own project kit (the `workbook` CLI).
 - `skills/ds9-subagents/`: the orchestrator skill.
-- `launchd/`: the template for the hourly sweep job.
 - `docs/spikes.md`: what was tried and what it showed.
   `docs/superpowers/specs/`: the design.
 
-Tests: `python3 -m unittest discover -s tests -t .`
+Tests: `npm test`.
 
 ## Known limits
 

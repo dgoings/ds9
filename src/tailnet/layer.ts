@@ -1,4 +1,4 @@
-// The tailnet layer: puts a sandbox on the user's Tailscale network, through the kit in kits/ts/tailnet.
+// The tailnet layer: puts a sandbox on the user's Tailscale network, through the kit in kits/tailnet.
 import type { Box } from "../box.ts";
 import type { Layer } from "../core.ts";
 import { Ds9Error } from "../errors.ts";

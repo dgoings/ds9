@@ -57,7 +57,7 @@ check() {
 case ${1:-} in
   baseline)
     NAME=ds9-s4
-    sbx create --name ds9-s4 claude --kit ./kits/harness || exit 1
+    sbx create --name ds9-s4 claude --kit ./kits/base --kit ./kits/t3 || exit 1
     sbx exec ds9-s4 sh -c 'ls /opt/t3 >/dev/null && echo local: t3-ok'
     sbx move ds9-s4 --to cloud --ttl 1h --on-timeout stop -f --name ds9-s4 || exit 1
     sbx --cloud exec ds9-s4 sh -c 'ls /opt/t3 >/dev/null && echo cloud: t3-ok'
@@ -66,7 +66,7 @@ case ${1:-} in
     sbx exec ds9-s4 sh -c 'ls /opt/t3 >/dev/null && echo back: t3-ok'
     ;;
   create)
-    sbx create --name "$NAME" claude --kit ./kits/harness --kit ./kits/tailnet --kit ./spikes/ts/kit-marker
+    sbx create --name "$NAME" claude --kit ./kits/base --kit ./kits/tailnet --kit ./spikes/ts/kit-marker
     ;;
   session)
     ask "${2:-local}" 'Remember the word heliotrope. Reply with ok.'

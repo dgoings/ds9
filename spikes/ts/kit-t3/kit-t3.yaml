@@ -1,6 +1,6 @@
 # syntax=docker/sandbox-kit:3
 # Throwaway copy of the T3 kit the step 4 plan specifies (Task 4), for the
-# live checks of Task 1. The real kit is kits/ts/t3.
+# live checks of Task 1. The real kit is kits/t3.
 schemaVersion: "3"
 displayName: DS9 T3 (spike)
 description: >-
