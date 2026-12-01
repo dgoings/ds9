@@ -1,6 +1,6 @@
 ---
 name: ds9-subagents
-description: Use when a task should run in a DS9 sandbox instead of an ordinary subagent - it needs the project's own environment or isolation from the laptop, it must keep going while the laptop sleeps or is closed, or Dylan asks for a sandbox, the cloud or ds9. Also use when a DS9 sandbox or agent run already exists and needs checking, moving, resuming or removing.
+description: Use when a task should run in a DS9 sandbox instead of an ordinary subagent - it needs the project's own environment or isolation from the laptop, it must keep going while the laptop sleeps or is closed, or Dylan asks for a sandbox, the cloud, ds9, or a sandbox he can watch from T3 or a phone. Also use when a DS9 sandbox or agent run already exists and needs checking, moving, resuming or removing.
 ---
 
 # DS9 sandboxes with a Claude agent
@@ -28,7 +28,7 @@ A cloud run goes on with the laptop closed.
 
 ## The lifecycle
 
-`--cloud` says the sandbox is in the cloud. Give it to `agent`, `agent status`, `agent attach`, `start`, `stop`, `rm`, `exec`, `net` and `serve` for a cloud sandbox, and leave it out for a laptop sandbox.
+`--cloud` says the sandbox is in the cloud. Give it to `agent`, `agent status`, `agent attach`, `start`, `stop`, `rm`, `exec`, `runs`, `logs`, `kill`, `net`, `serve`, `link` and `pair` for a cloud sandbox, and leave it out for a laptop sandbox.
 `--local` names the copy on the laptop, for when both sides have a sandbox of that name, as an error from `move` or `sweep` may say.
 `create` takes `--cloud` to make the sandbox in the cloud. `move` takes `--to cloud` or `--to local`, and no `--cloud`. `ls` and `sweep` take neither.
 Below, `[--cloud]` means: add it for a cloud sandbox.
@@ -65,6 +65,17 @@ Below, `[--cloud]` means: add it for a cloud sandbox.
 6. **Clean up** when the work has landed (see below).
 
 `ds9 ls --json` lists every sandbox on both sides, with `status` and, for the cloud, `expiresAt`.
+
+## Watching from T3 or a phone
+
+When Dylan wants to watch or steer the sandbox from T3 Code or a phone, create it with `--t3`, on the laptop:
+`ds9 create --t3 --repo owner/name --json`. The output has `url`, its T3 address. The sandbox shows up in the T3 Code app.
+A T3 sandbox can't be created in the cloud. To get one there, create it on the laptop and `ds9 move` it.
+For a phone, run `ds9 pair <box>` and give Dylan the QR it prints, to scan. Never give him the URL or the app link: they hold a pairing token, and the app link does not open on a phone.
+Never put the pairing output in a file, an issue or the task text. A pairing works once and expires in 10 minutes. Run `ds9 pair` again for another.
+The link survives a stop, a start and a move. It expires after 30 days, and the hourly sweep renews it while the sandbox runs.
+If T3 says the link has expired, start the sandbox and link it again: `ds9 start <box> [--cloud] --json`, then `ds9 link <box> [--cloud] --json`.
+`ds9 rm` unlinks a T3 sandbox from T3 Code.
 
 ## The Claude token
 
@@ -117,6 +128,8 @@ A sandbox moved to the cloud takes the Docker cloud account's GitHub secret. So 
 2. The output lists them under `interrupted`: `[{"run":"20261128t101500z-a1b2","kind":"agent","sessionId":"..."}]`.
    Read `warnings` too. If one says the Docker cloud account has no GitHub secret, follow "No GitHub secret in the cloud" below.
 3. For each agent run: `ds9 agent <box> --cloud --resume <sessionId> "Go on with the task. You were stopped by a move." --detach --json`.
+   For each plain command (`"kind":"process"`), such as a dev server, start it again: `ds9 exec <box> --cloud --detach --json -- <the command>`.
+   `ds9 runs <box> --cloud --json` lists the runs and their commands. `ds9 logs <box> <run> --cloud --json` reads one's output.
 4. Keep the new `run` id. The sandbox keeps its name in the cloud.
 5. When the run has exited, read its result with `--cloud` and clean up there: `ds9 rm <box> --cloud --json`. Nothing has to move back.
    To move it back for more work on the laptop: `ds9 move <box> --to local --json`. It backs up first, which pushes unsaved work to a branch.

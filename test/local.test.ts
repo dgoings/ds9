@@ -36,8 +36,8 @@ test("a restricted create adds only its hosts", async () => {
 test("a restricted create with no hosts adds no rule", async () => { await backend.create(spec({ network: "restricted" })); assert.equal(fake.calls.length, 1); });
 test("kits make the builder first", async () => {
   setup([[["docker", "buildx", "inspect"], { code: 1 }]]);
-  await backend.create(spec({ kits: ["./kits/harness"] }));
-  assert.deepEqual(argvs(fake).slice(0, 3), ["docker buildx inspect ds9-builder", "docker buildx create --name ds9-builder --driver docker-container", "sbx create --name ds9-a --cpus 4 --memory 8g claude --kit ./kits/harness"]);
+  await backend.create(spec({ kits: ["./kits/base"] }));
+  assert.deepEqual(argvs(fake).slice(0, 3), ["docker buildx inspect ds9-builder", "docker buildx create --name ds9-builder --driver docker-container", "sbx create --name ds9-a --cpus 4 --memory 8g claude --kit ./kits/base"]);
 });
 test("a failed create throws with step create and leaves nothing", async () => {
   setup([[["sbx", "create"], { code: 1, stderr: "no space" }]]);
