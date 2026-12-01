@@ -1952,3 +1952,68 @@ would have removed that template.
 
 Still not tested: a moved sandbox's `gh` while the laptop is asleep, and
 whether a sandbox already in the cloud takes a secret stored later.
+
+## Before the T3 layer (2026-11-30)
+
+Task 1 of the step 4 plan. One sandbox, `ds9-live-t3chk`, made with
+`bin/ds9t create --tailnet --kit spikes/ts/kit-t3 --repo dgoings/ds9`. The
+kit is a throwaway copy of the T3 kit the plan specifies: T3 started on
+`127.0.0.1:3773` with no `--tailscale-serve`. The commands are in
+`spikes/ts/s12-t3.sh`. `sbx` 0.54.1, T3 0.1.13 on the laptop and in the kit.
+
+- **The kits build and start together.** `t3 --version` in the sandbox:
+  `t3 v0.1.13`. The first build failed once on the release download and
+  passed on the retry.
+- **T3 answers inside the sandbox** on `127.0.0.1:3773` with 200.
+- **`ds9 serve <box> 3773` is enough to publish it.** The laptop got 200 from
+  `https://<name>.<suffix>/` about 6 seconds later, and 200 from `/pair`.
+- **The link works over that route.** `t3 pair --label hub-link --ttl 10m` in
+  the sandbox prints a QR and a `Token:` line. `t3 environment link <url>
+  --pairing-code <code> --access full-access` on the laptop exited 0. The
+  list then had one entry with the URL, `status: reachable`, and an
+  `expiresAt` 30 days on. Its keys: `environmentId`, `label`, `urls`,
+  `access`, `linkedAt`, `expiresAt`, `lastReachedAt`, `lastError`, `status`.
+- **A stop and a start keep it.** 200 after 4 seconds, the same
+  `environmentId`, with no second `serve`.
+- **A move to the cloud keeps it.** 200 after 28 seconds, the same
+  `environmentId`, and the T3 project was still there.
+- **A move back to the laptop does not.** The arrival ran none of its kits'
+  startup commands: no `tailscaled`, no T3 server. The move warned
+  `tailscaled in ds9-live-t3chk did not answer within 180 seconds`. The
+  arrival also stops when nothing is attached, so it has lost the kit's
+  long-running capability too. A later start ran no startup command either.
+- **Starting the two daemons by hand brings everything back.**
+  `sudo -n /usr/local/bin/ds9-tailscaled` and `/usr/local/bin/ds9-t3-serve`,
+  each held open by an `sbx exec`. The node came up `Running` with no login,
+  because its state travels inside the image on a move to the laptop. The
+  served port was still set. The laptop got 200, and the link had the same
+  `environmentId`.
+- **`sbx kit add` is not a way round it.** It lists the kit's rules and its
+  storage as new permissions and asks a person at a terminal. `--no-input`
+  and piped input are both refused.
+- **The shapes.** `t3 project add --base-dir /home/agent/.t3 --title ds9
+  /home/agent/workspace` prints `Added project <uuid> (ds9) at
+  /home/agent/workspace.` `t3 thread list --project <id> --json` prints `[]`
+  for a project with no thread. `t3 thread send <thread> -` reads the
+  message from stdin.
+- **The laptop's listings are fast.** `t3 environment list --json` 0.39 s,
+  `tailscale status --json` 0.07 s.
+- **An exec session in the arrival** has the proxy variables, `GH_TOKEN`,
+  `NODE_EXTRA_CA_CERTS` and `WORKSPACE_DIR`. It does not have `DS9_T3_PORT`,
+  `T3CODE_TELEMETRY_ENABLED` or `ANTHROPIC_API_KEY`.
+
+So the T3 kit publishes nothing by itself and `ds9 serve` does it, as the
+plan has it. The new part: a layer starts its own daemon as a run where no
+startup command ran (the plan's Task 3b). This also fixes the tailnet layer
+of step 3, which had the same gap after a move back and was never checked
+live for it.
+
+Not checked: a Python-made worker, because none exists any more. Whether the
+process that holds a run on the laptop keeps Docker's idle clock fresh.
+
+One thing to keep out of every log: the T3 server's own log file holds a
+pairing QR, and so does the output of `t3 pair`.
+
+Removed: the link (`t3 environment unlink`), the sandbox, its tailnet node,
+and the laptop template `moved-ds9-live-t3chk-02bb6bcb`. No cloud template
+was left.
