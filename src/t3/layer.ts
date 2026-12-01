@@ -1,0 +1,219 @@
+// The T3 layer: runs a T3 Code server in a sandbox, serves it on the tailnet, and links it to the laptop's T3 Code.
+import type { Box } from "../box.ts";
+import type { Layer } from "../core.ts";
+import { Ds9Error } from "../errors.ts";
+import type { Runner } from "../proc.ts";
+import { ensureService, serve } from "../tailnet/layer.ts";
+import type { ExecResult } from "../types.ts";
+import { environmentsAt, hasT3, link, NO_T3_CLI, T3_PORT, workerUrl } from "./link.ts";
+import type { T3 } from "./t3.ts";
+
+export const T3_FILE = "/home/agent/.ds9/t3.json"; // { "projectId": "<uuid>" }
+export const RESUME_MESSAGE =
+  "This sandbox just moved from local to cloud. Running processes were stopped; "
+  + "restart anything you need (dev servers, watchers) and carry on where you left off.";
+export const RENEW_WITHIN_DAYS = 7;
+
+const WORKSPACE = "/home/agent/workspace";
+const BASE_DIR = "/home/agent/.t3";
+const SERVER = ["/usr/local/bin/ds9-t3-serve"];
+const ANSWERS = ["curl", "-s", "-o", "/dev/null", "--max-time", "3", `http://127.0.0.1:${T3_PORT}/`];
+const SERVER_ENV = { T3CODE_TELEMETRY_ENABLED: "false" };
+const POLL_EVERY_MS = 3_000;
+const POLL_FOR_MS = 180_000;
+const LIST_LIMIT_MS = 30_000;
+const HOUR_MS = 3_600_000;
+const DAY_MS = 24 * HOUR_MS;
+const ID = /^[0-9a-f-]{36}$/;
+const ADDED = /^Added project ([0-9a-f-]{36}) \(/m;
+// Fixed text: the JSON comes on stdin.
+const SAVE = `mkdir -p /home/agent/.ds9 && cat > ${T3_FILE}.tmp && mv ${T3_FILE}.tmp ${T3_FILE}`;
+
+type Row = Record<string, unknown>;
+const reason = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+const detail = (r: ExecResult): string => r.stderr.trim() || r.stdout.trim() || `exit ${r.exitCode}`;
+const span = (ms: number): string => {
+  const hours = Math.floor(ms / HOUR_MS);
+  return hours >= 24 ? `${Math.floor(hours / 24)}d` : `${hours}h`;
+};
+
+export function t3Layer(deps: {
+  t3: T3; runner: Runner; kits: string[];
+  sleep?: (ms: number) => Promise<void>; now?: () => Date;
+}): Layer {
+  const sleep = deps.sleep ?? ((ms: number) => new Promise<void>(r => setTimeout(r, ms)));
+  const now = deps.now ?? (() => new Date());
+
+  // Asks the URL from the laptop every 3 seconds until it answers 200.
+  async function answering(url: string): Promise<void> {
+    const argv = ["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", "5", `${url}/`];
+    for (let waited = 0; ; waited += POLL_EVERY_MS) {
+      let code = "";
+      try { code = (await deps.runner(argv)).stdout.trim(); } catch { code = ""; }
+      if (code === "200") return;
+      if (waited >= POLL_FOR_MS) {
+        throw new Ds9Error("t3", `timed out after ${POLL_FOR_MS / 1000}s waiting for T3 at ${url}`, { command: argv.join(" ") });
+      }
+      await sleep(POLL_EVERY_MS);
+    }
+  }
+
+  async function projectId(box: Box): Promise<string | undefined> {
+    try {
+      const file: unknown = JSON.parse(new TextDecoder().decode(await box.files.read(T3_FILE)));
+      const id = typeof file === "object" && file !== null ? (file as Row)["projectId"] : undefined;
+      return typeof id === "string" && ID.test(id) ? id : undefined;
+    } catch { return undefined; }
+  }
+
+  // The last part of the clone's origin, without .git. The sandbox's name when there is none.
+  async function title(box: Box): Promise<string> {
+    try {
+      const r = await box.exec(["git", "-C", WORKSPACE, "remote", "get-url", "origin"]);
+      if (r.exitCode === 0) {
+        const last = (r.stdout.trim().replace(/\/+$/, "").split(/[/:]/).pop() ?? "").replace(/\.git$/, "");
+        if (last !== "") return last;
+      }
+    } catch { /* no origin */ }
+    return box.info.name;
+  }
+
+  async function addProject(box: Box): Promise<void> {
+    const name = box.info.name;
+    if ((await box.exec(["test", "-e", `${WORKSPACE}/.git`])).exitCode !== 0) return;
+    if (await projectId(box) !== undefined) return;
+    const argv = ["t3", "project", "add", "--base-dir", BASE_DIR, "--title", await title(box), WORKSPACE];
+    const command = argv.join(" ");
+    const r = await box.exec(argv);
+    if (r.exitCode !== 0) throw new Ds9Error("t3", `t3 project add failed in ${name}: ${detail(r)}`, { command });
+    const id = ADDED.exec(r.stdout)?.[1];
+    if (id === undefined) throw new Ds9Error("t3", "could not read the project id from t3 project add", { command });
+    const w = await box.exec(["sh", "-c", SAVE], { input: JSON.stringify({ projectId: id }) + "\n" });
+    if (w.exitCode !== 0) throw new Ds9Error("t3", `could not write ${T3_FILE} in ${name}: ${detail(w)}`);
+  }
+
+  async function threads(box: Box, id: string): Promise<Row[]> {
+    const argv = ["t3", "thread", "list", "--project", id, "--json"];
+    const command = argv.join(" ");
+    const r = await box.exec(argv, { timeoutMs: LIST_LIMIT_MS });
+    if (r.exitCode !== 0) throw new Ds9Error("t3", `t3 thread list failed in ${box.info.name}: ${detail(r)}`, { command });
+    let parsed: unknown;
+    try { parsed = JSON.parse(r.stdout); } catch { parsed = undefined; }
+    if (!Array.isArray(parsed)) throw new Ds9Error("t3", "t3 thread list --json did not print a list", { command });
+    return parsed.filter((t): t is Row => typeof t === "object" && t !== null);
+  }
+
+  // Starts the T3 server as a run when nothing answers on its port.
+  const keep = (box: Box): Promise<boolean> => ensureService(box, "t3", SERVER, ANSWERS, SERVER_ENV);
+
+  return {
+    kits: deps.kits,
+    needs: ["tailnet"],
+
+    async created(box) {
+      if (!deps.t3.installed()) throw new Ds9Error("t3", NO_T3_CLI(deps.t3.cli));
+      try {
+        const url = await serve(box, T3_PORT);
+        await answering(url);
+        await link(deps, box);
+        await addProject(box);
+      } catch (e) {
+        if (e instanceof Ds9Error && e.step === "t3") throw e;
+        const command = e instanceof Ds9Error ? e.command : undefined;
+        throw new Ds9Error("t3", reason(e), { ...(command === undefined ? {} : { command }), cause: e });
+      }
+      return [];
+    },
+
+    async started(box) {
+      try {
+        if (!(await hasT3(box))) return [];
+        await keep(box);
+      } catch (e) {
+        return [`the T3 server in ${box.info.name} was not started: ${reason(e)}`];
+      }
+      return [];
+    },
+
+    // The move itself worked, so every failure here is a warning.
+    async moved(box) {
+      const name = box.info.name;
+      try {
+        if (!(await hasT3(box))) return [];
+        await keep(box);
+        await answering(await workerUrl(deps.runner, name));
+      } catch (e) {
+        return [`T3 in ${name} did not come back: ${reason(e)}`];
+      }
+      const id = await projectId(box);
+      if (id === undefined) return [];
+      let rows: Row[];
+      try { rows = await threads(box, id); } catch (e) {
+        return [`could not list the threads in ${name} to send the resume message: ${reason(e)}`];
+      }
+      const since = now().getTime() - DAY_MS;
+      const warnings: string[] = [];
+      for (const row of rows) {
+        const threadId = row["threadId"];
+        const updated = typeof row["updatedAt"] === "string" ? Date.parse(row["updatedAt"]) : NaN;
+        if (typeof threadId !== "string" || threadId === "" || row["archived"] || Number.isNaN(updated) || updated < since) continue;
+        try {
+          const r = await box.exec(["t3", "thread", "send", threadId, "-"], { input: RESUME_MESSAGE });
+          if (r.exitCode !== 0) throw new Error(detail(r));
+        } catch (e) {
+          warnings.push(`could not send the resume message to thread ${threadId} in ${name}: ${reason(e)}`);
+        }
+      }
+      return warnings;
+    },
+
+    async removed(info, twin) {
+      if (twin || !deps.t3.installed()) return [];
+      const failed = (why: unknown, id?: string): string =>
+        `couldn't unlink ${info.name} from T3 (${reason(why)}). Unlink it: ${deps.t3.cli} environment unlink${id === undefined ? "" : ` ${id}`}`;
+      let at;
+      try {
+        const url = await workerUrl(deps.runner, info.name);
+        at = environmentsAt(await deps.t3.environments(), url);
+      } catch (e) { return [failed(e)]; }
+      const warnings: string[] = [];
+      for (const e of at) {
+        try { await deps.t3.unlink(e.environmentId); } catch (why) { warnings.push(failed(why, e.environmentId)); }
+      }
+      return warnings;
+    },
+
+    async activity(box) {
+      if (!(await hasT3(box))) return undefined;
+      const id = await projectId(box);
+      if (id === undefined) return undefined;
+      const rows = await threads(box, id);
+      let last: string | undefined;
+      let latest = -Infinity;
+      for (const row of rows) {
+        const at = row["updatedAt"];
+        const t = typeof at === "string" ? Date.parse(at) : NaN;
+        if (typeof at === "string" && !Number.isNaN(t) && t > latest) { latest = t; last = at; }
+      }
+      return { running: rows.some(r => r["status"] === "running"), ...(last === undefined ? {} : { last }) };
+    },
+
+    async upkeep(box, { now: at, dryRun }) {
+      if (!deps.t3.installed() || !(await hasT3(box))) return [];
+      const name = box.info.name;
+      const url = await workerUrl(deps.runner, name);
+      let expires = -Infinity;
+      for (const e of environmentsAt(await deps.t3.environments(), url)) {
+        const t = e.expiresAt === undefined ? NaN : Date.parse(e.expiresAt);
+        if (!Number.isNaN(t) && t > expires) expires = t;
+      }
+      if (expires === -Infinity) return [];
+      const left = expires - at.getTime();
+      if (left > RENEW_WITHIN_DAYS * DAY_MS) return [];
+      const when = left > 0 ? `it expires in ${Math.floor(left / DAY_MS)}d` : `it expired ${span(-left)} ago`;
+      if (dryRun) return [`would renew the T3 link of ${name} (${when})`];
+      await link(deps, box);
+      return [`renewed the T3 link of ${name} (${when})`];
+    },
+  };
+}

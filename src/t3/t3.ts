@@ -13,7 +13,7 @@ export function t3Cli(env: Record<string, string | undefined>, home: string): st
 // The T3 Code CLI on the laptop.
 export class T3 {
   private runner: Runner;
-  private cli: string;
+  readonly cli: string;
   private exists: (path: string) => boolean;
 
   constructor(runner: Runner, cli: string, exists: (path: string) => boolean = existsSync) {

@@ -11,6 +11,9 @@ import { snapshot } from "./snapshot.ts";
 import { makeSweeper } from "./local/sweep.ts";
 import { TailscaleApi, type TailscaleCredentials } from "./tailnet/api.ts";
 import { tailnetLayer } from "./tailnet/layer.ts";
+import { t3Layer } from "./t3/layer.ts";
+import { T3 } from "./t3/t3.ts";
+import { Ds9Error } from "./errors.ts";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,12 +22,17 @@ export interface Ds9Options {
   docker?: { username: string; token: string }; runner?: Runner; cloudApi?: CloudApi;
   // The tailnet layer. The credentials are read only when a layer needs them.
   tailnet?: { credentials: () => Promise<TailscaleCredentials | undefined>; fetch?: typeof fetch };
+  // The T3 layer, with the path of the laptop's T3 CLI. It needs the tailnet layer.
+  t3?: { cli: string };
   // More layers, added after the built-in ones in this order.
   layers?: Record<string, Layer>;
 }
 
 // This package's tailnet kit, from src/ or dist/.
 const TAILNET_KIT = fileURLToPath(new URL("../kits/ts/tailnet", import.meta.url));
+// The kits of the T3 layer, the same way.
+const BASE_KIT = fileURLToPath(new URL("../kits/ts/base", import.meta.url));
+const T3_KIT = fileURLToPath(new URL("../kits/ts/t3", import.meta.url));
 
 // One API for the life of the entry, so its token is kept between calls. Undefined while there are no credentials.
 function tailnetApi(options: NonNullable<Ds9Options["tailnet"]>): () => Promise<TailscaleApi | undefined> {
@@ -51,6 +59,7 @@ export async function machineGitIdentity(runner: Runner): Promise<GitIdentity | 
 }
 
 export function createDs9(options: Ds9Options = {}): Ds9 {
+  if (options.t3 !== undefined && options.tailnet === undefined) throw new Ds9Error("t3", "the t3 layer needs tailnet credentials");
   const runner = options.runner ?? spawnRunner;
   const api = options.cloudApi ?? (options.docker !== undefined ? sdkApi(options.docker) : undefined);
   const local = new SbxBackend(runner);
@@ -71,6 +80,7 @@ export function createDs9(options: Ds9Options = {}): Ds9 {
   });
   const layers: Record<string, Layer> = {
     ...(options.tailnet === undefined ? {} : { tailnet: tailnetLayer({ api: tailnetApi(options.tailnet), kit: TAILNET_KIT }) }),
+    ...(options.t3 === undefined ? {} : { t3: t3Layer({ t3: new T3(runner, options.t3.cli), runner, kits: [BASE_KIT, T3_KIT] }) }),
     ...options.layers,
   };
   const moved = async (box: Box): Promise<string[]> => {
