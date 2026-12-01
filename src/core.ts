@@ -254,7 +254,7 @@ export function makeDs9(deps: Deps): Ds9 {
       const fileAllow = (project?.allow ?? []).map(allowHost);
       const leftOut = repoKits === undefined ? [] : [...new Set(fileAllow.filter(h => isLaptop(h) && !callerAllow.includes(h)))];
       const allow = [...new Set([...fileAllow.filter(h => !leftOut.includes(h)), ...callerAllow])];
-      // The cloud can't build kits, so a repo's are left out there, with a warning.
+      // The cloud can't build kits yet, so a repo's are left out there. Nothing is said: cloud kits are a later plan.
       const skipRepoKits = where === "cloud" && repoKits !== undefined && repoKits.length > 0;
       const kits = [
         ...(repoKits !== undefined ? (skipRepoKits ? [] : repoKits) : (project?.kits ?? []).map(entry =>
@@ -279,7 +279,6 @@ export function makeDs9(deps: Deps): Ds9 {
         const named = project !== undefined && project.kits.length > 0 ? project.kits : repoKits;
         warnings.push(`${options.repo} brought its own kits: ${named.join(", ")}. A kit can add network rules and runs build steps on this laptop.`);
       }
-      if (skipRepoKits) warnings.push("this repo's .ds9/sandbox.json asks for kits, and a cloud create can't take kits yet. Create it on the laptop and move it.");
       const taken = new Set<string>();
       for (const w of ["local", "cloud"] as const) {
         const b = w === "local" ? deps.local : deps.cloud;

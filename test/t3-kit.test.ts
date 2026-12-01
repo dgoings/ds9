@@ -17,9 +17,16 @@ test("the base kit allows GitHub and names no T3", () => {
   }
 });
 
-test("the T3 kit pins its version and its port", () => {
+test("the T3 kit takes the latest T3 by default, and pins its port", () => {
   const yaml = read("kits/t3/t3.yaml");
-  assert.match(yaml, /t3Version:\s*\n\s*default: "0\.1\.13"/);
+  assert.match(yaml, /t3Version:\s*\n\s*default: "latest"/);
+  // A version can still be named, and nothing else gets through to the build.
+  const pattern = new RegExp(/t3Version:[\s\S]*?pattern: '([^']+)'/.exec(yaml)![1]!);
+  for (const v of ["latest", "0.1.13"]) assert.equal(pattern.test(v), true, v);
+  for (const v of ["", "v0.1.13", "0.1", "latest; rm", "main"]) assert.equal(pattern.test(v), false, v);
+  const dockerfile = read("kits/t3/t3.dockerfile");
+  assert.ok(dockerfile.includes("releases/latest"));
+  assert.ok(dockerfile.includes("sha256sum -c"));
   assert.match(yaml, /t3Telemetry:\s*\n\s*default: "false"/);
   assert.match(yaml, /servePort:\s*\n\s*default: "3773"/);
   assert.ok(yaml.includes("T3_VERSION"));

@@ -947,8 +947,10 @@ it (`ds9 pair`). It needs the T3 CLI (see "The T3 CLI") and the Tailscale
 client, because `--t3` brings the tailnet layer with it.
 
 It adds two kits besides the tailnet kit: `kits/base` (GitHub egress, the
-Git identity) and `kits/t3`, which installs T3 Code 0.1.13 and starts the
-T3 server on port 3773 inside the sandbox. The server publishes nothing by
+Git identity) and `kits/t3`, which installs the latest T3 Code and starts the
+T3 server on port 3773 inside the sandbox. "Latest" is the newest release
+when Docker builds the kit. Docker keeps a built kit, so a later T3 release
+arrives only when the kit is built again. The server publishes nothing by
 itself. Once the sandbox is on the tailnet, the create:
 
 1. serves port 3773, as `ds9 serve` does;
@@ -1102,9 +1104,9 @@ not trust it:
   them. A kit can add network rules, and its build steps run on the
   laptop's Docker when the sandbox is made, so read a repo's kits before
   you clone it.
-- In the cloud its kits are left out, with a warning, since a cloud create
-  can't take kits yet. They are checked but not fetched. Its `network` and
-  `allow` still apply.
+- In the cloud its kits are left out, since a cloud create can't take kits
+  yet. Nothing is said about it. They are checked but not fetched. Its
+  `network` and `allow` still apply.
 
 A restricted clone always gets `github.com:443`, so the clone works.
 

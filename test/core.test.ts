@@ -114,13 +114,13 @@ test("a caller's --restricted and --allow win over the repo's", async () => {
   const spec = createSpec(local);
   assert.equal(spec.network, "restricted"); assert.deepEqual(spec.allow, ["example.org:443", "github.com:443"]);
 });
-test("a cloud clone applies the network and warns about the kits", async () => {
+test("a cloud clone applies the network and leaves the kits out", async () => {
   const box = await makeDs9(repoDeps(restrictedRepo)).create({ where: "cloud", name: "ds9-a", repo: "a/b" });
   const spec = createSpec(cloud);
   assert.deepEqual(spec.kits, []);
   assert.equal(spec.network, "restricted"); assert.deepEqual(spec.allow, ["pypi.org:443", "github.com:443"]);
-  assert.deepEqual(box.warnings.filter(w => w.includes("sandbox.json")),
-    ["this repo's .ds9/sandbox.json asks for kits, and a cloud create can't take kits yet. Create it on the laptop and move it."]);
+  // Nothing is said about the kits a cloud create leaves out.
+  assert.deepEqual(box.warnings.filter(w => w.includes("sandbox.json") || w.includes("kits")), []);
   const plain = { project: { kits: [], network: "restricted" as const, allow: [] }, kits: [] };
   assert.equal((await makeDs9(repoDeps(plain)).create({ where: "cloud", name: "ds9-b", repo: "a/b" })).warnings.some(w => w.includes("sandbox.json")), false);
 });
@@ -211,7 +211,7 @@ test("a cloud clone through createDs9 fetches no kit", async () => {
     const box = await createDs9({ runner: fake.run, cloudApi: new FakeCloudApi() }).create({ where: "cloud", name: "ds9-a", repo: "a/b" });
     assert.equal(fake.calls.some(c => c.argv.join(" ").includes("commits/")), false);
     assert.equal(fake.calls.some(c => c.argv[0] === "git" && (c.argv[1] === "init" || c.argv[1] === "-C")), false);
-    assert.ok(box.warnings.some(w => w.includes("asks for kits")));
+    assert.equal(box.warnings.some(w => w.includes("kits")), false);
   } finally {
     if (before === undefined) delete process.env.DS9_HOME; else process.env.DS9_HOME = before;
     rmSync(home, { recursive: true, force: true });

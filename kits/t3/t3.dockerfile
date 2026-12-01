@@ -12,9 +12,15 @@ RUN case "$TARGETARCH" in \
 # downloads), so `t3 serve` / `t3 pair` work without npm or a first-run
 # download. Stock linux-arm64 builds run on 16 KiB page kernels since v0.1.4.
 WORKDIR /tmp/t3
+# "latest" is looked up here, from where GitHub's releases/latest redirects.
 RUN case "$TARGETARCH" in amd64) arch=x64 ;; arm64) arch=arm64 ;; esac \
- && base="https://github.com/pingdotgg/t3code/releases/download/v${T3_VERSION}" \
- && archive="t3-${T3_VERSION}-linux-${arch}.tar.gz" \
+ && version="${T3_VERSION}" \
+ && if [ "$version" = latest ]; then \
+      version="$(curl -fsSI https://github.com/pingdotgg/t3code/releases/latest | tr -d '\r' | sed -n 's|^[Ll]ocation: .*/tag/v\([0-9][0-9.]*\)$|\1|p')"; \
+    fi \
+ && case "$version" in ''|*[!0-9.]*) echo "could not find the latest T3 release" >&2; exit 1 ;; esac \
+ && base="https://github.com/pingdotgg/t3code/releases/download/v${version}" \
+ && archive="t3-${version}-linux-${arch}.tar.gz" \
  && curl -fsSLO "$base/$archive" \
  && curl -fsSLO "$base/SHA256SUMS" \
  && grep " \*\{0,1\}${archive}\$" SHA256SUMS | sha256sum -c - \

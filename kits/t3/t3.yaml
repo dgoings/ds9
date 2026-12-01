@@ -10,9 +10,9 @@ kind: mixin
 
 args:
   t3Version:
-    default: "0.1.13"
-    pattern: '^[0-9]+\.[0-9]+\.[0-9]+$'
-    description: T3 Code release whose runtime is installed at /opt/t3
+    default: "latest"
+    pattern: '^(latest|[0-9]+\.[0-9]+\.[0-9]+)$'
+    description: T3 Code release whose runtime is installed at /opt/t3. "latest" is the newest release when the kit is built.
     buildArg: T3_VERSION
   t3Telemetry:
     default: "false"
