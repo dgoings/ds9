@@ -54,10 +54,10 @@ What waits for the next plan, and what to know until then:
   process is killed, or the laptop sleeps, the sandbox stops about 30 seconds
   later and the run reads `lost`. A cloud run goes on with the laptop closed.
   See "Runs".
-- **A sandbox moved to the cloud can't push.** No secret travels with a
-  move, so it has no GitHub secret there. Bring it back with
-  `ds9 move <box> --to local --no-backup`, or make a sandbox that must push
-  from the cloud with `ds9 create --cloud --secret github`. See `ds9 move`.
+- **A cloud sandbox can push when the Docker cloud account has a GitHub
+  secret.** A sandbox moved to the cloud takes the secret from the account
+  by itself. A sandbox made there needs `--secret github`. With no GitHub
+  secret in the account, neither can push. See "The GitHub secret".
 - **The tailnet layer is for a sandbox made on the laptop.** A cloud create
   can't take its kit yet. Make the sandbox on the laptop and move it.
 - **No command starts a long process.** `ds9 agent` starts an agent run.
@@ -140,6 +140,27 @@ ds9 agent: sbx has a stored Claude sign-in, and it would be sent in place of you
 Run that `sbx secret rm anthropic` yourself if you want the token used; DS9
 never changes `sbx`'s secrets. A cloud run is not checked.
 
+## The GitHub secret
+
+A cloud sandbox is signed in to GitHub by a secret stored in the Docker
+cloud account. One command stores it:
+
+```fish
+gh auth token | sbx --cloud secret set github
+```
+
+You run it once. DS9 never stores a secret and never reads its value. The
+secret shows in the account as `docker-sbx:github`. The token is the one
+`gh` holds, so it reaches every repo you can reach.
+
+A sandbox moved to the cloud takes the secret by itself. A sandbox made in
+the cloud takes it only with `ds9 create --cloud --secret github`. With no
+GitHub secret in the account, no cloud sandbox can push.
+
+**Do not store a Claude sign-in the same way.** Do not run `sbx secret set
+anthropic` or `sbx --cloud secret set anthropic`. A stored Claude sign-in is
+sent in place of the token (see "The Claude token").
+
 ## The Tailscale client
 
 `ds9 create --tailnet` needs a Tailscale OAuth client. DS9 looks for it in
@@ -201,8 +222,12 @@ the nearest folder above it, up to the top of the checkout (the folder with
 `.git`). A `./` kit in it is found from the folder that holds `.ds9`. Outside a
 checkout only `DIR` is looked at.
 
-`--secret NAME` attaches a secret already stored in the Docker account, by its
-name; DS9 never sees its value. A secret can only be attached at create. In the
+`--secret NAME` attaches a secret already stored in the Docker account. DS9
+never sees its value. `NAME` matches a stored secret by its name, or by the
+service it is for, so `--secret github` finds `docker-sbx:github`. When two
+secrets are for the service, name one. When the account has no GitHub secret,
+the create fails and gives the command that stores one (see "The GitHub
+secret"). A secret can only be attached at create. In the
 cloud, a private `--repo` clone needs `--secret github`, and so does the push
 `ds9 rm` makes there to back up the work. Without it that push fails, `rm`
 stops, and only `--force`, which loses the work, removes the sandbox.
@@ -517,14 +542,30 @@ it again. A sandbox made with `--tailnet` logs in to the tailnet again and
 serves its saved port again.
 
 **What does not travel: the secrets.** `sbx move` carries no secret and has
-no flag to attach one. A sandbox on the laptop has the laptop's GitHub
-sign-in; one that reached the cloud by a move has no GitHub secret, so
-`gh` and `git push` fail there. So the agent there can commit but can't push
-or open a pull request, `ds9 rm --cloud` can't back it up, and neither can
-the backup before `ds9 move --to local`. To bring such a sandbox back, run
-`ds9 move <box> --to local --no-backup`: the files travel with the sandbox,
-and the laptop copy can push. A sandbox that must push from the cloud is
-made there with `ds9 create --cloud --secret github`.
+no flag to attach one. The arrival takes the secrets of the side it lands
+on. A sandbox on the laptop has the laptop's GitHub sign-in. A sandbox that
+arrives in the cloud takes the secrets stored in the Docker cloud account
+(see "The GitHub secret").
+
+With a GitHub secret in the cloud account, a moved sandbox can push. So can
+the backup `ds9 rm --cloud` makes, and the backup before `ds9 move --to
+local`.
+
+With none, the move warns:
+
+```
+the Docker cloud account has no GitHub secret, so ds9-demo can't push from the cloud. Store one for the next move: gh auth token | sbx --cloud secret set github
+```
+
+The agent there can then commit but can't push or open a pull request, and
+neither backup can push. The way back is `ds9 move <box> --to local
+--no-backup`: the files travel with the sandbox, and the laptop copy can
+push. If the list of secrets can't be read, the move goes on and says
+nothing about it.
+
+Storing the secret after the move may not help that sandbox. Whether a
+sandbox already in the cloud takes a secret stored later was not tested. To
+be sure, move it back with `--no-backup` and move it to the cloud again.
 
 **What stops.** Every run in the sandbox. The move lists the runs that were
 going under `interrupted`, and they read `lost` after the move. For each
@@ -553,10 +594,11 @@ stopped sandbox is started for that, even when the far side has a copy of
 its name. Files outside a checkout are no refusal here: they travel. A
 failed backup moves nothing, and says `Nothing was moved. Fix that and
 retry, or run the move with --no-backup: the files travel with the
-sandbox.`; from the cloud it first says that a sandbox moved there has no
-GitHub secret. Then the rules are read,
+sandbox.` From the cloud it first says that a cloud sandbox can push only
+when the Docker cloud account has a GitHub secret. Then the rules are read,
 the sessions packed, `sbx move` run (with a 30 minute limit), the arrival
-found and started, the sessions checked, the rules put back. Last, the copy
+found and started, the cloud account's secrets checked on a move to the
+cloud, the sessions checked, the rules put back. Last, the copy
 it left is removed, and so are the templates `moved-<name>-<hash>` that
 earlier moves of this sandbox left on that side.
 

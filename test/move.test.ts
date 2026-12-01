@@ -438,6 +438,53 @@ test("the after hook runs on the arrival, after the rules and before the source 
   assert.equal(order.includes("local.remove"), false);
 });
 
+const NO_GITHUB = "the Docker cloud account has no GitHub secret, so ds9-a can't push from the cloud. Store one for the next move: gh auth token | sbx --cloud secret set github";
+test("a move to the cloud reads the account's secrets once the arrival runs, and warns when none is for GitHub", async () => {
+  cloud.secretNames = async () => ["docker", "github", "docker-sbx:github"];
+  let moved = await setUp("local").move({ to: "cloud" });
+  assert.deepEqual(order.slice(6, 10), ["sbx move", "cloud.list", "cloud.secretNames", "settle"]);
+  assert.deepEqual(moved.report.warnings, []);
+
+  for (const names of [["github"], ["docker-sbx:github"]]) {
+    fresh();
+    cloud.secretNames = async () => names;
+    moved = await setUp("local").move({ to: "cloud" });
+    assert.deepEqual(moved.report.warnings, [], names.join());
+  }
+
+  for (const names of [[], ["docker"]]) {
+    fresh();
+    cloud.secretNames = async () => names;
+    moved = await setUp("local").move({ to: "cloud" });
+    assert.deepEqual(moved.report.warnings, [NO_GITHUB], names.join());
+    assert.equal(moved.info.where, "cloud");
+    assert.deepEqual(local.boxes, []);
+  }
+});
+test("secrets that can't be read add no warning and never fail the move", async () => {
+  cloud.secretNames = async () => { throw new Error("401 unauthorized"); };
+  const { info, report } = await setUp("local").move({ to: "cloud" });
+  assert.ok(order.includes("cloud.secretNames"));
+  assert.deepEqual(report.warnings, []);
+  assert.equal(info.where, "cloud");
+  assert.deepEqual(local.boxes, []);
+  assert.equal(cloud.calls.some(c => c[0] === "stop"), false);
+});
+test("a cloud that can't name its secrets gives no warning, and a move to the laptop never asks", async () => {
+  assert.equal(cloud.secretNames, undefined);
+  const there = await setUp("local").move({ to: "cloud" });
+  assert.deepEqual(there.report.warnings, []);
+
+  fresh();
+  const asked: string[] = [];
+  cloud.secretNames = async () => { asked.push("cloud"); return []; };
+  local.secretNames = async () => { asked.push("local"); return []; };
+  const back = await setUp("cloud").move({ to: "local" });
+  assert.deepEqual(asked, []);
+  assert.deepEqual(back.report.warnings, []);
+  assert.equal(back.info.where, "local");
+});
+
 // The sweep removes a stopped, older copy whose twin runs. After a failed step the source is that copy, so the arrival is
 // stopped too, and the sweep leaves both.
 test("a step that fails after the arrival was found stops the arrival, and the error keeps its cause", async () => {

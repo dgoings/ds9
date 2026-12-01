@@ -545,11 +545,32 @@ cloudTest("move: a run going across a move reads lost, and the report lists it",
     assert.deepEqual(await (await arrived.process(run.id)).state(), { state: "lost" });
     assert.deepEqual(await (await full().get(name, "cloud")).process(run.id).then(p => p.state()), { state: "lost" });
     await settleOn(name, "cloud");
+    // The arrival takes the cloud account's GitHub secret. With none in the account, the move says so. Only the exit code is read.
+    const gh = await arrived.exec(["gh", "auth", "status"]);
+    const warned = report.warnings.some(w => w.includes("no GitHub secret"));
+    assert.equal(gh.exitCode === 0, !warned, `gh auth status exited ${gh.exitCode} in the cloud, and the move ${warned ? "warned" : "did not warn"} about a GitHub secret`);
   } finally {
     await cleanUpMove(name);
   }
   assert.deepEqual(await templatesOf(name), [], `a move template of ${name} is left`);
 }, 15 * MINUTE);
+
+cloudTest("cloud: a sandbox made with --secret github is signed in to GitHub", async () => {
+  const name = liveName();
+  let box: Box | undefined;
+  try {
+    try {
+      box = await full().create({ where: "cloud", name, ttl: "1h", secrets: ["github"] });
+    } catch (e) {
+      if (e instanceof Ds9Error && e.message.includes("no secret named github")) throw new Skip("the Docker cloud account has no GitHub secret");
+      throw e;
+    }
+    // Only the exit code is read: the output names the account.
+    assert.equal((await box.exec(["gh", "auth", "status"])).exitCode, 0, "gh is not signed in");
+  } finally {
+    if (box !== undefined) await box.remove({ force: true }).catch(e => console.error(`could not remove ${name}: ${(e as Error).message}`));
+  }
+}, 10 * MINUTE);
 
 localTest("sweep: a dry run leaves a running sandbox alone", async () => {
   await withBox(full(), { where: "local" }, async box => {

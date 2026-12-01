@@ -1,12 +1,12 @@
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { CloudBackend } from "../src/cloud/backend.ts";
+import { CloudBackend, pickSecret } from "../src/cloud/backend.ts";
 import type { CloudCreate, CloudSandbox } from "../src/cloud/api.ts";
 import { Ds9Error } from "../src/errors.ts";
 import type { CreateSpec } from "../src/types.ts";
 import { FakeCloudApi, FakeRunner } from "./fakes.ts";
 import { createDs9 } from "../src/index.ts";
-import { effectiveMode, isoTime, launchOptions, serverMessage } from "../src/cloud/sdk.ts";
+import { effectiveMode, isoTime, launchOptions, secretRow, serverMessage } from "../src/cloud/sdk.ts";
 
 const spec = (over: Partial<CreateSpec>): CreateSpec => ({
   name: "ds9-a", base: "claude", kits: [], cpus: 4, memoryGb: 8, ttlMs: 28_800_000, onTimeout: "stop", arch: "arm64",
@@ -50,6 +50,47 @@ test("secrets resolve by display name, and a missing one stops the create", asyn
   const before = api.calls.length;
   await assert.rejects(backend.create(spec({ name: "ds9-b", secrets: ["nope"] })), (e: Ds9Error) => e.step === "create" && /nope/.test(e.message));
   assert.deepEqual(api.calls.slice(before).map(c => c[0]), ["secrets"]);
+});
+test("a secret is found by its service type when no display name matches", async () => {
+  api.secretList = [{ id: "secrets/s0", displayName: "docker" }, { id: "secrets/s1", displayName: "docker-sbx:github", serviceType: "github" }];
+  await backend.create(spec({ secrets: ["github"] }));
+  assert.deepEqual((api.calls.at(-1)![1] as CloudCreate).secretIds, ["secrets/s1"]);
+});
+test("a display name wins over another secret's service type", async () => {
+  api.secretList = [{ id: "secrets/s1", displayName: "docker-sbx:github", serviceType: "github" }, { id: "secrets/s2", displayName: "github", serviceType: "other" }];
+  await backend.create(spec({ secrets: ["github"] }));
+  assert.deepEqual((api.calls.at(-1)![1] as CloudCreate).secretIds, ["secrets/s2"]);
+});
+test("two secrets for one service are refused with both names", async () => {
+  api.secretList = [{ id: "secrets/s1", displayName: "docker-sbx:github", serviceType: "github" }, { id: "secrets/s2", displayName: "work", serviceType: "github" }];
+  await assert.rejects(backend.create(spec({ secrets: ["github"] })), (e: Ds9Error) => e.step === "create" &&
+    e.message === "2 secrets in the Docker account are for github: docker-sbx:github, work. Give one by its name.");
+  assert.equal(api.calls.some(c => c[0] === "create"), false);
+  await backend.create(spec({ secrets: ["work"] }));
+  assert.deepEqual((api.calls.at(-1)![1] as CloudCreate).secretIds, ["secrets/s2"]);
+});
+test("no secret for github gives the command that stores one, and any other name the plain text", async () => {
+  api.secretList = [{ id: "secrets/s0", displayName: "docker" }];
+  await assert.rejects(backend.create(spec({ secrets: ["github"] })), (e: Ds9Error) => e.step === "create" &&
+    e.message === "no secret named github in the Docker account. Store one: gh auth token | sbx --cloud secret set github");
+  await assert.rejects(backend.create(spec({ secrets: ["nope"] })), (e: Ds9Error) => e.step === "create" &&
+    e.message === "no secret named nope in the Docker account");
+  assert.equal(api.calls.some(c => c[0] === "create"), false);
+});
+test("pickSecret gives the id and the display name of the one it matched", () => {
+  const known = [{ id: "secrets/s0", displayName: "docker" }, { id: "secrets/s1", displayName: "docker-sbx:github", serviceType: "github" }];
+  assert.deepEqual(pickSecret(known, "github"), { id: "secrets/s1", displayName: "docker-sbx:github" });
+  assert.deepEqual(pickSecret(known, "docker"), { id: "secrets/s0", displayName: "docker" });
+});
+test("secretNames gives the service types and display names of the stored secrets, each once", async () => {
+  assert.deepEqual(await backend.secretNames(), []);
+  api.secretList = [
+    { id: "secrets/s0", displayName: "docker" }, { id: "secrets/s1", displayName: "docker-sbx:github", serviceType: "github" },
+    { id: "secrets/s2", displayName: "github", serviceType: "github" },
+  ];
+  assert.deepEqual(await backend.secretNames(), ["docker", "docker-sbx:github", "github"]);
+  api.fail.secrets = new Error("401 unauthorized");
+  await assert.rejects(backend.secretNames(), (e: Ds9Error) => e instanceof Ds9Error && e.step === "secrets" && /401 unauthorized/.test(e.message));
 });
 test("an API failure in create is a Ds9Error with step create", async () => {
   api.fail.create = new Error("NOT_ENTITLED");
@@ -115,6 +156,11 @@ test("an unreadable rule list changes nothing on the restart route either", asyn
   api.fail.allowed = new Error("503");
   await assert.rejects(backend.allow("ds9-a", ["pypi.org:443"], { restart: true }), (e: Ds9Error) => e.step === "allow" && /can't read ds9-a's network rules \(503\), so nothing was changed/.test(e.message));
   assert.equal(api.calls.some(c => ["setPolicyHosts", "stop", "start"].includes(c[0])), false);
+});
+test("secretRow keeps a secret's service type, and leaves it out when it is missing or empty", () => {
+  assert.deepEqual(secretRow({ name: "secrets/s1", displayName: "docker-sbx:github", serviceType: "github" }), { id: "secrets/s1", displayName: "docker-sbx:github", serviceType: "github" });
+  assert.deepEqual(secretRow({ name: "secrets/s0", displayName: "docker" }), { id: "secrets/s0", displayName: "docker" });
+  assert.deepEqual(secretRow({ name: "secrets/s2", serviceType: "" }), { id: "secrets/s2", displayName: "" });
 });
 test("isoTime writes a Date as ISO text and anything else as a string", () => {
   assert.equal(isoTime(new Date("2026-11-27T15:00:00Z")), "2026-11-27T15:00:00.000Z");

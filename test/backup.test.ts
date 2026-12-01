@@ -406,13 +406,13 @@ test("a backup for a move names the move, takes loose files in its stride, and s
   assert.equal(removed(), false);
 });
 
-test("a backup in the cloud for a move back says a moved sandbox can't push from there", async () => {
+test("a backup in the cloud for a move back says a cloud sandbox needs a GitHub secret to push", async () => {
   const cloud = new FakeBackend("cloud");
   cloud.boxes = [{ name: "ds9-a", where: "cloud", id: "sandboxes/ds9-a", status: "running" }];
   const box = await makeDs9({ cloud }).get("ds9-a", "cloud");
   cloud.execAnswers = [{ exitCode: 0, stdout: `${REPO}\n`, stderr: "" }, { exitCode: 1, stdout: "", stderr: "fatal: not a git repository" }];
   await assert.rejects(backUp(box, { move: "local" }), (e: Ds9Error) => e.step === "backup" && e.message ===
-    `git worktree failed in ${REPO}: fatal: not a git repository. A sandbox that was moved to the cloud has no GitHub secret, so it can't push from there. ` +
+    `git worktree failed in ${REPO}: fatal: not a git repository. A cloud sandbox can push only when the Docker cloud account has a GitHub secret (gh auth token | sbx --cloud secret set github). ` +
     "Nothing was moved. Fix that and retry, or run the move with --no-backup: the files travel with the sandbox.");
 });
 // The state the fakes never built: a stopped laptop copy with a cloud copy of the same name. `ds9 rm --local` chose the laptop

@@ -1,5 +1,5 @@
 import type { ProcOptions, RunResult, Runner } from "../src/proc.ts";
-import type { CloudApi, CloudCreate, CloudSandbox } from "../src/cloud/api.ts";
+import type { CloudApi, CloudCreate, CloudSandbox, CloudSecret } from "../src/cloud/api.ts";
 import type { Backend, BoxInfo, CreateSpec, ExecOptions, ExecResult, Network, NetworkLog, Rules, SpawnOptions, Where } from "../src/types.ts";
 
 export type FakeAnswer = Partial<RunResult> | ((argv: string[], opts?: ProcOptions) => Partial<RunResult>);
@@ -32,7 +32,7 @@ export class FakeCloudApi implements CloudApi {
   modes: Record<string, string> = {};
   defaultMode = "allowAll";
   log: { resource: string; decision: string; count: number; reason?: string }[] = [];
-  secretList: { id: string; displayName: string }[] = [];
+  secretList: CloudSecret[] = [];
   policy: { policyId: string; hosts: string[] } | undefined = undefined;
   allowedHosts: string[] | undefined = [];
 
@@ -74,7 +74,7 @@ export class FakeCloudApi implements CloudApi {
     return this.modes[id] ?? this.defaultMode;
   }
   async policyLog(id: string): Promise<{ resource: string; decision: string; count: number; reason?: string }[]> { this.note("policyLog", id); return [...this.log]; }
-  async secrets(): Promise<{ id: string; displayName: string }[]> { this.note("secrets"); return [...this.secretList]; }
+  async secrets(): Promise<CloudSecret[]> { this.note("secrets"); return [...this.secretList]; }
   async sandboxPolicy(id: string): Promise<{ policyId: string; hosts: string[] } | undefined> { this.note("sandboxPolicy", id); return this.policy; }
   async setPolicyHosts(policyId: string, hosts: string[]): Promise<void> { this.note("setPolicyHosts", policyId, hosts); }
 
@@ -94,6 +94,7 @@ export class FakeBackend implements Backend {
   createNetwork: Network | undefined = undefined;
   execAnswers: (ExecResult | Error)[] = [];
   ruleSet: Rules | undefined = undefined;
+  secretNames?: () => Promise<string[]>; // set by a test: only the cloud's real backend has it
 
   private holds: { method: keyof Backend; when: (args: unknown[]) => boolean; arrived: () => void; gate: Promise<Error | undefined> }[] = [];
 

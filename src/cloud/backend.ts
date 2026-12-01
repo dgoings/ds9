@@ -1,7 +1,7 @@
 import { Ds9Error } from "../errors.ts";
 import { mergeEntries } from "../netlog.ts";
 import type { Backend, BoxInfo, CreateSpec, ExecOptions, ExecResult, Network, NetworkLog, Rules, SpawnOptions } from "../types.ts";
-import type { CloudApi, CloudCreate, CloudSandbox } from "./api.ts";
+import type { CloudApi, CloudCreate, CloudSandbox, CloudSecret } from "./api.ts";
 
 const status = (s: string): BoxInfo["status"] => (s === "running" || s === "stopped" || s === "stopping" ? s : "other");
 const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
@@ -11,6 +11,23 @@ async function call<T>(step: string, what: string, fn: () => Promise<T>): Promis
     if (e instanceof Ds9Error) throw e;
     throw new Ds9Error(step, `${what} failed: ${message(e)}`, { cause: e });
   }
+}
+
+// The stored secret a name stands for: the one with that display name, or else the one for that service.
+// `sbx --cloud secret set github` stores "docker-sbx:github" with the service type "github" (docs/spikes.md, 2026-11-29).
+export function pickSecret(known: CloudSecret[], name: string): { id: string; displayName: string } {
+  const named = known.find(s => s.displayName === name);
+  const hits = named !== undefined ? [named] : known.filter(s => s.serviceType === name);
+  if (hits.length > 1) {
+    throw new Ds9Error("create", `${hits.length} secrets in the Docker account are for ${name}: ${hits.map(s => s.displayName).join(", ")}. Give one by its name.`);
+  }
+  const found = hits[0];
+  if (found === undefined) {
+    throw new Ds9Error("create", name === "github"
+      ? `no secret named ${name} in the Docker account. Store one: gh auth token | sbx --cloud secret set github`
+      : `no secret named ${name} in the Docker account`);
+  }
+  return { id: found.id, displayName: found.displayName };
 }
 
 // An exec with stdin, through sbx: the API's run takes none.
@@ -39,11 +56,7 @@ export class CloudBackend implements Backend {
     let secretIds: string[] = [];
     if (spec.secrets.length > 0) {
       const known = await call("create", "listing secrets", () => this.api.secrets());
-      secretIds = spec.secrets.map(name => {
-        const found = known.find(s => s.displayName === name);
-        if (found === undefined) throw new Ds9Error("create", `no secret named ${name} in the Docker account`);
-        return found.id;
-      });
+      secretIds = spec.secrets.map(name => pickSecret(known, name).id);
     }
     const input: CloudCreate = {
       displayName: spec.name, cpus: spec.cpus, memoryMib: spec.memoryGb * 1024,
@@ -75,6 +88,12 @@ export class CloudBackend implements Backend {
       if (mode !== undefined) box.network = mode;
     }
     return box;
+  }
+
+  // What the account's stored secrets are called and what they are for. A sandbox that arrives by a move takes these.
+  async secretNames(): Promise<string[]> {
+    const known = await call("secrets", "listing secrets", () => this.api.secrets());
+    return [...new Set(known.flatMap(s => [s.displayName, s.serviceType]).filter((n): n is string => n !== undefined && n !== ""))];
   }
 
   private async mode(id: string): Promise<Network | undefined> {
