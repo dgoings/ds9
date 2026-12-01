@@ -321,8 +321,10 @@ a usage error here (`--timeout is for a command ds9 waits for`). Use this
 for a dev server, a watcher, or anything `ds9 serve` should publish.
 
 On the laptop the run is held by a process on the laptop, as an agent run
-is. A cloud run goes on with the laptop closed. A long process does not
-renew a cloud sandbox's time limit.
+is. A cloud run goes on with the laptop closed. Starting a long process
+renews nothing. While it runs, the hourly sweep renews a cloud sandbox's
+time limit, as for any run going (see `ds9 sweep`). So a cloud dev server
+keeps costing money until you kill it or the 24-hour ceiling is reached.
 
 ### `ds9 runs <box>`
 
@@ -813,8 +815,10 @@ Before each action it lists both sides again, and skips the action when the
 sandbox is gone or its status changed. One failed action does not stop the
 rest.
 
-A service run (see "Runs") is not counted as a run going, so a laptop
-sandbox that only keeps its daemons is still stopped when idle. In a T3
+A service run (see "Runs") is not counted as a run going, so the intent is
+that a laptop sandbox that only keeps its daemons is still stopped when idle.
+This was not measured: the idle test uses `sbx`'s last-use clock, and nobody
+checked whether the process that holds a service run keeps that clock fresh. In a T3
 sandbox a thread that is running counts as a run going, and the newest
 change to a thread counts as activity.
 
@@ -967,7 +971,7 @@ T3: https://ds9-hello-world-k3x9q.tail1234.ts.net
 {"name":"ds9-hello-world-k3x9q","where":"local","network":"open","warnings":[],"url":"https://ds9-hello-world-k3x9q.tail1234.ts.net"}
 ```
 
-**Only on the laptop.** With `--cloud` it is refused: `the tailnet layer
+**Only on the laptop.** With `--cloud` it is refused: `the t3 layer
 needs a kit, and a cloud create can't take kits yet. Create it on the laptop
 and move it: ds9 move <name> --to cloud`. A T3 sandbox gets to the cloud by
 `ds9 move`.
@@ -1172,7 +1176,11 @@ things renew it:
   the job does this every hour, so a sandbox gets two tries before its limit.
   The job needs the laptop awake: with the laptop closed, nothing renews it.
 
-A long process (`ds9 exec --detach`, `box.start`) renews nothing.
+Starting a long process (`ds9 exec --detach`, `box.start`) renews nothing. But
+while it runs, it counts as a run going, so the sweep renews the limit every
+time it comes under 2 hours, up to the 24-hour ceiling. A forgotten cloud dev
+server therefore keeps the sandbox, and its cost, until you kill the process
+or the ceiling is reached. Only a service run (see "Runs") does not count.
 
 **The 24-hour ceiling.** The cloud gives a sandbox at most 24 hours from
 when it was made, and refuses a renewal past that. At the ceiling, as at any limit, a sandbox

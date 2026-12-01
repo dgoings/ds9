@@ -271,6 +271,8 @@ Check, with the app running:
 ~/.t3/bin/t3 environment list --json
 ```
 
+If you set `DS9_T3_CLI`, run that path in place of `~/.t3/bin/t3`.
+
 It prints a JSON list, empty when nothing is linked yet.
 
 ## 10. The `ds9-subagents` skill
