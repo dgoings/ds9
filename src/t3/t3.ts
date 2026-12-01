@@ -34,7 +34,7 @@ export class T3 {
       throw new Ds9Error("t3", `t3 environment link failed: ${scrub(e instanceof Error ? e.message : String(e))}`, { command });
     }
     if (r.code !== 0) {
-      const detail = scrub((r.stderr.trim() !== "" ? r.stderr : r.stdout).trim().slice(-2000));
+      const detail = scrub((r.stderr.trim() !== "" ? r.stderr : r.stdout).trim()).slice(-2000);
       throw new Ds9Error("t3", `t3 environment link exited ${r.code}: ${detail}`, { command });
     }
   }

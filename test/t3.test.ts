@@ -32,6 +32,24 @@ test("a failed link redacts the code", async () => {
   });
 });
 
+test("a failed link redacts a code that lies across the 2000 character cut", async () => {
+  const code = "QWXZVKPJHGFD";
+  const total = 2500;
+  const start = total - 2000 - 6;
+  const stderr = ".".repeat(start) + code + ".".repeat(total - start - code.length);
+  const r = new FakeRunner([[[CLI], { code: 1, stderr, stdout: "" }]]);
+  await assert.rejects(new T3(r.run, CLI).link("https://a.ts.net", code), (e: Ds9Error) => {
+    for (let i = 0; i + 4 <= code.length; i++) {
+      for (let j = i + 4; j <= code.length; j++) {
+        const part = code.slice(i, j);
+        assert.equal(e.message.includes(part), false, `message has ${part}`);
+        assert.equal(e.command?.includes(part), false, `command has ${part}`);
+      }
+    }
+    return true;
+  });
+});
+
 test("a link that cannot start redacts the code too", async () => {
   const run = async (argv: string[]): Promise<never> => { throw new Ds9Error("spawn", "could not start t3", { command: argv.join(" ") }); };
   await assert.rejects(new T3(run, CLI).link("https://a.ts.net", "code-1"), (e: Ds9Error) => {
