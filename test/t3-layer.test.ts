@@ -395,6 +395,17 @@ test("upkeep leaves a link with 8 days left, and a sandbox with no link", async 
 });
 
 // An exec could count as use and keep a laptop sandbox from ever going idle, so a sandbox with no link sees none.
+test("upkeep is quiet when the laptop can't say whether a link exists", async () => {
+  // Tailscale is logged out or missing: every running sandbox would warn each hour otherwise.
+  let { layer } = setup([[["tailscale"], { code: 1, stderr: "not logged in" }]]);
+  assert.deepEqual(await layer.upkeep!(box, { now: NOW, dryRun: false }), []);
+  assert.equal(execs().length, 0);
+  // The T3 CLI can't list its environments.
+  ({ layer } = setup([[["tailscale"], SUFFIX], [[CLI, "environment", "list"], { code: 1, stderr: "broken" }]]));
+  assert.deepEqual(await layer.upkeep!(box, { now: NOW, dryRun: false }), []);
+  assert.equal(execs().length, 0);
+});
+
 test("upkeep runs no command in a sandbox that has no link", async () => {
   const { layer } = setup([[["tailscale"], SUFFIX], [[CLI, "environment", "list"], json([env("x", "https://other", "2026-11-01T00:00:00Z")])]]);
   assert.deepEqual(await layer.upkeep!(box, { now: NOW, dryRun: false }), []);

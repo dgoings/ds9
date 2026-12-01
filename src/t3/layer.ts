@@ -207,9 +207,15 @@ export function t3Layer(deps: {
     async upkeep(box, { now: at, dryRun }) {
       if (!deps.t3.installed()) return [];
       const name = box.info.name;
-      const url = await workerUrl(deps.runner, name);
+      // A laptop that can't say whether a link exists is quiet: this runs for every running sandbox, T3 or not, each hour.
+      let linked: Awaited<ReturnType<typeof environmentsAt>>;
+      try {
+        linked = environmentsAt(await deps.t3.environments(), await workerUrl(deps.runner, name));
+      } catch {
+        return [];
+      }
       let expires = -Infinity;
-      for (const e of environmentsAt(await deps.t3.environments(), url)) {
+      for (const e of linked) {
         const t = e.expiresAt === undefined ? NaN : Date.parse(e.expiresAt);
         if (!Number.isNaN(t) && t > expires) expires = t;
       }
