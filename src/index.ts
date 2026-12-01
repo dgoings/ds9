@@ -9,6 +9,7 @@ import { check, spawnRunner, type Runner } from "./proc.ts";
 import { findProject, saveAllow } from "./project.ts";
 import { snapshot } from "./snapshot.ts";
 import { makeSweeper } from "./local/sweep.ts";
+import { repoProject } from "./local/repokits.ts";
 import { TailscaleApi, type TailscaleCredentials } from "./tailnet/api.ts";
 import { tailnetLayer } from "./tailnet/layer.ts";
 import { t3Layer } from "./t3/layer.ts";
@@ -88,6 +89,7 @@ export function createDs9(options: Ds9Options = {}): Ds9 {
     for (const layer of Object.values(layers)) if (layer.moved !== undefined) warnings.push(...await layer.moved(box));
     return warnings;
   };
+  const home = process.env.DS9_HOME ?? join(homedir(), ".ds9");
   const ds9 = makeDs9({
     local,
     ...(cloud === undefined ? {} : { cloud }),
@@ -99,11 +101,12 @@ export function createDs9(options: Ds9Options = {}): Ds9 {
       return r.code === 0 && r.stdout.trim() !== "";
     },
     kitPath: (dir, entry) => resolve(dir, entry),
+    repoProject: (repo, ref) => repoProject({ runner, home }, repo, ref),
     snapshot: dir => snapshot(dir, runner),
     move: makeMover({ runner, local, cloud, after: moved }),
     layers,
   });
-  return { ...ds9, sweep: makeSweeper({ ds9, runner, home: process.env.DS9_HOME ?? join(homedir(), ".ds9") }) };
+  return { ...ds9, sweep: makeSweeper({ ds9, runner, home }) };
 }
 
 export { Ds9Error } from "./errors.ts";

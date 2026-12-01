@@ -44,6 +44,9 @@ export interface Deps {
   project?: (dir: string) => Promise<{ dir: string; project: Project }>;
   snapshot?: (dir: string) => Promise<Uint8Array>;
   kitPath?: (dir: string, entry: string) => string;
+  // The project file of a GitHub repo at a ref, and its kits: references unchanged, `./` entries fetched to local
+  // paths. Undefined: the repo has none. Without it a clone applies nothing from its file, and warns when it asks for more.
+  repoProject?: (repo: string, ref?: string) => Promise<{ project: Project; kits: string[] } | undefined>;
   gitIdentity?: () => Promise<GitIdentity | undefined>;
   saveAllow?: (dir: string, hosts: string[]) => Promise<{ added: string[]; project: Project }>;
   // True when sbx on this laptop holds a stored Claude sign-in.
@@ -120,7 +123,8 @@ const interrupted = (name: string, removed: boolean): Ds9Error => removed
   ? new Ds9Error("interrupted", `interrupted: ${name} was removed`)
   : new Ds9Error("interrupted", `interrupted: ${name} is still there`, { leftBehind: [name] });
 
-// A clone's project file comes from inside the sandbox, so nothing in it is applied: it only says whether to warn.
+// With no Deps.repoProject, a clone's project file comes from inside the sandbox, so nothing in it is applied: it
+// only says whether to warn.
 async function asksForMore(backend: Backend, name: string): Promise<boolean> {
   try {
     const file = JSON.parse(new TextDecoder().decode(await backend.readFile(name, `${WORKDIR}/.ds9/sandbox.json`)));
@@ -219,12 +223,20 @@ export function makeDs9(deps: Deps): Ds9 {
     try {
       let project: Project | undefined;
       let projectDir: string | undefined;
+      // A repo's kits as repoProject fetched them.
+      let repoKits: string[] | undefined;
       if (options.upload !== undefined && deps.project !== undefined) ({ dir: projectDir, project } = await step(signal, deps.project(options.upload)));
+      if (options.repo !== undefined && deps.repoProject !== undefined) {
+        const found = await step(signal, deps.repoProject(options.repo, options.ref));
+        if (found !== undefined) ({ project, kits: repoKits } = found);
+      }
       const network: Network = options.network ?? project?.network ?? "open";
       const allow = [...new Set([...(project?.allow ?? []), ...(options.allow ?? [])].map(allowHost))];
+      // The cloud can't build kits, so a repo's are left out there, with a warning.
+      const skipRepoKits = where === "cloud" && repoKits !== undefined && repoKits.length > 0;
       const kits = [
-        ...(project?.kits ?? []).map(entry =>
-          entry.startsWith("./") && deps.kitPath !== undefined && projectDir !== undefined ? deps.kitPath(projectDir, entry) : entry),
+        ...(repoKits !== undefined ? (skipRepoKits ? [] : repoKits) : (project?.kits ?? []).map(entry =>
+          entry.startsWith("./") && deps.kitPath !== undefined && projectDir !== undefined ? deps.kitPath(projectDir, entry) : entry)),
         ...(options.kits ?? []),
         ...chosen.flatMap(([, layer]) => layer.kits ?? []),
       ];
@@ -238,6 +250,7 @@ export function makeDs9(deps: Deps): Ds9 {
 
       if (options.name !== undefined) validateName(options.name);
       const warnings: string[] = [];
+      if (skipRepoKits) warnings.push("this repo's .ds9/sandbox.json asks for kits, and a cloud create can't take kits yet. Create it on the laptop and move it.");
       const taken = new Set<string>();
       for (const w of ["local", "cloud"] as const) {
         const b = w === "local" ? deps.local : deps.cloud;
@@ -295,7 +308,7 @@ export function makeDs9(deps: Deps): Ds9 {
         const inWorkdir = { cwd: WORKDIR, timeoutMs: CLONE_TIMEOUT_MS };
         await exec("clone", ["git", "clone", `https://github.com/${options.repo}.git`, "."], inWorkdir);
         if (options.ref !== undefined) await exec("clone", ["git", "checkout", options.ref], inWorkdir);
-        if (await step(signal, asksForMore(backend, name))) {
+        if (deps.repoProject === undefined && await step(signal, asksForMore(backend, name))) {
           warnings.push("this repo's .ds9/sandbox.json asks for kits or a restricted network. A clone doesn't apply them yet: pass --kit, --restricted and --allow yourself.");
         }
       }
