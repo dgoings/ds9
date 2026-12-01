@@ -1,6 +1,6 @@
 # syntax=docker/sandbox-kit:3
 # Runs the T3 server on a loopback port. It publishes nothing by itself.
-# GitHub and downloads.claude.ai egress come from the base kit.
+# The GitHub hosts for git and gh come from the base kit.
 schemaVersion: "3"
 displayName: DS9 T3
 description: >-
