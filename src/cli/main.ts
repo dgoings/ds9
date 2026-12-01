@@ -1,3 +1,4 @@
+import { homedir } from "node:os";
 import { parseArgs } from "node:util";
 import type { Ds9 } from "../core.ts";
 import { Ds9Error } from "../errors.ts";
@@ -5,6 +6,7 @@ import { createDs9 } from "../index.ts";
 import { spawnRunner, type Runner } from "../proc.ts";
 import type { TailscaleCredentials } from "../tailnet/api.ts";
 import { tailscaleCredentials } from "../tailnet/credentials.ts";
+import { t3Cli } from "../t3/t3.ts";
 import { commands, PROMPT_AFTER, UsageError, type Values } from "./commands.ts";
 import { dockerCredentials } from "./credentials.ts";
 import { errorJson, USAGE } from "./output.ts";
@@ -19,6 +21,8 @@ export interface Io {
   // For the keychain; spawnRunner unless given.
   runner?: Runner;
   // For ds9 sweep install and uninstall; the user's home folder, user id, `bin/ds9t` of this checkout and platform unless given.
+  // True when stdout is a terminal, which is when pair colors its QR.
+  isTTY?: boolean;
   home?: string; uid?: number; program?: string; platform?: string;
 }
 
@@ -46,7 +50,7 @@ export async function main(argv: string[], io: Io): Promise<number> {
     const job = command.plan({ positionals: parsed.positionals, values, rest, io });
     // A command that needs no sandboxes (the sweep job) builds no Ds9 and reads no Docker credentials.
     if ("standalone" in job) return await job.standalone();
-    const ds9 = io.ds9 ?? createDs9({ ...await dockerOptions(io), tailnet: tailnetOptions(io) });
+    const ds9 = io.ds9 ?? createDs9({ ...await dockerOptions(io), tailnet: tailnetOptions(io), t3: { cli: t3Cli(io.env, io.home ?? homedir()) } });
     return await job(ds9);
   } catch (e) {
     if (e instanceof UsageError) return usage(e.message);
@@ -119,6 +123,7 @@ if (import.meta.main) {
     stdout: s => { process.stdout.write(s); },
     stdoutBytes: d => { process.stdout.write(d); },
     stderr: s => { process.stderr.write(s); },
+    isTTY: process.stdout.isTTY === true,
     cwd: process.cwd(),
     env: process.env,
   };

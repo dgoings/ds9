@@ -7,7 +7,7 @@ export const USAGE = `Usage: ds9 <command> [flags]
 
   ds9 create [--cloud] [--name N] [--base B] [--kit K]... [--repo owner/name] [--ref R] [--upload DIR]
              [--cpus N] [--memory GB] [--ttl 8h] [--on-timeout stop|delete] [--secret S]...
-             [--restricted] [--allow HOST]... [--arch arm64|amd64] [--tailnet]
+             [--restricted] [--allow HOST]... [--arch arm64|amd64] [--tailnet] [--t3]
   ds9 run [create flags] [--keep] [--cwd DIR] [--timeout 90s] [--no-upload] -- <cmd>...
   ds9 exec <box> [--cloud|--local] [--cwd DIR] [--timeout 90s] -- <cmd>...
   ds9 exec <box> --detach [--cloud|--local] [--cwd DIR] -- <cmd>...
@@ -30,6 +30,8 @@ export const USAGE = `Usage: ds9 <command> [flags]
   ds9 sweep install [--dry-run]
   ds9 sweep uninstall [--dry-run]
   ds9 serve <box> <port> [--cloud|--local]
+  ds9 link <box> [--cloud|--local]
+  ds9 pair <box> [--device D] [--cloud|--local]
 
 Every command takes --json. --cloud or --local picks the copy in the cloud or on the laptop
 when both sides have a sandbox of that name.

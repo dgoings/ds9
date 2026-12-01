@@ -14,6 +14,7 @@ import { makeDs9 } from "../src/core.ts";
 import { makeMover } from "../src/local/move.ts";
 import { FakeBackend, FakeRunner } from "./fakes.ts";
 import { USAGE } from "../src/cli/output.ts";
+import { encode, render } from "../src/t3/qr.ts";
 
 // The agent run a fake box hands out. `lines` are what messages() yields; with `hang`, it then waits for the signal.
 class FakeAgentRun {
@@ -1081,4 +1082,128 @@ test("usage lists the four forms", () => {
   assert.match(USAGE, /\n {2}ds9 runs <box> \[--cloud\|--local\]\n/);
   assert.match(USAGE, /\n {2}ds9 logs <box> <run> \[--cloud\|--local\] \[--stderr\] \[--follow\]\n/);
   assert.match(USAGE, /\n {2}ds9 kill <box> <run> \[--cloud\|--local\] \[--signal TERM\|KILL\|INT\|HUP\]\n/);
+});
+
+// The T3 commands: the laptop's tailscale and T3 CLI are a FakeRunner, and the T3 CLI file is a real empty file unless dropped.
+const STATUS = JSON.stringify({ Self: { DNSName: "ds9-a.tail1234.ts.net." }, MagicDNSSuffix: "tail1234.ts.net" });
+const URL_A = "https://ds9-a.tail1234.ts.net";
+function t3Io(installed = true): { runner: FakeRunner; cli: string } {
+  const home = mkdtempSync(join(tmpdir(), "ds9-cli-t3-"));
+  const cli = join(home, "t3");
+  if (installed) writeFileSync(cli, "");
+  const runner = new FakeRunner([
+    [["tailscale", "status", "--json"], { stdout: STATUS }],
+    [[cli, "environment", "list"], { stdout: JSON.stringify([{ environmentId: "env-1", urls: [URL_A] }]) }],
+  ]);
+  t.runner = runner.run;
+  t.home = home;
+  t.env = { DS9_T3_CLI: cli };
+  return { runner, cli };
+}
+const MINT = { exitCode: 0, stdout: "Token: tok123\n", stderr: "" };
+const OK = { exitCode: 0, stdout: "", stderr: "" };
+
+test("create --t3 asks for the t3 layer and prints the URL", async () => {
+  t3Io();
+  assert.equal(await main(["create", "--name", "ds9-a", "--t3"], t), 0);
+  assert.deepEqual(t.ds9.created[0], { where: "local", name: "ds9-a", layers: ["t3"] });
+  assert.equal(t.out, `ds9-a  local  open\nT3: ${URL_A}\n`);
+  t.out = "";
+  t3Io();
+  assert.equal(await main(["create", "--name", "ds9-a", "--t3", "--json"], t), 0);
+  assert.deepEqual(JSON.parse(t.out), { name: "ds9-a", where: "local", network: "open", warnings: [], url: URL_A });
+  assert.equal(t.out.trim().includes("\n"), false);
+});
+test("create --t3 without a T3 CLI is refused before the create", async () => {
+  const { cli } = t3Io(false);
+  assert.equal(await main(["create", "--name", "ds9-a", "--t3"], t), 1);
+  assert.equal(t.err, `ds9 create: no T3 CLI at ${cli}. Install T3 Code, or set DS9_T3_CLI.\n`);
+  assert.deepEqual(t.ds9.created, []);
+});
+test("link prints the environment", async () => {
+  t3Io();
+  t.ds9.execResults = [OK, MINT];
+  assert.equal(await main(["link", "ds9-a"], t), 0);
+  assert.equal(t.out, `Linked ds9-a to T3 as env-1.\n`);
+  assert.deepEqual(t.ds9.got[0], ["ds9-a", undefined]);
+
+  t3Io();
+  t.out = "";
+  t.ds9.execResults = [OK, MINT];
+  assert.equal(await main(["link", "ds9-a", "--cloud", "--json"], t), 0);
+  assert.deepEqual(JSON.parse(t.out), { name: "ds9-a", url: URL_A, environmentId: "env-1" });
+  assert.equal(t.out.trim().includes("\n"), false);
+  assert.deepEqual(t.ds9.got[1], ["ds9-a", "cloud"]);
+});
+test("link without a T3 CLI is refused", async () => {
+  const { cli } = t3Io(false);
+  assert.equal(await main(["link", "ds9-a"], t), 1);
+  assert.equal(t.err, `ds9 link: no T3 CLI at ${cli}. Install T3 Code, or set DS9_T3_CLI.\n`);
+});
+const URL_TOKEN = `${URL_A}/pair#token=tok123`;
+const APP_LINK = "t3code://pair?pairingUrl=" + encodeURIComponent(URL_TOKEN);
+const qrOf = (color: boolean): string => render(encode(new TextEncoder().encode(URL_TOKEN)), color);
+test("pair prints the URL, the app link and a QR", async () => {
+  t3Io();
+  t.ds9.execResults = [OK, MINT];
+  assert.equal(await main(["pair", "ds9-a"], t), 0);
+  assert.equal(t.out, `Pairing URL (single use, expires in 10 minutes):\n  ${URL_TOKEN}\n\nApp link:\n  ${APP_LINK}\n\n${qrOf(false)}\n`);
+  assert.deepEqual(t.ds9.execed[1]![0], ["t3", "pair", "--label", "phone", "--ttl", "10m"]);
+  const first = t.out.split("\n")[6]!;
+  assert.match(first, /^ +$/);
+});
+test("pair --json has a plain QR on one line of JSON", async () => {
+  t3Io();
+  t.ds9.execResults = [OK, MINT];
+  assert.equal(await main(["pair", "ds9-a", "--json"], t), 0);
+  assert.equal(t.out.trim().includes("\n"), false);
+  const data = JSON.parse(t.out);
+  assert.deepEqual(data, { url: URL_TOKEN, appLink: APP_LINK, qr: qrOf(false) });
+  assert.equal(data.qr.includes("\x1b"), false);
+});
+test("pair colors the QR only on a terminal", async () => {
+  t3Io();
+  t.ds9.execResults = [OK, MINT];
+  await main(["pair", "ds9-a"], t);
+  assert.equal(t.out.includes("\x1b"), false);
+  t.out = "";
+  t3Io();
+  t.isTTY = true;
+  t.ds9.execResults = [OK, MINT];
+  await main(["pair", "ds9-a"], t);
+  assert.ok(t.out.endsWith(qrOf(true) + "\n"));
+  t.out = "";
+  t3Io();
+  t.ds9.execResults = [OK, MINT];
+  await main(["pair", "ds9-a", "--json"], t);
+  assert.equal(JSON.parse(t.out).qr.includes("\x1b"), false);
+});
+test("pair --device is passed on, and a bad one is a usage error", async () => {
+  t3Io();
+  t.ds9.execResults = [OK, MINT];
+  assert.equal(await main(["pair", "ds9-a", "--device", "Dylan iPad"], t), 0);
+  assert.deepEqual(t.ds9.execed[1]![0], ["t3", "pair", "--label", "Dylan iPad", "--ttl", "10m"]);
+  t.ds9.got = [];
+  assert.equal(await main(["pair", "ds9-a", "--device", "bad/name"], t), 2);
+  assert.match(t.err, /not a valid device name/);
+  assert.deepEqual(t.ds9.got, []);
+});
+test("the pairing token is on two lines and in the QR, nowhere else", async () => {
+  const { runner } = t3Io();
+  t.ds9.execResults = [OK, MINT];
+  assert.equal(await main(["pair", "ds9-a"], t), 0);
+  assert.equal(t.out.split("\n").filter(l => l.includes("tok123")).length, 2);
+  assert.equal(t.err, "");
+  assert.equal(JSON.stringify(runner.calls).includes("tok123"), false);
+  // A failed mint says nothing of it either.
+  t3Io();
+  t.ds9.execResults = [OK, { exitCode: 1, stdout: "Token: tok123\n", stderr: "tok123" }];
+  t.out = "";
+  assert.equal(await main(["pair", "ds9-a"], t), 1);
+  assert.equal((t.out + t.err).includes("tok123"), false);
+});
+test("usage lists link, pair and --t3", () => {
+  assert.match(USAGE, /\[--tailnet\] \[--t3\]\n/);
+  assert.match(USAGE, /\n {2}ds9 link <box> \[--cloud\|--local\]\n/);
+  assert.match(USAGE, /\n {2}ds9 pair <box> \[--device D\] \[--cloud\|--local\]\n/);
 });

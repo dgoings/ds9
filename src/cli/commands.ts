@@ -12,6 +12,9 @@ import type { ExecOptions, NetworkEntry, Where } from "../types.ts";
 import { spawnRunner } from "../proc.ts";
 import { installSweep, uninstallSweep } from "../local/launchd.ts";
 import { serve as serveIt } from "../tailnet/layer.ts";
+import { checkDevice, link as linkIt, NO_T3_CLI, pair as pairIt, workerUrl } from "../t3/link.ts";
+import { T3, t3Cli } from "../t3/t3.ts";
+import { encode, render } from "../t3/qr.ts";
 import { parseDuration } from "../units.ts";
 import { claudeToken } from "./credentials.ts";
 import type { Io } from "./main.ts";
@@ -94,7 +97,8 @@ function createOptions(p: Parsed): CreateOptions {
   const onTimeout = oneOf(v, "on-timeout", ["stop", "delete"]); if (onTimeout !== undefined) o.onTimeout = onTimeout;
   const secrets = many(v, "secret"); if (secrets !== undefined) o.secrets = secrets;
   if (flag(v, "restricted")) o.network = "restricted";
-  if (flag(v, "tailnet")) o.layers = ["tailnet"];
+  const layers = [...(flag(v, "tailnet") ? ["tailnet"] : []), ...(flag(v, "t3") ? ["t3"] : [])];
+  if (layers.length > 0) o.layers = layers;
   const allow = many(v, "allow"); if (allow !== undefined) o.allow = allow;
   const arch = oneOf(v, "arch", ["arm64", "amd64"]); if (arch !== undefined) o.arch = arch;
   if (p.io.signal !== undefined) o.signal = p.io.signal;
@@ -121,15 +125,31 @@ function report(io: Io, v: Values, stderr: string, lines: string[]): void {
   if (lines.length > 0) io.stderr(lineBreak(stderr) + lines.join(""));
 }
 
+// The laptop's T3 CLI, from the environment and the home folder.
+const t3Of = (io: Io): T3 => new T3(io.runner ?? spawnRunner, t3Cli(io.env, io.home ?? homedir()));
+
 const create: Command = {
-  options: { ...createFlags, tailnet: { type: "boolean" }, ...json },
+  options: { ...createFlags, tailnet: { type: "boolean" }, t3: { type: "boolean" }, ...json },
   plan: p => {
     if (p.positionals.length > 0) throw new UsageError("create takes no arguments: name the sandbox with --name");
     const options = createOptions(p);
+    const t3 = flag(p.values, "t3");
     return async ds9 => {
+      // A cloud create is refused by the layer's own check. Here a laptop with no T3 CLI is refused before anything is made.
+      if (t3 && options.where !== "cloud") {
+        const t = t3Of(p.io);
+        if (!t.installed()) throw new Ds9Error("create", NO_T3_CLI(t.cli));
+      }
       const b = await ds9.create(options);
       const { name, where, network } = b.info;
-      out(p.io, p.values, { name, where, ...(network === undefined ? {} : { network }), warnings: b.warnings }, `${name}  ${where}  ${network ?? "-"}\n`);
+      let url: string | undefined;
+      if (t3) {
+        try { url = await workerUrl(p.io.runner ?? spawnRunner, name); } catch (e) {
+          throw new Ds9Error("t3", `${name} was created, but its T3 address is not known: ${e instanceof Error ? e.message : String(e)}`, { leftBehind: [name] });
+        }
+      }
+      out(p.io, p.values, { name, where, ...(network === undefined ? {} : { network }), warnings: b.warnings, ...(url === undefined ? {} : { url }) },
+        `${name}  ${where}  ${network ?? "-"}\n` + (url === undefined ? "" : `T3: ${url}\n`));
       warn(p.io, p.values, b.warnings);
       return 0;
     };
@@ -613,4 +633,43 @@ const serve: Command = {
   },
 };
 
-export const commands: Record<string, Command> = { create, run, exec, runs, logs, kill, ls, stop, start, rm, net, agent, move, sweep, serve };
+
+// Links a sandbox's T3 server to the T3 Code on the laptop.
+const linkCommand: Command = {
+  options: { ...side, ...json },
+  plan: p => {
+    const name = box(p);
+    const w = where(p.values);
+    return async ds9 => {
+      const t3 = t3Of(p.io);
+      if (!t3.installed()) throw new Ds9Error("link", NO_T3_CLI(t3.cli));
+      const b = await ds9.get(name, w);
+      const result = await linkIt({ t3, runner: p.io.runner ?? spawnRunner }, b);
+      out(p.io, p.values, result, `Linked ${result.name} to T3 as ${result.environmentId}.\n`);
+      warn(p.io, p.values, b.warnings);
+      return 0;
+    };
+  },
+};
+
+// Mints a single-use pairing URL for a phone or other device. The token is in the result and nowhere else.
+const pairCommand: Command = {
+  options: { ...side, device: { type: "string" }, ...json },
+  plan: p => {
+    const name = box(p);
+    const w = where(p.values);
+    const device = str(p.values, "device") ?? "phone";
+    try { checkDevice(device); } catch (e) { throw new UsageError(e instanceof Error ? e.message : String(e)); }
+    return async ds9 => {
+      const b = await ds9.get(name, w);
+      const { url, appLink } = await pairIt({ runner: p.io.runner ?? spawnRunner }, b, device);
+      const matrix = encode(new TextEncoder().encode(url));
+      out(p.io, p.values, { url, appLink, qr: render(matrix, false) },
+        `Pairing URL (single use, expires in 10 minutes):\n  ${url}\n\nApp link:\n  ${appLink}\n\n${render(matrix, p.io.isTTY === true)}\n`);
+      warn(p.io, p.values, b.warnings);
+      return 0;
+    };
+  },
+};
+
+export const commands: Record<string, Command> = { create, run, exec, runs, logs, kill, ls, stop, start, rm, net, agent, move, sweep, serve, link: linkCommand, pair: pairCommand };
