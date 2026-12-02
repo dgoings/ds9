@@ -21,9 +21,9 @@ provides:
   - "workbook@${{ kit.args.workbookVersion }}"
 
 capabilities:
-  - type: com.docker.sandbox/agent-context@1
+  - type: com.docker.sandbox/agent-context@2
     optional: true
-    config: &agent-context
+    config:
       content: |
         # Workbook
 
@@ -34,9 +34,5 @@ capabilities:
         - `workbook next --claim` takes the next task; `workbook show <id>` reads one.
         - Update the task as you go (`workbook update <id> ...`) and run
           `workbook push` before you finish so the planning environment sees it.
-
-  - type: com.docker.sandbox/agent-context@2
-    optional: true
-    config: *agent-context
 
 dockerfile: workbook.dockerfile
