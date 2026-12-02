@@ -1,6 +1,7 @@
 import { Ds9Error } from "../errors.ts";
 import { check, spawnDetached, type Detacher, type RunResult, type Runner } from "../proc.ts";
 import { mergeEntries } from "../netlog.ts";
+import { timed } from "../timing.ts";
 import type { Backend, BoxInfo, CreateSpec, ExecOptions, ExecResult, Network, NetworkLog, Rules, SpawnOptions } from "../types.ts";
 
 export const BUILDER = "ds9-builder";
@@ -59,16 +60,18 @@ export class SbxBackend implements Backend {
   }
 
   async create(spec: CreateSpec): Promise<BoxInfo> {
-    if (spec.kits.length > 0) await ensureBuilder(this.runner, "create");
+    if (spec.kits.length > 0) await timed("sbx buildx builder", () => ensureBuilder(this.runner, "create"));
     const argv = ["sbx", "create", "--name", spec.name, "--cpus", String(spec.cpus), "--memory", `${spec.memoryGb}g`, spec.base];
     for (const kit of spec.kits) argv.push("--kit", kit);
-    await check(this.runner, "create", argv, { env: { BUILDX_BUILDER: BUILDER }, input: "", timeoutMs: 30 * MINUTE });
+    await timed("sbx create", () => check(this.runner, "create", argv, { env: { BUILDX_BUILDER: BUILDER }, input: "", timeoutMs: 30 * MINUTE }));
     try {
-      if (spec.network === "open") {
-        await this.openUp("network", spec.name);
-      } else if (spec.allow.length > 0) {
-        await check(this.runner, "network", ["sbx", "policy", "allow", "network", "--sandbox", spec.name, spec.allow.join(",")]);
-      }
+      await timed("sbx network rules", async () => {
+        if (spec.network === "open") {
+          await this.openUp("network", spec.name);
+        } else if (spec.allow.length > 0) {
+          await check(this.runner, "network", ["sbx", "policy", "allow", "network", "--sandbox", spec.name, spec.allow.join(",")]);
+        }
+      });
     } catch (e) {
       const rm = await this.runner(["sbx", "rm", "--force", spec.name]);
       const err = e as Ds9Error;

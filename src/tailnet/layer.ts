@@ -3,6 +3,7 @@ import type { Box } from "../box.ts";
 import type { Layer } from "../core.ts";
 import { Ds9Error } from "../errors.ts";
 import { SERVICE } from "../runs.ts";
+import { timed } from "../timing.ts";
 import type { BoxInfo, ExecResult } from "../types.ts";
 import type { TailscaleApi } from "./api.ts";
 
@@ -54,15 +55,15 @@ export function tailnetLayer(deps: { api: () => Promise<TailscaleApi | undefined
   // is deleted and a fresh one-use key logs it in. The key goes on stdin, and is never in a message.
   async function login(box: Box): Promise<void> {
     const name = box.info.name;
-    if (await settled(box) === "Running") return;
-    const api = await deps.api();
+    if (await timed("tailnet wait daemon", () => settled(box)) === "Running") return;
+    const api = await timed("tailnet credentials", () => deps.api());
     if (api === undefined) throw new Ds9Error("tailnet", NO_CLIENT);
-    await api.free(name);
-    const key = await api.mintKey();
+    await timed("tailnet free node", () => api.free(name));
+    const key = await timed("tailnet mint key", () => api.mintKey());
     const failed = (why: string): Ds9Error =>
       new Ds9Error("tailnet", `the tailnet login failed in ${name}: ${redact(why.split(key).join("<redacted>"))}`);
     let r: ExecResult;
-    try { r = await box.exec(["ds9-tailscale-login", name], { input: key, timeoutMs: LOGIN_LIMIT_MS, cwd: "/" }); } catch (e) {
+    try { r = await timed("tailnet login", () => box.exec(["ds9-tailscale-login", name], { input: key, timeoutMs: LOGIN_LIMIT_MS, cwd: "/" })); } catch (e) {
       throw failed(reason(e));
     }
     if (r.exitCode !== 0) throw failed(detail(r));
@@ -84,7 +85,7 @@ export function tailnetLayer(deps: { api: () => Promise<TailscaleApi | undefined
     // A sandbox made from an image runs no kit startup commands, so in the cloud the daemon is started as a run.
     // On the laptop the kit's startup command starts it, and a second start would race it.
     async created(box) {
-      if (box.info.where === "cloud") await ensureService(box, "tailnet", DAEMON, ["pgrep", "-x", "tailscaled"]);
+      if (box.info.where === "cloud") await timed("tailnet start daemon", () => ensureService(box, "tailnet", DAEMON, ["pgrep", "-x", "tailscaled"]));
       await login(box);
       return [];
     },

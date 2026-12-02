@@ -4,6 +4,7 @@ import type { Runner } from "../proc.ts";
 import type { CloudApi } from "../cloud/api.ts";
 import type { KitSet } from "../types.ts";
 import { BUILDER, ensureBuilder } from "./sbx.ts";
+import { timed } from "../timing.ts";
 
 export const BUILD_LIMIT_MS = 30 * 60_000;
 export const TEMPLATE = /^images\/tmpl_[A-Za-z0-9]+$/;
@@ -26,22 +27,22 @@ export async function buildKitSet(
   validateName(build);
   // The build name must be free, and only a sandbox this build made is ever removed: one that was there before is someone's.
   let before;
-  try { before = await api.list(); } catch (e) {
+  try { before = await timed("kits list before", () => api.list()); } catch (e) {
     throw new Ds9Error("kits", `could not list cloud sandboxes to check that ${build} is free: ${reason(e)}`, { cause: e });
   }
   if (before.some(s => s.displayName === build)) {
     throw new Ds9Error("kits", `a cloud sandbox named ${build} already exists, and a kit build needs that name. Remove it or give another --name`);
   }
   const known = new Set(before.map(s => s.id));
-  await ensureBuilder(runner, "kits");
+  await timed("kits buildx builder", () => ensureBuilder(runner, "kits"));
   const argv = ["sbx", "--cloud", "create", "--name", build, "--cpus", String(opts.cpus ?? 2), "--memory", `${opts.memoryGb ?? 4}g`,
     "--ttl", "30m", "--on-timeout", "delete", "claude"];
   for (const kit of kits) argv.push("--kit", kit);
   const command = argv.join(" ");
-  const r = await runner(argv, { env: { BUILDX_BUILDER: BUILDER }, input: "", timeoutMs: BUILD_LIMIT_MS });
+  const r = await timed("kits sbx cloud create", () => runner(argv, { env: { BUILDX_BUILDER: BUILDER }, input: "", timeoutMs: BUILD_LIMIT_MS }));
   let made;
   let listError: unknown;
-  try { made = (await api.list()).find(s => s.displayName === build && !known.has(s.id)); } catch (e) { listError = e; }
+  try { made = (await timed("kits list after", () => api.list())).find(s => s.displayName === build && !known.has(s.id)); } catch (e) { listError = e; }
   if (r.code !== 0) {
     const left: string[] = listError === undefined ? [] : [`cloud sandbox ${build}`];
     if (made !== undefined) {
@@ -56,7 +57,8 @@ export async function buildKitSet(
   if (made === undefined) throw new Ds9Error("kits", `sbx made no sandbox named ${build}, so the kits' template is not known`, { command });
   let image: string | undefined;
   try {
-    image = await api.image(made.id);
+    const id = made.id;
+    image = await timed("kits read image", () => api.image(id));
   } catch (e) {
     const left = await removeQuietly(api, made.id, build);
     throw new Ds9Error("kits", `could not read the image of ${build}: ${reason(e)}`, { command, leftBehind: left, cause: e });
@@ -67,7 +69,8 @@ export async function buildKitSet(
   }
   const warnings: string[] = [];
   try {
-    await api.remove(made.id);
+    const id = made.id;
+    await timed("kits remove build sandbox", () => api.remove(id));
   } catch (e) {
     warnings.push(`couldn't remove the build sandbox ${build} (${reason(e)}). Remove it: ds9 rm ${build} --force --cloud`);
   }

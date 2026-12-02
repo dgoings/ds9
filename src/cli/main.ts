@@ -9,6 +9,7 @@ import { tailscaleCredentials } from "../tailnet/credentials.ts";
 import { t3Cli } from "../t3/t3.ts";
 import { commands, PROMPT_AFTER, UsageError, type Values } from "./commands.ts";
 import { dockerCredentials } from "./credentials.ts";
+import { timed } from "../timing.ts";
 import { errorJson, USAGE } from "./output.ts";
 
 export interface Io {
@@ -116,7 +117,7 @@ function tailnetOptions(io: Io): { credentials: () => Promise<TailscaleCredentia
 }
 
 async function dockerOptions(io: Io): Promise<{ docker?: { username: string; token: string } }> {
-  const docker = await dockerCredentials(io.env, io.runner ?? spawnRunner);
+  const docker = await timed("docker credentials", () => dockerCredentials(io.env, io.runner ?? spawnRunner));
   return docker === undefined ? {} : { docker };
 }
 
