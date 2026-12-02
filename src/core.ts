@@ -63,7 +63,8 @@ export interface Deps {
 }
 // What to build into a cloud template. name: the build sandbox is named from it; generated ("ds9-kits-xxxxx") when left out.
 // cpus and memoryGb: the size of the sandboxes the template is for, since a template carries its size.
-export interface BuildOptions { kits?: string[]; layers?: string[]; name?: string; cpus?: number; memoryGb?: number }
+// signal: once it fires, the build is waited for (it removes its own sandbox), and the call rejects as an interrupt.
+export interface BuildOptions { kits?: string[]; layers?: string[]; name?: string; cpus?: number; memoryGb?: number; signal?: AbortSignal }
 export interface Ds9 {
   create(options: CreateOptions): Promise<Box>;
   // Builds kits, then the chosen layers' kits, into a cloud template. Only an entry on a laptop with sbx can.
@@ -579,7 +580,15 @@ export function makeDs9(deps: Deps): Ds9 {
     if (deps.buildKits === undefined) throw new Ds9Error("kits", NO_BUILDER);
     if (options.name !== undefined) validateName(options.name);
     const name = options.name ?? generateName("kits", new Set());
-    const built = await deps.buildKits(kits, { name, ...buildSize(options) });
+    const { signal } = options;
+    if (aborted(signal)) throw notMade();
+    // Not raced against the signal, as in create: the build must remove its own sandbox, and what it leaves behind is said.
+    let built: KitSet;
+    try { built = await deps.buildKits(kits, { name, ...buildSize(options) }); } catch (e) {
+      if (aborted(signal)) throw notMade(e instanceof Ds9Error ? e.leftBehind : []);
+      throw e;
+    }
+    if (aborted(signal)) throw notMade(built.warnings);
     return { template: built.template, kits, warnings: built.warnings };
   }
 

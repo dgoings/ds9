@@ -520,3 +520,55 @@ test("a caller's kit is compared as given, so a kit from another folder is not m
   await makeDs9({ ...projectDeps() }).create({ where: "local", name: "ds9-c", upload: "/src/app", kits: ["./.ds9/kit"] });
   assert.deepEqual(createSpec(local).kits, ["/src/app/.ds9/kit", "org/kit:1", "./.ds9/kit"]);
 });
+
+test("buildKits with a signal is interrupted as create is: the build is waited for, and what it left behind is said", async () => {
+  let finish!: (set: KitSet) => void;
+  let fail!: (e: Error) => void;
+  const b = builder(() => new Promise<KitSet>((res, rej) => { finish = res; fail = rej; }));
+  const d = makeDs9({ local, cloud, buildKits: b.buildKits });
+  const tick = (): Promise<void> => new Promise(r => setImmediate(r));
+  const notMade = (left: string[]) => (e: unknown): boolean => {
+    assert.ok(e instanceof Ds9Error, String(e));
+    assert.deepEqual([e.step, e.message, e.leftBehind], ["interrupted", "interrupted before a sandbox was made", left]);
+    return true;
+  };
+  // Aborted before it starts: nothing is built.
+  const before = new AbortController();
+  before.abort();
+  await assert.rejects(d.buildKits({ kits: ["/k"], name: "ds9-a", signal: before.signal }), notMade([]));
+  assert.equal(b.calls.length, 0);
+
+  let ctl = new AbortController();
+  let settled = false;
+  let p = d.buildKits({ kits: ["/k"], name: "ds9-a", signal: ctl.signal });
+  p.then(() => { settled = true; }, () => { settled = true; });
+  while (b.calls.length < 1) await tick();
+  ctl.abort();
+  await tick();
+  assert.equal(settled, false); // the build is waited for: it removes its own sandbox
+  finish({ template: "images/tmpl_x", warnings: [] });
+  await assert.rejects(p, notMade([]));
+  assert.deepEqual(b.calls[0]![1], { name: "ds9-a" });
+
+  ctl = new AbortController();
+  p = d.buildKits({ kits: ["/k"], name: "ds9-b", signal: ctl.signal });
+  while (b.calls.length < 2) await tick();
+  ctl.abort();
+  finish({ template: "images/tmpl_x", warnings: ["couldn't remove the build sandbox ds9-b-kit (denied). Remove it: ds9 rm ds9-b-kit --force --cloud"] });
+  await assert.rejects(p, notMade(["couldn't remove the build sandbox ds9-b-kit (denied). Remove it: ds9 rm ds9-b-kit --force --cloud"]));
+
+  ctl = new AbortController();
+  p = d.buildKits({ kits: ["/k"], name: "ds9-c", signal: ctl.signal });
+  while (b.calls.length < 3) await tick();
+  ctl.abort();
+  fail(new Ds9Error("kits", "sbx could not build the kits: killed", { leftBehind: ["cloud sandbox ds9-c-kit"] }));
+  await assert.rejects(p, notMade(["cloud sandbox ds9-c-kit"]));
+
+  ctl = new AbortController();
+  p = d.buildKits({ kits: ["/k"], name: "ds9-d", signal: ctl.signal });
+  while (b.calls.length < 4) await tick();
+  ctl.abort();
+  fail(new Ds9Error("kits", "sbx could not build the kits: killed"));
+  await assert.rejects(p, notMade([]));
+  assert.equal(cloud.calls.length, 0);
+});

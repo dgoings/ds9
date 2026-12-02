@@ -1064,7 +1064,9 @@ is its own template.
 
 The build runs `sbx --cloud create` with a 30-minute limit, reads the
 template, and removes the build sandbox. If that sandbox can't be removed,
-the command warns with the `ds9 rm` command that removes it. It prints the
+the command warns with the `ds9 rm` command that removes it. A Ctrl-C waits
+for the build to end and remove its sandbox, as in `ds9 create` (see "Kits in
+the cloud"). It prints the
 template, and warnings go to stderr:
 
 ```
@@ -1104,7 +1106,12 @@ sandbox from it.
   (`/home/agent/.claude/kits-agent-context/` is empty). This is a known limit
   of kits in the cloud.
 - The sweep leaves kit-set templates alone.
-- A Ctrl-C during the build waits for the build to end.
+- A Ctrl-C during the build, in `ds9 create`, `ds9 run` or `ds9 kit build
+  --push`, waits for the build to end and remove its sandbox, then exits 130
+  with `ds9: interrupted before a sandbox was made`. A build sandbox that
+  couldn't be removed is named under `Left behind:`. A second Ctrl-C exits at
+  once, and the build sandbox (`<name>-kit`) may then be left until its
+  30-minute limit removes it.
 
 Errors that name this:
 

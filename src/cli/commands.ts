@@ -176,6 +176,7 @@ const kit: Command = {
     const name = str(v, "name"); if (name !== undefined) options.name = name;
     const cpus = number(v, "cpus"); if (cpus !== undefined) options.cpus = cpus;
     const memoryGb = number(v, "memory"); if (memoryGb !== undefined) options.memoryGb = memoryGb;
+    if (p.io.signal !== undefined) options.signal = p.io.signal;
     return async ds9 => {
       const built = await ds9.buildKits(options);
       out(p.io, v, { template: built.template, kits: built.kits, warnings: built.warnings }, `${built.template}\n`);

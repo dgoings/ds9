@@ -567,7 +567,7 @@ test("an interrupted create of a given name that couldn't be checked prints the 
   });
 });
 test("the first signal during run or create only aborts; a second says a sandbox may be left behind and exits 130", () => {
-  assert.deepEqual(["run", "create", "exec", "rm", "ls"].map(interruptible), [true, true, false, false, false]);
+  assert.deepEqual(["run", "create", "kit", "exec", "rm", "ls"].map(interruptible), [true, true, true, false, false, false]);
   const controller = new AbortController();
   let err = "";
   const exits: number[] = [];
@@ -1263,4 +1263,36 @@ test("a ./ or ../ --kit is resolved against the current folder for create, run a
   assert.deepEqual(t.ds9.ran[0]!.kits, want);
   assert.equal(await main(["kit", "build", "--push", ...flags], io), 0);
   assert.deepEqual(t.ds9.built[0]!.kits, want);
+});
+
+// A kit build through the real library, held until the signal fires, then ended with `end`.
+async function interruptedKitBuild(end: (finish: (warnings: string[]) => void, fail: (e: Error) => void) => void, json = false): Promise<{ code: number; out: string; err: string }> {
+  let finish!: (warnings: string[]) => void;
+  let fail!: (e: Error) => void;
+  let started!: () => void;
+  const reached = new Promise<void>(r => { started = r; });
+  const buildKits = () => new Promise<{ template: string; warnings: string[] }>((res, rej) => {
+    finish = warnings => res({ template: "images/tmpl_x", warnings });
+    fail = rej;
+    started();
+  });
+  const ctl = new AbortController();
+  const p = main(["kit", "build", "--push", "--kit", "/k", "--name", "ds9-a", ...(json ? ["--json"] : [])],
+    { ...t, ds9: makeDs9({ cloud: new FakeBackend("cloud"), buildKits }), signal: ctl.signal });
+  await reached;
+  ctl.abort();
+  end(finish, fail);
+  const code = await p;
+  return { code, out: t.out, err: t.err };
+}
+test("an interrupted kit build waits for the build, prints no template and exits 130", async () => {
+  assert.deepEqual(await interruptedKitBuild(finish => finish([])), { code: 130, out: "", err: "ds9: interrupted before a sandbox was made\n" });
+});
+test("an interrupted kit build names what the build left behind", async () => {
+  assert.deepEqual(await interruptedKitBuild((_, fail) => fail(new Ds9Error("kits", "sbx could not build the kits: killed", { leftBehind: ["cloud sandbox ds9-a-kit"] }))),
+    { code: 130, out: "", err: "ds9: interrupted before a sandbox was made\nLeft behind: cloud sandbox ds9-a-kit\n" });
+  t.err = "";
+  const json = await interruptedKitBuild((_, fail) => fail(new Ds9Error("kits", "sbx could not build the kits: killed", { leftBehind: ["cloud sandbox ds9-a-kit"] })), true);
+  assert.equal(json.code, 130);
+  assert.deepEqual(JSON.parse(json.out), { ok: false, error: { step: "interrupted", message: "interrupted before a sandbox was made", leftBehind: ["cloud sandbox ds9-a-kit"] } });
 });
