@@ -76,13 +76,19 @@ function command(p: Parsed): string[] {
   return p.rest;
 }
 
+// --kit values, with a ./ or ../ folder resolved against the folder ds9 runs in, as sbx would: the library then gets the
+// folder sbx builds, and can tell it from a project file's ./ kit. A reference or an absolute path is passed as written.
+function kitFlags(p: Parsed): string[] | undefined {
+  return many(p.values, "kit")?.map(k => k.startsWith("./") || k.startsWith("../") ? resolve(p.io.cwd, k) : k);
+}
+
 // A flag that isn't given leaves its option out.
 function createOptions(p: Parsed): CreateOptions {
   const v = p.values;
   const o: CreateOptions = { where: flag(v, "cloud") ? "cloud" : "local" };
   const name = str(v, "name"); if (name !== undefined) o.name = name;
   const base = str(v, "base"); if (base !== undefined) o.base = base;
-  const kits = many(v, "kit"); if (kits !== undefined) o.kits = kits;
+  const kits = kitFlags(p); if (kits !== undefined) o.kits = kits;
   const repo = str(v, "repo"); if (repo !== undefined) o.repo = repo;
   const ref = str(v, "ref"); if (ref !== undefined) o.ref = ref;
   const upload = str(v, "upload"); if (upload !== undefined) o.upload = resolve(p.io.cwd, upload);
@@ -164,7 +170,7 @@ const kit: Command = {
     if (!flag(p.values, "push")) throw new UsageError("kit build needs --push: a create on the laptop builds its kits itself");
     const v = p.values;
     const options: BuildOptions = {};
-    const kits = many(v, "kit"); if (kits !== undefined) options.kits = kits;
+    const kits = kitFlags(p); if (kits !== undefined) options.kits = kits;
     const layers = [...(flag(v, "tailnet") ? ["tailnet"] : []), ...(flag(v, "t3") ? ["t3"] : [])];
     if (layers.length > 0) options.layers = layers;
     const name = str(v, "name"); if (name !== undefined) options.name = name;

@@ -502,8 +502,21 @@ test("buildKits with no kits is refused, and createCloud's names ds9 kit build -
 test("a kit named by --kit and by the project file is built once, in the cloud and on the laptop", async () => {
   const b = builder();
   const d = makeDs9({ ...projectDeps(), cloud, buildKits: b.buildKits });
-  await d.create({ where: "cloud", name: "ds9-a", upload: "/src/app", kits: ["./.ds9/kit", "org/kit:1", "./extra"] });
+  await d.create({ where: "cloud", name: "ds9-a", upload: "/src/app", kits: ["/src/app/.ds9/kit", "org/kit:1", "./extra"] });
   assert.deepEqual(b.calls, [[["/src/app/.ds9/kit", "org/kit:1", "./extra"], { name: "ds9-a" }]]);
   await makeDs9({ ...projectDeps() }).create({ where: "local", name: "ds9-b", upload: "/src/app", kits: ["/src/app/.ds9/kit"] });
   assert.deepEqual(createSpec(local).kits, ["/src/app/.ds9/kit", "org/kit:1"]);
+});
+
+test("a caller's kit is compared as given, so a kit from another folder is not merged with the project file's ./ kit", async () => {
+  const b = builder();
+  const d = makeDs9({ ...projectDeps(), cloud, buildKits: b.buildKits });
+  // The CLI resolves --kit ./.ds9/kit against the folder it runs in, here /work, not the project folder /src/app.
+  await d.create({ where: "cloud", name: "ds9-a", upload: "/src/app", kits: ["/work/.ds9/kit"] });
+  assert.deepEqual(b.calls.at(-1)![0], ["/src/app/.ds9/kit", "org/kit:1", "/work/.ds9/kit"]);
+  // A ./ entry from a library caller goes to sbx as written, which resolves it in the process's folder, so it is kept too.
+  await d.create({ where: "cloud", name: "ds9-b", upload: "/src/app", kits: ["./.ds9/kit"] });
+  assert.deepEqual(b.calls.at(-1)![0], ["/src/app/.ds9/kit", "org/kit:1", "./.ds9/kit"]);
+  await makeDs9({ ...projectDeps() }).create({ where: "local", name: "ds9-c", upload: "/src/app", kits: ["./.ds9/kit"] });
+  assert.deepEqual(createSpec(local).kits, ["/src/app/.ds9/kit", "org/kit:1", "./.ds9/kit"]);
 });

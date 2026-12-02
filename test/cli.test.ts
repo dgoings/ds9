@@ -167,7 +167,7 @@ beforeEach(() => {
 
 test("create maps its flags", async () => {
   assert.equal(await main(["create", "--cloud", "--name", "ds9-a", "--kit", "./k1", "--kit", "./k2", "--cpus", "2", "--memory", "4", "--ttl", "2h", "--restricted", "--allow", "pypi.org", "--secret", "github"], t), 0);
-  assert.deepEqual(t.ds9.created[0], { where: "cloud", name: "ds9-a", kits: ["./k1", "./k2"], size: { cpus: 2, memoryGb: 4 }, ttl: "2h", network: "restricted", allow: ["pypi.org"], secrets: ["github"] });
+  assert.deepEqual(t.ds9.created[0], { where: "cloud", name: "ds9-a", kits: [join(cwd, "k1"), join(cwd, "k2")], size: { cpus: 2, memoryGb: 4 }, ttl: "2h", network: "restricted", allow: ["pypi.org"], secrets: ["github"] });
   assert.equal(t.out, "ds9-a  cloud  restricted\n");
 });
 test("create without --restricted leaves network unset, so the project decides", async () => {
@@ -1221,11 +1221,11 @@ test("kit build --push prints the template, and with --json one line", async () 
 });
 test("kit build passes --kit, --tailnet, --t3 and --name", async () => {
   assert.equal(await main(["kit", "build", "--push", "--kit", "./k", "--tailnet", "--t3", "--name", "ds9-x"], t), 0);
-  assert.deepEqual(t.ds9.built[0], { kits: ["./k"], layers: ["tailnet", "t3"], name: "ds9-x" });
+  assert.deepEqual(t.ds9.built[0], { kits: [join(cwd, "k")], layers: ["tailnet", "t3"], name: "ds9-x" });
 });
 test("kit build passes --cpus and --memory", async () => {
   assert.equal(await main(["kit", "build", "--push", "--kit", "./k", "--cpus", "4", "--memory", "8"], t), 0);
-  assert.deepEqual(t.ds9.built[0], { kits: ["./k"], cpus: 4, memoryGb: 8 });
+  assert.deepEqual(t.ds9.built[0], { kits: [join(cwd, "k")], cpus: 4, memoryGb: 8 });
   assert.equal(await main(["kit", "build", "--push", "--cpus", "0"], t), 2);
 });
 test("kit build without --push, or with another word than build, is a usage error", async () => {
@@ -1246,8 +1246,21 @@ test("create --cloud --t3 is refused before anything is made when the laptop has
 test("run --cloud --kit passes the kits", async () => {
   assert.equal(await main(["run", "--cloud", "--kit", "./k", "--", "true"], t), 0);
   assert.equal(t.ds9.ran[0]!.where, "cloud");
-  assert.deepEqual(t.ds9.ran[0]!.kits, ["./k"]);
+  assert.deepEqual(t.ds9.ran[0]!.kits, [join(cwd, "k")]);
 });
 test("the usage lists kit build", () => {
   assert.match(USAGE, /\n {2}ds9 kit build --push \[--kit K\]\.\.\. \[--tailnet\] \[--t3\] \[--name N\] \[--cpus N\] \[--memory GB\]\n/);
+});
+
+test("a ./ or ../ --kit is resolved against the current folder for create, run and kit build, and a reference is passed as written", async () => {
+  const sub = join(cwd, "sub");
+  const io = { ...t, cwd: sub };
+  const flags = ["--kit", "./kit", "--kit", "../shared", "--kit", "org/kit:1", "--kit", "/abs/kit"];
+  const want = [join(sub, "kit"), join(cwd, "shared"), "org/kit:1", "/abs/kit"];
+  assert.equal(await main(["create", "--upload", "..", ...flags], io), 0);
+  assert.deepEqual([t.ds9.created[0]!.upload, t.ds9.created[0]!.kits], [cwd, want]);
+  assert.equal(await main(["run", "--no-upload", ...flags, "--", "true"], io), 0);
+  assert.deepEqual(t.ds9.ran[0]!.kits, want);
+  assert.equal(await main(["kit", "build", "--push", ...flags], io), 0);
+  assert.deepEqual(t.ds9.built[0]!.kits, want);
 });

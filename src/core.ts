@@ -82,6 +82,8 @@ export const NO_BUILDER = "the cloud can't build kits, and this entry has no sbx
 
 const REPO = /^[\w.-]+\/[\w.-]+$/;
 const reason = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+// Each entry once, where it first appears.
+const once = (entries: string[]): string[] => [...new Set(entries)];
 const byName = (a: BoxInfo, b: BoxInfo): number => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
 const other = (where: Where): Where => (where === "local" ? "cloud" : "local");
 const UPLOAD = "/tmp/ds9-upload.tgz";
@@ -281,17 +283,10 @@ export function makeDs9(deps: Deps): Ds9 {
           entry.startsWith("./") && deps.kitPath !== undefined && projectDir !== undefined ? deps.kitPath(projectDir, entry) : entry)),
         ...(options.kits ?? []),
       ];
-      // A kit named twice is built once, the first time it appears. A `./` kit is compared as the path it resolves to against the
-      // project folder (the folder a create runs from), so `--kit ./.ds9/node` and the project file's `./.ds9/node` are one kit.
-      const kitKey = (entry: string): string =>
-        entry.startsWith("./") && deps.kitPath !== undefined && projectDir !== undefined ? deps.kitPath(projectDir, entry) : entry;
-      const seenKits = new Set<string>();
-      const kits = [...ownKits, ...chosen.flatMap(([, layer]) => layer.kits ?? [])].filter(entry => {
-        const key = kitKey(entry);
-        if (seenKits.has(key)) return false;
-        seenKits.add(key);
-        return true;
-      });
+      // A kit named twice is built once, the first time it appears. The project file's `./` kits are already resolved against the
+      // project folder above; a caller's kits are compared as given, since sbx resolves a `./` one against the process's folder
+      // (the CLI resolves `--kit ./x` against the folder it runs in, so `--kit ./.ds9/node` from the project folder is the file's kit).
+      const kits = once([...ownKits, ...chosen.flatMap(([, layer]) => layer.kits ?? [])]);
       const cloudKits = where === "cloud" && kits.length > 0;
       if (cloudKits) {
         if (options.base !== undefined) {
