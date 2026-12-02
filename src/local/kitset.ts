@@ -8,6 +8,10 @@ import { timed } from "../timing.ts";
 
 export const BUILD_LIMIT_MS = 30 * 60_000;
 export const TEMPLATE = /^images\/tmpl_[A-Za-z0-9]+$/;
+// What a build makes its template from, and the size it has when none is asked for.
+export const BUILD_BASE = "claude";
+export const BUILD_CPUS = 2;
+export const BUILD_MEMORY_GB = 4;
 
 const reason = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
@@ -35,8 +39,8 @@ export async function buildKitSet(
   }
   const known = new Set(before.map(s => s.id));
   await timed("kits buildx builder", () => ensureBuilder(runner, "kits"));
-  const argv = ["sbx", "--cloud", "create", "--name", build, "--cpus", String(opts.cpus ?? 2), "--memory", `${opts.memoryGb ?? 4}g`,
-    "--ttl", "30m", "--on-timeout", "delete", "claude"];
+  const argv = ["sbx", "--cloud", "create", "--name", build, "--cpus", String(opts.cpus ?? BUILD_CPUS), "--memory", `${opts.memoryGb ?? BUILD_MEMORY_GB}g`,
+    "--ttl", "30m", "--on-timeout", "delete", BUILD_BASE];
   for (const kit of kits) argv.push("--kit", kit);
   const command = argv.join(" ");
   const r = await timed("kits sbx cloud create", () => runner(argv, { env: { BUILDX_BUILDER: BUILDER }, input: "", timeoutMs: BUILD_LIMIT_MS }));

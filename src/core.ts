@@ -1,10 +1,10 @@
 import { Box, WORKDIR, type BoxTools, type MoveOptions, type MoveReport } from "./box.ts";
-import { Ds9Error } from "./errors.ts";
+import { Ds9Error, isTemplateGone } from "./errors.ts";
 import { generateName, validateName } from "./names.ts";
 import { allowHost, hostName, isLaptop, LAPTOP, parseDuration } from "./units.ts";
 import { newlyBlocked } from "./netlog.ts";
 import { timed } from "./timing.ts";
-import type { Backend, BoxInfo, CreateSpec, ExecOptions, ExecResult, Network, NetworkEntry, KitSet, Project, SweepResult, Where } from "./types.ts";
+import type { Backend, BoxInfo, CreateSpec, ExecOptions, ExecResult, Network, NetworkEntry, KitSet, KitTemplates, Project, SweepResult, Where } from "./types.ts";
 
 export { WORKDIR };
 
@@ -61,6 +61,9 @@ export interface Deps {
   // Builds the kits into a cloud template with sbx. name: the sandbox the build is for; the build sandbox is named from it.
   // cpus and memoryGb: the size the sandbox will have, since a template carries its size.
   buildKits?: (kits: string[], opts: { name: string; cpus?: number; memoryGb?: number }) => Promise<KitSet>;
+  // The template each kit set was built into. A cloud create with kits uses a recorded one with no build, and records
+  // what it builds; a kit build records what it builds. Without it every cloud create with kits builds.
+  kitTemplates?: KitTemplates;
 }
 // What to build into a cloud template. name: the build sandbox is named from it; generated ("ds9-kits-xxxxx") when left out.
 // cpus and memoryGb: the size of the sandboxes the template is for, since a template carries its size.
@@ -184,6 +187,11 @@ const buildSize = (size: { cpus?: number; memoryGb?: number } | undefined): { cp
   ...(size?.cpus === undefined ? {} : { cpus: size.cpus }),
   ...(size?.memoryGb === undefined ? {} : { memoryGb: size.memoryGb }),
 });
+
+// A change to the record of templates. A failure is a warning: the record only saves time.
+async function noted(change: () => Promise<void>): Promise<string[]> {
+  try { await change(); return []; } catch (e) { return [`couldn't record the kits' template, so the next create builds them again: ${reason(e)}`]; }
+}
 
 export function makeDs9(deps: Deps): Ds9 {
   const side = (where: Where, step: string): Backend => {
@@ -356,17 +364,24 @@ export function makeDs9(deps: Deps): Ds9 {
         warnings.push(`a kit's network rules don't apply in the cloud, so the hosts these kits allow are not allowed in ${name}: ${named.join(", ")}. Add them with --allow.`);
       }
       // Not raced against the signal: the build must remove its own sandbox. What it leaves behind is said even after an interrupt.
-      let template: string | undefined;
-      if (cloudKits) {
+      const size = buildSize(options.size);
+      const record = cloudKits ? deps.kitTemplates : undefined;
+      const buildTemplate = async (): Promise<string> => {
         let built: KitSet;
-        try { built = await timed("kit template", () => deps.buildKits!(kits, { name, ...buildSize(options.size) })); } catch (e) {
+        try { built = await timed("kit template", () => deps.buildKits!(kits, { name, ...size })); } catch (e) {
           if (aborted(signal) && e instanceof Ds9Error && e.leftBehind.length > 0) throw notMade(e.leftBehind);
           throw e;
         }
         if (aborted(signal)) throw notMade(built.warnings);
-        template = built.template;
         warnings.push(...built.warnings);
-      }
+        if (record !== undefined) warnings.push(...await noted(() => record.save(kits, size, built.template)));
+        return built.template;
+      };
+      // A template from the record is used with no build. If the cloud says it is gone, it is built again below.
+      let template: string | undefined;
+      if (record !== undefined) template = await step(signal, timed("template record", () => record.find(kits, size).catch(() => undefined)));
+      const recorded = template !== undefined;
+      if (cloudKits && template === undefined) template = await buildTemplate();
 
       // Packed before the sandbox exists, so a folder that can't be packed, or is too large, costs nothing.
       let archive: Uint8Array | undefined;
@@ -388,7 +403,15 @@ export function makeDs9(deps: Deps): Ds9 {
       // Not raced: the removal must not run before the sandbox exists. A create that rejects may still have made one.
       made = name;
       let info: BoxInfo;
-      try { info = await timed("backend create", () => backend.create(spec)); } catch (e) { createFailed = true; throw e; }
+      try { info = await timed("backend create", () => backend.create(spec)); } catch (e) {
+        if (!recorded || !isTemplateGone(e) || aborted(signal)) { createFailed = true; throw e; }
+        // The recorded template is gone, and the refused create made nothing: forget it, build it again, and try once more.
+        made = undefined;
+        warnings.push(...await noted(() => record!.forget(kits, size)));
+        const again: CreateSpec = { ...spec, base: await buildTemplate() };
+        made = name;
+        try { info = await timed("backend create", () => backend.create(again)); } catch (e2) { createFailed = true; throw e2; }
+      }
       madeInfo = info;
       if (aborted(signal)) throw new Stop();
       if (network === "open" && info.network === "restricted") {
@@ -600,7 +623,10 @@ export function makeDs9(deps: Deps): Ds9 {
       throw e;
     }
     if (aborted(signal)) throw notMade(built.warnings);
-    return { template: built.template, kits, warnings: built.warnings };
+    const warnings = [...built.warnings];
+    const record = deps.kitTemplates;
+    if (record !== undefined) warnings.push(...await noted(() => record.save(kits, buildSize(options), built.template)));
+    return { template: built.template, kits, warnings };
   }
 
   return {

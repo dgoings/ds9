@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { makeDs9, NO_BUILDER, type Ds9 } from "../src/core.ts";
 import { createCloud } from "../src/cloud/index.ts";
 import { createDs9 } from "../src/index.ts";
-import { Ds9Error } from "../src/errors.ts";
+import { Ds9Error, TemplateGone } from "../src/errors.ts";
 import { Box, type MoveOptions, type MoveReport } from "../src/box.ts";
 import type { BoxInfo, CreateSpec, ExecOptions, KitSet, Where } from "../src/types.ts";
 import { FakeBackend, FakeCloudApi, FakeRunner } from "./fakes.ts";
@@ -457,6 +457,148 @@ test("kits in the cloud with --base, with --arch amd64, or with no builder, are 
   await d.create({ where: "cloud", name: "ds9-a", base: "images/tmpl_y", arch: "amd64" });
   assert.deepEqual([createSpec(cloud).base, createSpec(cloud).arch], ["images/tmpl_y", "amd64"]);
 });
+// ---- the record of each kit set's template, kept on this laptop
+
+type Size = { cpus?: number; memoryGb?: number };
+// A record in memory that notes what it was asked. Keyed by the kits and the size, as the real one is.
+const memoryRecord = (start: [string[], Size, string][] = [], failSave?: Error) => {
+  const key = (kits: string[], size: Size): string => JSON.stringify([kits, size.cpus ?? 2, size.memoryGb ?? 4]);
+  const entries = new Map(start.map(([k, s, t]) => [key(k, s), t]));
+  const calls: string[] = [];
+  return {
+    calls, get: (kits: string[], size: Size = {}) => entries.get(key(kits, size)),
+    kitTemplates: {
+      async find(kits: string[], size: Size) { calls.push("find"); return entries.get(key(kits, size)); },
+      async save(kits: string[], size: Size, t: string) { calls.push(`save ${t}`); if (failSave !== undefined) throw failSave; entries.set(key(kits, size), t); },
+      async forget(kits: string[], size: Size) { calls.push("forget"); entries.delete(key(kits, size)); },
+    },
+  };
+};
+// The backend's next creates reject with these errors, in order, as the cloud backend would: nothing is made.
+const failCreates = (backend: FakeBackend, ...errors: Error[]): void => {
+  const create = backend.create.bind(backend);
+  backend.create = async spec => {
+    const e = errors.shift();
+    if (e === undefined) return create(spec);
+    backend.calls.push(["create", spec]);
+    throw e;
+  };
+};
+// What CloudBackend.create rejects with when the template is gone, and when the account is over its quota.
+const gone = (t = "tmpl_old") => new Ds9Error("create", `creating ds9-a failed: unknown template: ${t}`, { cause: new TemplateGone(`unknown template: ${t}`) });
+const quota = () => new Ds9Error("create", "creating ds9-a failed: sandbox quota exceeded", { cause: Object.assign(new Error("resourceExhausted"), { httpStatus: 429 }) });
+const creates = (b: FakeBackend): CreateSpec[] => b.calls.filter(c => c[0] === "create").map(c => c[1] as CreateSpec);
+
+test("a cloud create with recorded kits creates from the recorded template, with no build", async () => {
+  const b = builder();
+  const r = memoryRecord([[["./k"], {}, "images/tmpl_rec"]]);
+  const box = await makeDs9({ local, cloud, buildKits: b.buildKits, kitTemplates: r.kitTemplates }).create({ where: "cloud", name: "ds9-a", kits: ["./k"], git: { email: "a@b.c" } });
+  assert.deepEqual(b.calls, []);
+  assert.deepEqual([createSpec(cloud).base, createSpec(cloud).kits], ["images/tmpl_rec", []]);
+  assert.deepEqual(r.calls, ["find"]);
+  assert.deepEqual(box.warnings, []);
+});
+test("a cloud create with kits not in the record builds them once and records the template; the next create uses it", async () => {
+  const b = builder();
+  const r = memoryRecord();
+  const d = makeDs9({ local, cloud, buildKits: b.buildKits, kitTemplates: r.kitTemplates });
+  await d.create({ where: "cloud", name: "ds9-a", kits: ["./k"], size: { cpus: 4, memoryGb: 8 } });
+  assert.deepEqual(b.calls, [[["./k"], { name: "ds9-a", cpus: 4, memoryGb: 8 }]]);
+  assert.deepEqual(r.calls, ["find", "save images/tmpl_x"]);
+  assert.equal(r.get(["./k"], { cpus: 4, memoryGb: 8 }), "images/tmpl_x");
+  await d.create({ where: "cloud", name: "ds9-b", kits: ["./k"], size: { cpus: 4, memoryGb: 8 } });
+  assert.equal(b.calls.length, 1);
+  assert.equal(creates(cloud)[1]!.base, "images/tmpl_x");
+  // Another size is another template.
+  await d.create({ where: "cloud", name: "ds9-c", kits: ["./k"] });
+  assert.equal(b.calls.length, 2);
+  // A laptop create, or a cloud one with no kits, doesn't look.
+  r.calls.length = 0;
+  await d.create({ where: "local", name: "ds9-d", kits: ["./k"] });
+  await d.create({ where: "cloud", name: "ds9-e" });
+  assert.deepEqual(r.calls, []);
+});
+test("a template that can't be recorded is a warning, and the create goes on", async () => {
+  const b = builder();
+  const r = memoryRecord([], new Error("EACCES: permission denied"));
+  const box = await makeDs9({ local, cloud, buildKits: b.buildKits, kitTemplates: r.kitTemplates }).create({ where: "cloud", name: "ds9-a", kits: ["./k"], git: { email: "a@b.c" } });
+  assert.equal(createSpec(cloud).base, "images/tmpl_x");
+  assert.deepEqual(box.warnings, ["couldn't record the kits' template, so the next create builds them again: EACCES: permission denied"]);
+});
+test("a recorded template that is gone is forgotten, built again, recorded, and the create is tried once more", async () => {
+  const b = builder();
+  const r = memoryRecord([[["./k"], {}, "images/tmpl_old"]]);
+  failCreates(cloud, gone());
+  const box = await makeDs9({ local, cloud, buildKits: b.buildKits, kitTemplates: r.kitTemplates }).create({ where: "cloud", name: "ds9-a", kits: ["./k"] });
+  assert.deepEqual(creates(cloud).map(s => s.base), ["images/tmpl_old", "images/tmpl_x"]);
+  assert.deepEqual(b.calls, [[["./k"], { name: "ds9-a" }]]);
+  assert.deepEqual(r.calls, ["find", "forget", "save images/tmpl_x"]);
+  assert.equal(r.get(["./k"]), "images/tmpl_x");
+  assert.equal(box.info.name, "ds9-a");
+  assert.equal(cloud.calls.some(c => c[0] === "remove"), false);
+});
+test("a create that fails again after the rebuild fails, with nothing left behind", async () => {
+  for (const second of [gone("tmpl_x"), quota()]) {
+    const backend = new FakeBackend("cloud");
+    const b = builder();
+    const r = memoryRecord([[["./k"], {}, "images/tmpl_old"]]);
+    failCreates(backend, gone(), second);
+    await assert.rejects(makeDs9({ local, cloud: backend, buildKits: b.buildKits, kitTemplates: r.kitTemplates }).create({ where: "cloud", name: "ds9-a", kits: ["./k"] }),
+      (e: unknown) => e === second);
+    assert.equal(b.calls.length, 1); // one rebuild, one retry
+    assert.equal(creates(backend).length, 2);
+    assert.deepEqual(backend.boxes, []);
+  }
+});
+test("only the template-gone error rebuilds: any other failure fails the create as before, and the record is kept", async () => {
+  for (const failure of [quota(), new Ds9Error("create", "creating ds9-a failed: invalid token", { cause: Object.assign(new Error("unauthenticated"), { httpStatus: 401 }) }), new Error("socket hang up")]) {
+    const backend = new FakeBackend("cloud");
+    const b = builder();
+    const r = memoryRecord([[["./k"], {}, "images/tmpl_rec"]]);
+    failCreates(backend, failure);
+    await assert.rejects(makeDs9({ local, cloud: backend, buildKits: b.buildKits, kitTemplates: r.kitTemplates }).create({ where: "cloud", name: "ds9-a", kits: ["./k"] }),
+      (e: unknown) => e === failure);
+    assert.deepEqual(b.calls, []);
+    assert.deepEqual(r.calls, ["find"]);
+    assert.equal(creates(backend).length, 1);
+  }
+  // A template just built that the cloud says is gone isn't built again.
+  const backend = new FakeBackend("cloud");
+  const b = builder();
+  const failure = gone("tmpl_x");
+  failCreates(backend, failure);
+  await assert.rejects(makeDs9({ local, cloud: backend, buildKits: b.buildKits, kitTemplates: memoryRecord().kitTemplates }).create({ where: "cloud", name: "ds9-a", kits: ["./k"] }),
+    (e: unknown) => e === failure);
+  assert.equal(b.calls.length, 1);
+  assert.equal(creates(backend).length, 1);
+});
+test("an interrupt during the rebuild waits for it and makes nothing", async () => {
+  let finish!: (set: KitSet) => void;
+  const b = builder(() => new Promise<KitSet>(res => { finish = res; }));
+  const r = memoryRecord([[["./k"], {}, "images/tmpl_old"]]);
+  failCreates(cloud, gone());
+  const ctl = new AbortController();
+  const p = makeDs9({ local, cloud, buildKits: b.buildKits, kitTemplates: r.kitTemplates }).create({ where: "cloud", name: "ds9-a", kits: ["./k"], signal: ctl.signal });
+  while (b.calls.length < 1) await new Promise(res => setImmediate(res));
+  ctl.abort();
+  finish({ template: "images/tmpl_x", warnings: [] });
+  await assert.rejects(p, (e: unknown) => e instanceof Ds9Error && e.step === "interrupted" && e.message === "interrupted before a sandbox was made");
+  assert.equal(creates(cloud).length, 1);
+  assert.equal(cloud.calls.some(c => c[0] === "remove"), false);
+});
+test("ds9 kit build --push still builds with sbx, and records the template", async () => {
+  const b = builder(async () => ({ template: "images/tmpl_new", warnings: [] }));
+  const r = memoryRecord([[["./k"], { cpus: 4, memoryGb: 8 }, "images/tmpl_old"]]);
+  const d = makeDs9({ local, cloud, buildKits: b.buildKits, kitTemplates: r.kitTemplates });
+  assert.deepEqual(await d.buildKits({ kits: ["./k"], cpus: 4, memoryGb: 8, name: "ds9-a" }), { template: "images/tmpl_new", kits: ["./k"], warnings: [] });
+  assert.equal(b.calls.length, 1);
+  assert.deepEqual(r.calls, ["save images/tmpl_new"]);
+  assert.equal(r.get(["./k"], { cpus: 4, memoryGb: 8 }), "images/tmpl_new");
+  const failing = memoryRecord([], new Error("disk full"));
+  const built = await makeDs9({ local, cloud, buildKits: b.buildKits, kitTemplates: failing.kitTemplates }).buildKits({ kits: ["./k"], name: "ds9-b" });
+  assert.deepEqual(built.warnings, ["couldn't record the kits' template, so the next create builds them again: disk full"]);
+});
+
 test("a restricted cloud create with a kit of its own warns that its network rules don't apply", async () => {
   const b = builder();
   const d = makeDs9({ local, cloud, buildKits: b.buildKits });
