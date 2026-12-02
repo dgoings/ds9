@@ -861,7 +861,10 @@ liveTest("cloud: a restricted --t3 sandbox made in the cloud is linked, pushes, 
     const made0 = Date.now();
     let made: { url?: string };
     try {
-      made = await ds9cli<{ url?: string }>(["create", "--cloud", "--t3", "--restricted", "--secret", "github", "--repo", "dgoings/ds9", "--name", name], { timeoutMs: 30 * MINUTE });
+      // DS9_LIVE_REF picks the ref to clone, so a branch whose kits differ from main's can be checked before it merges.
+      const ref = process.env.DS9_LIVE_REF;
+      made = await ds9cli<{ url?: string }>(["create", "--cloud", "--t3", "--restricted", "--secret", "github", "--repo", "dgoings/ds9",
+        ...(ref === undefined || ref === "" ? [] : ["--ref", ref]), "--name", name], { timeoutMs: 30 * MINUTE });
     } catch (e) {
       if ((e as Error).message.includes("no secret named github")) throw new Skip("the Docker cloud account has no GitHub secret");
       throw e;
