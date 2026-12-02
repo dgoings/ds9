@@ -246,6 +246,10 @@ stops, and only `--force`, which loses the work, removes the sandbox.
 {"name":"ds9-demo","where":"local","network":"open","warnings":[]}
 ```
 
+With `DS9_TIMING=1` set, `create` and `run` write one line to stderr for each
+step as it ends, such as `ds9 timing: backend create 3553ms`. Nothing goes to
+stdout, so `--json` is the same.
+
 ### `ds9 run`
 
 ```fish

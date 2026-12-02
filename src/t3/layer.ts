@@ -5,6 +5,7 @@ import { Ds9Error } from "../errors.ts";
 import type { Runner } from "../proc.ts";
 import { ensureService, serve } from "../tailnet/layer.ts";
 import type { ExecResult } from "../types.ts";
+import { timed } from "../timing.ts";
 import { environmentsAt, hasT3, link, NO_T3_CLI, T3_PORT, workerUrl } from "./link.ts";
 import type { T3 } from "./t3.ts";
 
@@ -126,14 +127,14 @@ export function t3Layer(deps: {
       try {
         // A sandbox made from an image has no kit files and starts no kit command. On the laptop the kit does both.
         if (box.info.where === "cloud") {
-          const w = await box.exec(["sh", "-c", WRITE_SETTINGS, "sh", T3_SETTINGS_FILE], { input: T3_SETTINGS });
+          const w = await timed("t3 settings", () => box.exec(["sh", "-c", WRITE_SETTINGS, "sh", T3_SETTINGS_FILE], { input: T3_SETTINGS }));
           if (w.exitCode !== 0) throw new Ds9Error("t3", `could not write ${T3_SETTINGS_FILE} in ${box.info.name}: ${detail(w)}`);
-          await keep(box);
+          await timed("t3 start server", () => keep(box));
         }
-        const url = await serve(box, T3_PORT);
-        await answering(url);
-        await link(deps, box);
-        await addProject(box);
+        const url = await timed("t3 tailscale serve", () => serve(box, T3_PORT));
+        await timed("t3 wait https 200", () => answering(url));
+        await timed("t3 link", () => link(deps, box));
+        await timed("t3 project add", () => addProject(box));
       } catch (e) {
         if (e instanceof Ds9Error && e.step === "t3") throw e;
         const command = e instanceof Ds9Error ? e.command : undefined;

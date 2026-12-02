@@ -1,5 +1,6 @@
 import { Ds9Error } from "../errors.ts";
 import { mergeEntries } from "../netlog.ts";
+import { timed } from "../timing.ts";
 import type { Backend, BoxInfo, CreateSpec, ExecOptions, ExecResult, Network, NetworkLog, Rules, SpawnOptions } from "../types.ts";
 import type { CloudApi, CloudCreate, CloudSandbox, CloudSecret } from "./api.ts";
 
@@ -69,10 +70,10 @@ export class CloudBackend implements Backend {
     if (spec.network === "restricted") input.allowNetworks = spec.allow;
     else input.open = true;
 
-    const created = await call("create", `creating ${spec.name}`, () => this.api.create(input));
+    const created = await timed("cloud api create", () => call("create", `creating ${spec.name}`, () => this.api.create(input)));
     let made: CloudSandbox;
     try {
-      made = await this.api.waitRunning(created.id);
+      made = await timed("cloud wait running", () => this.api.waitRunning(created.id));
     } catch (e) {
       let leftBehind: string[] | undefined;
       try { await this.api.remove(created.id); } catch { leftBehind = [`cloud sandbox ${spec.name}`]; }
@@ -84,7 +85,7 @@ export class CloudBackend implements Backend {
     if (spec.network === "restricted") box.network = "restricted";
     else {
       // The account's default policy may not be "Open": report what is in force, so the caller can warn.
-      const mode = await this.mode(made.id);
+      const mode = await timed("cloud network mode", () => this.mode(made.id));
       if (mode !== undefined) box.network = mode;
     }
     return box;

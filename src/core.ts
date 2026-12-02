@@ -3,6 +3,7 @@ import { Ds9Error } from "./errors.ts";
 import { generateName, validateName } from "./names.ts";
 import { allowHost, hostName, isLaptop, LAPTOP, parseDuration } from "./units.ts";
 import { newlyBlocked } from "./netlog.ts";
+import { timed } from "./timing.ts";
 import type { Backend, BoxInfo, CreateSpec, ExecOptions, ExecResult, Network, NetworkEntry, KitSet, Project, SweepResult, Where } from "./types.ts";
 
 export { WORKDIR };
@@ -230,7 +231,7 @@ export function makeDs9(deps: Deps): Ds9 {
   const box = (info: BoxInfo, warnings: string[] = []): Box =>
     new Box(info, info.where === "local" ? deps.local! : deps.cloud!, deps.cloud, warnings, tools);
 
-  const create = (options: CreateOptions): Promise<Box> => make(options, false);
+  const create = (options: CreateOptions): Promise<Box> => timed("create", () => make(options, false));
 
   // `keep` is run's: an interrupt then removes nothing.
   async function make(options: CreateOptions, keep: boolean): Promise<Box> {
@@ -267,7 +268,9 @@ export function makeDs9(deps: Deps): Ds9 {
       if (options.upload !== undefined && deps.project !== undefined) ({ dir: projectDir, project } = await step(signal, deps.project(options.upload)));
       if (options.repo !== undefined && deps.repoProject !== undefined) {
         // Fetched on both sides: in the cloud the kits are built on this laptop.
-        const found = await step(signal, deps.repoProject(options.repo, options.ref, { fetch: true }));
+        const { repo, ref } = options;
+        const repoProject = deps.repoProject;
+        const found = await step(signal, timed("repo project", () => repoProject(repo, ref, { fetch: true })));
         if (found !== undefined) ({ project, kits: repoKits } = found);
       }
       const network: Network = options.network ?? project?.network ?? "open";
@@ -322,7 +325,7 @@ export function makeDs9(deps: Deps): Ds9 {
         const b = w === "local" ? deps.local : deps.cloud;
         if (b === undefined) continue;
         let rows: BoxInfo[];
-        try { rows = await step(signal, b.list()); } catch (e) {
+        try { rows = await step(signal, timed(`list ${w}`, () => b.list())); } catch (e) {
           if (w === where || e instanceof Stop) throw e;
           warnings.push(`can't list ${w} sandboxes (${reason(e)}), so the name was only checked ${where === "local" ? "locally" : "in the cloud"}`);
           continue;
@@ -356,7 +359,7 @@ export function makeDs9(deps: Deps): Ds9 {
       let template: string | undefined;
       if (cloudKits) {
         let built: KitSet;
-        try { built = await deps.buildKits!(kits, { name, ...buildSize(options.size) }); } catch (e) {
+        try { built = await timed("kit template", () => deps.buildKits!(kits, { name, ...buildSize(options.size) })); } catch (e) {
           if (aborted(signal) && e instanceof Ds9Error && e.leftBehind.length > 0) throw notMade(e.leftBehind);
           throw e;
         }
@@ -368,7 +371,7 @@ export function makeDs9(deps: Deps): Ds9 {
       // Packed before the sandbox exists, so a folder that can't be packed, or is too large, costs nothing.
       let archive: Uint8Array | undefined;
       if (options.upload !== undefined) {
-        try { archive = await step(signal, deps.snapshot!(options.upload)); } catch (e) {
+        try { archive = await step(signal, timed("pack upload", () => deps.snapshot!(options.upload!))); } catch (e) {
           if (e instanceof Stop) throw e;
           if (e instanceof Ds9Error && e.step === "upload") throw e;
           throw new Ds9Error("upload", reason(e), { cause: e });
@@ -385,7 +388,7 @@ export function makeDs9(deps: Deps): Ds9 {
       // Not raced: the removal must not run before the sandbox exists. A create that rejects may still have made one.
       made = name;
       let info: BoxInfo;
-      try { info = await backend.create(spec); } catch (e) { createFailed = true; throw e; }
+      try { info = await timed("backend create", () => backend.create(spec)); } catch (e) { createFailed = true; throw e; }
       madeInfo = info;
       if (aborted(signal)) throw new Stop();
       if (network === "open" && info.network === "restricted") {
@@ -393,7 +396,7 @@ export function makeDs9(deps: Deps): Ds9 {
       }
 
       const exec = (stepName: string, argv: string[], opts?: ExecOptions, explain?: (why: string) => string) =>
-        step(signal, setUp(discard, name, stepName, argv.join(" "), () => backend.exec(name, argv, opts), explain));
+        step(signal, timed(`${stepName} ${argv.slice(0, 2).join(" ")}`, () => setUp(discard, name, stepName, argv.join(" "), () => backend.exec(name, argv, opts), explain)));
       await exec("create", ["mkdir", "-p", WORKDIR], undefined, why => `could not make ${WORKDIR} in ${name}: ${why}`);
       if (options.repo !== undefined) {
         const inWorkdir = { cwd: WORKDIR, timeoutMs: CLONE_TIMEOUT_MS };
@@ -404,17 +407,17 @@ export function makeDs9(deps: Deps): Ds9 {
         }
       }
       if (archive !== undefined) {
-        await step(signal, setUp(discard, name, "upload", `writeFile ${UPLOAD}`, () => backend.writeFile(name, UPLOAD, archive)));
+        await step(signal, timed("upload writeFile", () => setUp(discard, name, "upload", `writeFile ${UPLOAD}`, () => backend.writeFile(name, UPLOAD, archive))));
         await exec("upload", ["tar", "-xzf", UPLOAD, "-C", WORKDIR]);
         await exec("upload", ["rm", "-f", UPLOAD]);
       }
-      const identity = await step(signal, giveIdentity(backend, name, options.git));
+      const identity = await step(signal, timed("identity", () => giveIdentity(backend, name, options.git)));
       if (identity !== undefined) warnings.push(identity);
       const sandbox = box(info, warnings);
       for (const [x, layer] of chosen) {
         if (layer.created === undefined) continue;
         const created = layer.created.bind(layer);
-        await step(signal, setUp(discard, name, x, `${x} layer`, async () => { warnings.push(...await created(sandbox)); }));
+        await step(signal, timed(`${x} layer`, () => setUp(discard, name, x, `${x} layer`, async () => { warnings.push(...await created(sandbox)); })));
       }
       return sandbox;
     } catch (e) {
