@@ -8,6 +8,7 @@
   "exports": { ".": "./dist/index.js", "./cloud": "./dist/cloud/index.js", "./tailnet": "./dist/tailnet/index.js", "./t3": "./dist/t3/index.js" },
   "scripts": {
     "test": "node --test \"test/*.test.ts\" \"test/live/*.test.ts\"",
+    "test:sandbox": "sh scripts/test-in-sandbox",
     "test:live": "DS9_LIVE=1 node --test \"test/live/*.test.ts\"",
     "typecheck": "tsc --noEmit",
     "build": "tsc -p tsconfig.build.json"

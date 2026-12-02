@@ -1,0 +1,6 @@
+#!/bin/sh
+# Run the unit tests in a fresh DS9 sandbox made from this checkout.
+# Flags go to `ds9 run`, e.g. --keep. The repo's .ds9/sandbox.json adds Node 26.
+# An upload carries the files but no .git, so the files are indexed first:
+# test/no-python.test.ts reads `git ls-files`.
+exec ds9 run "$@" -- sh -c 'git init -q && git add -A && npm ci --silent && npm test'

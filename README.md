@@ -59,10 +59,12 @@ Every command, flag and output: [docs/usage.md](docs/usage.md).
 - `bin/ds9` and `src/`: the command line and the library.
 - `kits/base`, `kits/t3` and `kits/tailnet`: the sandbox kits (GitHub egress
   and the Git identity; the T3 server; `tailscaled` and Tailscale Serve).
-- `.ds9/`: this repo's own project file and kit (the `workbook` CLI).
+- `.ds9/`: this repo's own project file and kits (the `workbook` CLI, and
+  Node 26 for running the tests in a sandbox).
 - `skills/ds9-subagents/`: the skill that tells an agent thread when and how
   to use a sandbox.
 - `docs/spikes.md`: what was tried and what it showed.
   `docs/superpowers/specs/`: the design.
 
-Tests: `npm test`. Against the real services: `npm run test:live`.
+Tests: `npm test`. In a fresh local sandbox: `npm run test:sandbox`. Against
+the real services: `npm run test:live`, on the laptop, since it needs `sbx`.

@@ -1,0 +1,22 @@
+# syntax=docker/sandbox-kit:3
+# Project kit: Node.js for working on DS9 itself, which needs Node 26.
+# Layered on DS9's base kits by the repo's .ds9/sandbox.json.
+schemaVersion: "3"
+displayName: Node.js
+description: >-
+  Node.js from nodejs.org, checked against the release's SHASUMS256.txt.
+sourceUrl: https://github.com/dgoings/ds9
+
+kind: mixin
+
+args:
+  nodeVersion:
+    default: "26.13.1"
+    pattern: '^[0-9]+\.[0-9]+\.[0-9]+$'
+    description: Node.js release to install
+    buildArg: NODE_VERSION
+
+provides:
+  - "node@${{ kit.args.nodeVersion }}"
+
+dockerfile: node.dockerfile
