@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { makeDs9, movedHook, type Ds9, type Layer } from "../src/core.ts";
 import { Box } from "../src/box.ts";
 import { Ds9Error } from "../src/errors.ts";
-import type { BoxInfo, CreateSpec, Where } from "../src/types.ts";
+import type { BoxInfo, CreateSpec, KitSet, Where } from "../src/types.ts";
 import { FakeBackend } from "./fakes.ts";
 
 const info = (name: string, where: Where): BoxInfo => ({ name, where, id: name, status: "running" });
@@ -40,16 +40,62 @@ test("a layer's kits are added, and its created step runs last", async () => {
   assert.equal(plain.warnings.includes("net warning"), false);
 });
 
-test("an unknown layer, and a kit layer in the cloud, are refused before anything is made", async () => {
+test("an unknown layer is refused before anything is made", async () => {
   await assert.rejects(ds9.create({ where: "local", name: "ds9-a", layers: ["nope"] }), (e: Ds9Error) => e.step === "create" && e.message === "no layer named nope");
-  await assert.rejects(ds9.create({ where: "cloud", name: "ds9-a", layers: ["net"] }), (e: Ds9Error) =>
-    e.step === "create" && e.message === "the net layer needs a kit, and a cloud create can't take kits yet. Create it on the laptop and move it: ds9 move ds9-a --to cloud");
+  await assert.rejects(ds9.create({ where: "cloud", name: "ds9-a", layers: ["nope"] }), (e: Ds9Error) => e.step === "create" && e.message === "no layer named nope");
   assert.deepEqual(local.calls, []);
   assert.deepEqual(cloud.calls, []);
   await ds9.create({ where: "cloud", name: "ds9-c", layers: ["plain"] });
   assert.equal(cloud.calls.some(c => c[0] === "create"), true);
   const bare = makeDs9({ local });
   await assert.rejects(bare.create({ where: "local", name: "ds9-a", layers: ["net"] }), /no layer named net/);
+});
+
+// ---- layers in the cloud: their kits are built into a template, and their hosts go in the policy
+
+const built: [string[], { name: string }][] = [];
+const buildKits = async (kits: string[], o: { name: string }): Promise<KitSet> => { built.push([kits, o]); return { template: "images/tmpl_x", warnings: [] }; };
+const cloudLayers = (told: string[] = [], fail = false): Record<string, Layer> => ({
+  net: { kits: ["/k/net"], hosts: ["relay.example"], removed: async i => { told.push(`net ${i.name}`); return []; } },
+  app: {
+    needs: ["net"], kits: ["/k/app"], hosts: ["app.example:443"],
+    created: async () => { if (fail) throw new Ds9Error("app", "app broke"); return []; },
+    removed: async i => { told.push(`app ${i.name}`); return []; },
+  },
+});
+
+test("a cloud create with a layer builds the layers' kits in order", async () => {
+  built.length = 0;
+  const d = makeDs9({ local, cloud, layers: cloudLayers(), buildKits });
+  const box = await d.create({ where: "cloud", name: "ds9-a", layers: ["app"] });
+  assert.deepEqual(built, [[["/k/net", "/k/app"], { name: "ds9-a" }]]);
+  const spec = createSpec(cloud);
+  assert.deepEqual([spec.base, spec.kits], ["images/tmpl_x", []]);
+  assert.equal(box.warnings.some(w => w.includes("network rules")), false);
+});
+
+test("the layers' hosts go in a restricted cloud create's policy, and not in an open one or on the laptop", async () => {
+  const d = makeDs9({ local, cloud, layers: cloudLayers(), buildKits });
+  const box = await d.create({ where: "cloud", name: "ds9-a", layers: ["app"], network: "restricted", allow: ["pypi.org", "relay.example"] });
+  assert.deepEqual(createSpec(cloud).allow, ["pypi.org:443", "relay.example:443", "app.example:443"]);
+  // A layer's own kits need no warning: its hosts are sent.
+  assert.equal(box.warnings.some(w => w.includes("network rules")), false);
+  cloud.calls = [];
+  await d.create({ where: "cloud", name: "ds9-b", layers: ["app"], network: "restricted" });
+  assert.deepEqual(createSpec(cloud).allow.slice(-2), ["relay.example:443", "app.example:443"]);
+  cloud.calls = [];
+  await d.create({ where: "cloud", name: "ds9-c", layers: ["app"] });
+  assert.deepEqual(createSpec(cloud).allow, []);
+  await d.create({ where: "local", name: "ds9-d", layers: ["app"], network: "restricted" });
+  assert.deepEqual(createSpec(local).allow, []);
+});
+
+test("a failed layer step on a cloud create removes the sandbox and tells the layers", async () => {
+  const told: string[] = [];
+  const d = makeDs9({ local, cloud, layers: cloudLayers(told, true), buildKits });
+  await assert.rejects(d.create({ where: "cloud", name: "ds9-a", layers: ["app"] }), (e: Ds9Error) => e.step === "app" && /app broke/.test(e.message) && e.leftBehind.length === 0);
+  assert.deepEqual(cloud.calls.filter(c => c[0] === "remove"), [["remove", "ds9-a"]]);
+  assert.deepEqual(told, ["net ds9-a", "app ds9-a"]);
 });
 
 test("a layer whose created step throws removes the sandbox", async () => {

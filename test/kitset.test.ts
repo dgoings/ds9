@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { buildKitSet, buildName, BUILD_LIMIT_MS } from "../src/local/kitset.ts";
 import { validateName } from "../src/names.ts";
 import { Ds9Error } from "../src/errors.ts";
+import { createDs9 } from "../src/index.ts";
 import { FakeCloudApi, FakeRunner, type FakeAnswer } from "./fakes.ts";
 
 const BUILD = ["sbx", "--cloud", "create"];
@@ -181,4 +182,16 @@ test("a list that fails after a good build is an error that leaves the sandbox b
 test("a failed build with no output says the exit code", async () => {
   const { deps } = setup([[BUILD, { code: 3 }]]);
   await assert.rejects(buildKitSet(deps, ["/k/base"], { name: "ds9-a" }), /sbx could not build the kits: exit 3/);
+});
+
+test("the Docker token never reaches sbx or a build error", async () => {
+  const api = new FakeCloudApi();
+  const runner = new FakeRunner([[BUILD, { code: 1, stderr: "boom" }]]);
+  const ds9 = createDs9({ docker: { username: "u", token: "dckr_pat_SECRET" }, cloudApi: api, runner: runner.run });
+  let error: unknown;
+  await assert.rejects(ds9.buildKits({ kits: ["/k/base"], name: "ds9-a" }), (e: unknown) => { error = e; return e instanceof Ds9Error && e.step === "kits"; });
+  assert.equal(runner.calls.some(c => c.argv[0] === "sbx"), true);
+  assert.equal(JSON.stringify(runner.calls).includes("dckr_pat_SECRET"), false);
+  const e = error as Ds9Error;
+  assert.equal([e.message, e.command ?? "", ...e.leftBehind, String(e.stack)].join("\n").includes("dckr_pat_SECRET"), false);
 });
