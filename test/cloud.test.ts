@@ -6,7 +6,7 @@ import { Ds9Error } from "../src/errors.ts";
 import type { CreateSpec } from "../src/types.ts";
 import { FakeCloudApi, FakeRunner } from "./fakes.ts";
 import { createDs9 } from "../src/index.ts";
-import { effectiveMode, isoTime, launchOptions, secretRow, serverMessage } from "../src/cloud/sdk.ts";
+import { claudeKit, createInput, effectiveMode, isoTime, launchOptions, secretRow, serverMessage } from "../src/cloud/sdk.ts";
 
 const spec = (over: Partial<CreateSpec>): CreateSpec => ({
   name: "ds9-a", base: "claude", kits: [], cpus: 4, memoryGb: 8, ttlMs: 28_800_000, onTimeout: "stop", arch: "arm64",
@@ -40,8 +40,8 @@ test("base picks kit, image or imageRef", async () => {
   assert.equal(first.image, "images/tmpl_1"); assert.equal("kit" in first, false); assert.equal("imageRef" in first, false);
   assert.equal(second.imageRef, "docker.io/x/y:1"); assert.equal("kit" in second, false); assert.equal("image" in second, false);
 });
-test("kits are refused before anything is created", async () => {
-  await assert.rejects(backend.create(spec({ kits: ["./k"] })), (e: Ds9Error) => e.step === "create" && /can't build kits/.test(e.message));
+test("kits are refused with the command that builds them", async () => {
+  await assert.rejects(backend.create(spec({ kits: ["./k"] })), (e: Ds9Error) => e.step === "create" && /can't build kits/.test(e.message) && /ds9 kit build --push/.test(e.message));
   assert.equal(api.calls.length, 0);
 });
 test("secrets resolve by display name, and a missing one stops the create", async () => {
@@ -200,6 +200,34 @@ test("launchOptions sends no storage block without secrets, because the cloud re
   const input: CloudCreate = { displayName: "ds9-a", kit: "claude", cpus: 2, memoryMib: 4096, timeoutMs: 1000, onTimeout: "stop", arch: "arm64", secretIds: [], labels: {} };
   assert.equal("storage" in launchOptions(input), false);
   assert.deepEqual(launchOptions({ ...input, secretIds: ["secrets/s1"] }).storage, { secrets: ["secrets/s1"] });
+});
+test("claudeKit is the bundled claude kit as kits.launch sends it", () => {
+  const kit = claudeKit();
+  assert.deepEqual(kit.artifact?.ref, { ref: "claude", kind: "sandbox" });
+  const inline = kit.artifact?.inline;
+  assert.ok(inline instanceof Uint8Array && inline.length > 0);
+  assert.equal((JSON.parse(new TextDecoder().decode(inline)) as { manifest: { name: string } }).manifest.name, "claude");
+  assert.equal(claudeKit(), kit);
+});
+test("a create from a cloud template sends the claude kit inline with the image, and no size", () => {
+  const base: CloudCreate = { displayName: "ds9-a", cpus: 2, memoryMib: 4096, timeoutMs: 1000, onTimeout: "stop", arch: "arm64", secretIds: [], labels: { ds9: "1" }, open: true };
+  const sent = createInput({ ...base, image: "images/tmpl_x" }) as Record<string, unknown>;
+  const opts = launchOptions(base);
+  assert.equal(sent.image, "images/tmpl_x");
+  assert.deepEqual(sent.kits, [claudeKit()]);
+  assert.equal("resources" in sent, false); // the API refuses cpus with a template: the template carries its own shape
+  assert.equal("imageRef" in sent, false);
+  assert.deepEqual(sent.platform, opts.platform); assert.deepEqual(sent.lifecycle, opts.lifecycle);
+  assert.deepEqual(sent.labels, opts.labels); assert.deepEqual(sent.network, opts.network);
+  assert.equal(sent.displayName, "ds9-a");
+  assert.deepEqual((createInput({ ...base, image: "images/tmpl_x", secretIds: ["secrets/s1"] }) as Record<string, unknown>).storage, { secrets: ["secrets/s1"] });
+});
+test("a create from a public image sends no kit", () => {
+  const base: CloudCreate = { displayName: "ds9-a", cpus: 2, memoryMib: 4096, timeoutMs: 1000, onTimeout: "stop", arch: "arm64", secretIds: [], labels: {} };
+  const sent = createInput({ ...base, imageRef: "docker.io/x/y:1" }) as Record<string, unknown>;
+  assert.equal(sent.imageRef, "docker.io/x/y:1");
+  assert.equal("kits" in sent, false); assert.equal("image" in sent, false);
+  assert.deepEqual(sent.resources, { cpus: 2, memoryMib: 4096 });
 });
 test("an open cloud sandbox asks for every host by rule", () => {
   const input: CloudCreate = { displayName: "ds9-a", kit: "claude", cpus: 2, memoryMib: 4096, timeoutMs: 1000, onTimeout: "stop", arch: "arm64", secretIds: [], labels: {} };

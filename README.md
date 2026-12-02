@@ -7,9 +7,9 @@ Node 26). Every command works from a terminal and takes `--json` for agents.
 A sandbox gets a clone of a repo or a copy of a folder, and a network that
 is open or limited to the hosts you list. A headless Claude agent runs in
 it, and you read the result later. A sandbox can move between the laptop and
-the cloud with its work and its sessions. A sandbox made with `--t3` runs
-T3 Code, linked to the T3 Code on the laptop, so you can watch it from there
-or from a phone. An hourly sweep stops and removes what is idle or done.
+the cloud with its work and its sessions. A sandbox made with `--t3`, on the laptop or in
+the cloud, runs T3 Code, linked to the T3 Code on the laptop, so you can
+watch it from there or from a phone. An hourly sweep stops and removes what is idle or done.
 
 ## Install
 
@@ -66,5 +66,6 @@ Every command, flag and output: [docs/usage.md](docs/usage.md).
 - `docs/spikes.md`: what was tried and what it showed.
   `docs/superpowers/specs/`: the design.
 
-Tests: `npm test`. In a fresh local sandbox: `npm run test:sandbox`. Against
+Tests: `npm test`. In a fresh sandbox: `npm run test:sandbox`, or
+`npm run test:sandbox -- --cloud` to run it in the cloud. Against
 the real services: `npm run test:live`, on the laptop, since it needs `sbx`.

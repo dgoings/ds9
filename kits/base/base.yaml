@@ -36,15 +36,11 @@ capabilities:
   # `sbx secret set github` token as a proxy-managed GH_TOKEN, and a second
   # kit declaring the same (service, phase) is a composition conflict.
 
-  - type: com.docker.sandbox/agent-context@1
+  - type: com.docker.sandbox/agent-context@2
     optional: true
-    config: &agent-context
+    config:
       content: |
         # Pull requests
 
         Push code on a branch and open a pull request with `gh pr create`.
         Never push to the default branch.
-
-  - type: com.docker.sandbox/agent-context@2
-    optional: true
-    config: *agent-context

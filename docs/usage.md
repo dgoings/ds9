@@ -31,14 +31,18 @@ sandbox. `--upload` copies one in.
   (`ds9 create --tailnet`, `ds9 serve`).
 - Run T3 Code in a sandbox, linked to the T3 Code on the laptop, and pair a
   phone with it (`ds9 create --t3`, `ds9 link`, `ds9 pair`).
+- Make a cloud sandbox with kits, `--tailnet` or `--t3`, and build the kits
+  into a template once (`ds9 kit build --push`). See "Kits in the cloud".
 
 What waits for a later plan, and what to know until then:
 
-- **A sandbox with kits can't be created in the cloud yet.** The cloud can't
-  build a kit, and this version has no command that builds a template from
-  one to pass as `--base`. So `--tailnet` and `--t3` are refused with
-  `--cloud`, and a cloud clone leaves out the kits its repo asks for. Make
-  the sandbox on the laptop and `ds9 move` it.
+- **A T3 thread in a sandbox can't sign in to Claude yet.** This holds on
+  the laptop and in the cloud. The sandbox's T3 reports Claude as not signed
+  in, so it won't start a thread there. The T3 server, the link and the
+  pairing work. Running Claude in a T3 thread waits on the Workbook story
+  "Give T3 threads in a sandbox a Claude sign-in". Until then, `ds9 agent`
+  is the way to run Claude in a sandbox.
+
 - **Allowing a host in the cloud needs `sbx` signed in to the token's Docker
   account,** or `--restart`. With `sbx`, the rule takes effect at once. With
   `--restart` the sandbox is stopped and started again (about a minute), which
@@ -897,9 +901,11 @@ ds9 serve ds9-web 3000
 
 `--tailnet` puts a new sandbox on your tailnet, with its name as its
 hostname. It needs the Tailscale client (see "The Tailscale client"). It is
-on `create` only, not `run`, and only for a sandbox made on the laptop: with
-`--cloud` it is refused, since a cloud create can't take a kit yet. To have
-one in the cloud, make it on the laptop and `ds9 move` it.
+on `create` only, not `run`. It works with `--cloud` too: the kits are built
+into a cloud template on this laptop, the sandbox is made from that template,
+and the layer starts its daemon as it does on the laptop (see "Kits in the
+cloud"). A restricted cloud sandbox gets `*.tailscale.com:443` in its
+policy.
 
 It adds the kit `kits/tailnet`, which runs `tailscaled` and allows
 `tailscale.com`, `*.tailscale.com` and `acme-v02.api.letsencrypt.org`. It
@@ -973,10 +979,12 @@ T3: https://ds9-hello-world-k3x9q.tail1234.ts.net
 {"name":"ds9-hello-world-k3x9q","where":"local","network":"open","warnings":[],"url":"https://ds9-hello-world-k3x9q.tail1234.ts.net"}
 ```
 
-**Only on the laptop.** With `--cloud` it is refused: `the t3 layer
-needs a kit, and a cloud create can't take kits yet. Create it on the laptop
-and move it: ds9 move <name> --to cloud`. A T3 sandbox gets to the cloud by
-`ds9 move`.
+**In the cloud.** `ds9 create --cloud --t3 --secret github --repo
+<owner/name>` works. The kits are built into a cloud template on this
+laptop, the sandbox is made from it, and the create links it to the laptop's
+T3 Code as it does for a laptop sandbox. The first build of that kit set
+takes about 90 seconds (see "Kits in the cloud"). A T3 thread in the sandbox
+can't sign in to Claude yet: see "What works in this version".
 
 **The link.** T3 Code holds it. DS9 keeps no record of it, and finds a
 sandbox's link by its tailnet address in `t3 environment list --json`. The
@@ -1040,6 +1048,86 @@ where `qr` is the QR as text.
 
 The sandbox must be running, and made with `--t3`, as for `ds9 link`.
 
+### `ds9 kit build --push`
+
+```fish
+ds9 kit build --push --kit ./my-kit
+ds9 kit build --push --t3 --name ds9-t3-base --cpus 4 --memory 8
+```
+
+Builds kits into a cloud template on this laptop and prints its id. Flags:
+`--kit` (repeatable, a `./` folder found from the folder you run `ds9` in),
+`--tailnet`, `--t3`, `--name` (the build sandbox is `<name>-kit`), `--cpus N`
+and `--memory GB`. Give at least one of `--kit`,
+`--tailnet` or `--t3`. `--push` is required: a create on the laptop builds
+its kits itself. A template carries its size, so each kit set at each size
+is its own template.
+
+The build runs `sbx --cloud create` with a 30-minute limit, reads the
+template, and removes the build sandbox. If that sandbox can't be removed,
+the command warns with the `ds9 rm` command that removes it. A Ctrl-C waits
+for the build to end and remove its sandbox, as in `ds9 create` (see "Kits in
+the cloud"). It prints the
+template, and warnings go to stderr:
+
+```
+images/tmpl_01hx...
+```
+
+```json
+{"template":"images/tmpl_01hx...","kits":["/Users/me/my-kit"],"warnings":[]}
+```
+
+`--base images/tmpl_...` then works from any entry, `createCloud` included.
+`sbx` caches the template, and DS9 keeps no record of it. To list or remove
+one: `sbx --cloud template ls`, `sbx --cloud template rm <id>`.
+
+### Kits in the cloud: what to know
+
+A cloud create with `--kit`, `--tailnet`, `--t3` or a clone's kits builds
+them into a template first (as `ds9 kit build --push` does) and makes the
+sandbox from it.
+
+- The first build of a kit set at a size takes about 75 to 95 seconds. After
+  that, a create with the same kits and size takes about 12 seconds.
+- A template is arm64, and so is its sandbox, so `--arch amd64` is refused
+  with kits. `--base` is refused with kits too.
+- The T3 kit takes the newest T3 when its template is built, and keeps it.
+  For a newer T3, remove the template: `sbx --cloud template ls`, then
+  `sbx --cloud template rm <id>`.
+- `sbx` and the Docker token must be signed in to the same Docker account.
+- A kit that declares its agent context as both `agent-context@1` and `@2` is
+  refused in the cloud (`agent-context: selected @1 and @2 requests cannot
+  compose`). A repo's own kits must declare `@2` only. DS9's own kits do.
+- A kit's network rules don't apply in the cloud. A restricted sandbox gets
+  its layers' hosts and your `--allow` hosts.
+- A kit's startup commands and files don't run there. The layers start
+  their own daemons.
+- A sandbox made from a template gets no kit's agent context
+  (`/home/agent/.claude/kits-agent-context/` is empty). This is a known limit
+  of kits in the cloud.
+- The sweep leaves kit-set templates alone.
+- A Ctrl-C during the build, in `ds9 create`, `ds9 run` or `ds9 kit build
+  --push`, waits for the build to end and remove its sandbox, then exits 130
+  with `ds9: interrupted before a sandbox was made`. A build sandbox that
+  couldn't be removed is named under `Left behind:`. A second Ctrl-C exits at
+  once, and the build sandbox (`<name>-kit`) may then be left until its
+  30-minute limit removes it.
+
+Errors that name this:
+
+- `the cloud can't build kits, and this entry has no sbx to build them. On a
+  laptop with sbx, run ds9 kit build --push --kit <folder>, then pass the
+  template it prints as --base`
+- `in the cloud, kits are built on Docker's claude agent, so --base can't be
+  given with kits or a layer that brings them`
+- `kits are built on this laptop, which makes arm64 templates, so --arch
+  amd64 can't be given with kits in the cloud`
+- `give kits to build: --kit, --tailnet or --t3`
+- `a cloud sandbox named <name>-kit already exists, and a kit build needs that
+  name. Remove it or give another --name`. The build never removes a sandbox
+  that was there before it started.
+
 ## The network
 
 The default is **open**: every internet host over TCP. **Restricted** comes from
@@ -1074,7 +1162,11 @@ A project says what its sandboxes need in `.ds9/sandbox.json`:
 (`registry/name:tag`). `network` is `open` (the default) or `restricted`.
 `allow` is a list of hosts. Any other key is an error. `--restricted` and
 `--kit` add to what the file says, and `--allow` is joined with its `allow`
-list.
+list. A `--kit ./x` or `../x` is found from the folder you run `ds9` in, and
+the file's `./` kits from the folder that holds `.ds9`. A kit named twice, by
+`--kit` and the file or by a layer, is built once, where it first appears: the
+same folder named both ways is one kit, and two folders with the same
+relative name are two.
 
 **An uploaded folder.** `--upload DIR` reads the file from `DIR` or from the
 nearest folder above it, up to the top of the checkout (the folder with
@@ -1104,9 +1196,9 @@ not trust it:
   them. A kit can add network rules, and its build steps run on the
   laptop's Docker when the sandbox is made, so read a repo's kits before
   you clone it.
-- In the cloud its kits are left out, since a cloud create can't take kits
-  yet. Nothing is said about it. They are checked but not fetched. Its
-  `network` and `allow` still apply.
+- In the cloud its kits are fetched and built like `--kit` (see "Kits in the
+  cloud"), with the same warning that names them. Its `network` and `allow`
+  apply too.
 
 A restricted clone always gets `github.com:443`, so the clone works.
 

@@ -7,6 +7,8 @@ import type { BoxInfo, ExecResult } from "../types.ts";
 import type { TailscaleApi } from "./api.ts";
 
 export const DAEMON = ["sudo", "-n", "/usr/local/bin/ds9-tailscaled"];
+// The hosts kits/tailnet allows. A cloud create puts them in its policy.
+export const TAILNET_HOSTS = ["tailscale.com:443", "*.tailscale.com:443", "acme-v02.api.letsencrypt.org:443"];
 const POLL_EVERY_MS = 3_000;
 const POLL_FOR_MS = 180_000;
 const STATUS_LIMIT_MS = 15_000;
@@ -77,8 +79,12 @@ export function tailnetLayer(deps: { api: () => Promise<TailscaleApi | undefined
 
   return {
     kits: [deps.kit],
+    hosts: TAILNET_HOSTS,
 
+    // A sandbox made from an image runs no kit startup commands, so in the cloud the daemon is started as a run.
+    // On the laptop the kit's startup command starts it, and a second start would race it.
     async created(box) {
+      if (box.info.where === "cloud") await ensureService(box, "tailnet", DAEMON, ["pgrep", "-x", "tailscaled"]);
       await login(box);
       return [];
     },

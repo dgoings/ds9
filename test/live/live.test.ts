@@ -13,6 +13,7 @@ import { promisify } from "node:util";
 import { claudeToken, dockerCredentials } from "../../src/cli/credentials.ts";
 import { createDs9, Ds9Error, type AgentOptions, type AgentRun, type BoxInfo, type CreateOptions, type Ds9, type MoveReport, type Proc, type SweepResult, type Where } from "../../src/index.ts";
 import { createCloud } from "../../src/cloud/index.ts";
+import { buildName } from "../../src/local/kitset.ts";
 import { LIMITS, makeSweeper } from "../../src/local/sweep.ts";
 import { movedTemplates, removeTemplate, sandboxOf, type Template } from "../../src/local/templates.ts";
 import { spawnRunner, type Runner } from "../../src/proc.ts";
@@ -777,16 +778,7 @@ liveTest("a T3 sandbox keeps its link across a move to the cloud and back", { cl
     await settleOn(name, "local");
 
     // The laptop gets an answer from the sandbox's URL: the tailnet daemon and the T3 server came back as runs.
-    let code = 0;
-    for (const until = Date.now() + 3 * MINUTE; code !== 200 && Date.now() < until;) {
-      try {
-        const res = await fetch(url, { signal: AbortSignal.timeout(15_000) });
-        code = res.status;
-        await res.body?.cancel();
-      } catch { code = 0; }
-      if (code !== 200) await sleep(5_000);
-    }
-    assert.equal(code, 200, "the sandbox's URL did not answer 200 from the laptop within 3 minutes of the move back");
+    assert.equal(await answers(url), 200, "the sandbox's URL did not answer 200 from the laptop within 3 minutes of the move back");
 
     const after = await ds9cli<{ environmentId: string }>(["link", name]);
     assert.equal(after.environmentId, before.environmentId, "the link changed across the move");
@@ -812,3 +804,140 @@ localTest("a clone applies the repo's project file", async () => {
     await removeEverywhere(name);
   }
 }, 15 * MINUTE);
+
+// Removes the sandbox, then the build sandbox of a kit set made for it if `ds9 ls` still lists one. The kit set's template is not
+// removed: it is sbx's cache, shared with real creates.
+async function removeWithKit(name: string): Promise<void> {
+  await removeEverywhere(name);
+  await removeEverywhere(buildName(name));
+}
+
+// Waits until the URL answers 200 from the laptop.
+async function answers(url: string, limitMs = 3 * MINUTE): Promise<number> {
+  let code = 0;
+  for (const until = Date.now() + limitMs; code !== 200 && Date.now() < until;) {
+    try {
+      const res = await fetch(url, { signal: AbortSignal.timeout(15_000) });
+      code = res.status;
+      await res.body?.cancel();
+    } catch { code = 0; }
+    if (code !== 200) await sleep(5_000);
+  }
+  return code;
+}
+
+interface BuiltKits { template: string; kits: unknown[]; warnings: string[] }
+
+cloudTest("cloud: kit build --push gives a template, and the same one again", async t => {
+  const name = liveName();
+  try {
+    const args = ["kit", "build", "--push", "--t3", "--name", name];
+    const first0 = Date.now();
+    const first = await ds9cli<BuiltKits>(args, { timeoutMs: 30 * MINUTE });
+    t.diagnostic(`kit build --push: ${Math.round((Date.now() - first0) / 1000)}s`);
+    assert.match(first.template, /^images\/tmpl_/, "the template is not an images/tmpl_ name");
+    const again0 = Date.now();
+    const second = await ds9cli<BuiltKits>(args, { timeoutMs: 30 * MINUTE });
+    t.diagnostic(`kit build --push again: ${Math.round((Date.now() - again0) / 1000)}s`);
+    assert.equal(second.template, first.template, "the second build made another template");
+
+    const listed = await spawnRunner(["sbx", "--cloud", "template", "ls", "--json"]);
+    assert.equal(listed.code, 0, `sbx --cloud template ls failed: ${listed.stderr.trim().slice(-300)}`);
+    assert.ok(listed.stdout.includes(first.template.replace(/^images\//, "")), `sbx --cloud template ls does not list ${first.template}`);
+
+    const { rows } = await rowsNamed(buildName(name));
+    assert.deepEqual(rows, [], `the build sandbox ${buildName(name)} is left`);
+  } finally {
+    await removeWithKit(name);
+  }
+}, 30 * MINUTE);
+
+liveTest("cloud: a restricted --t3 sandbox made in the cloud is linked, pushes, survives a stop and a start, and is unlinked when removed",
+  { cloud: true, tailnet: true, t3: true }, async t => {
+  const name = liveName();
+  let url: string | undefined;
+  let removed = false;
+  try {
+    const made0 = Date.now();
+    let made: { url?: string };
+    try {
+      // DS9_LIVE_REF picks the ref to clone, so a branch whose kits differ from main's can be checked before it merges.
+      const ref = process.env.DS9_LIVE_REF;
+      made = await ds9cli<{ url?: string }>(["create", "--cloud", "--t3", "--restricted", "--secret", "github", "--repo", "dgoings/ds9",
+        ...(ref === undefined || ref === "" ? [] : ["--ref", ref]), "--name", name], { timeoutMs: 30 * MINUTE });
+    } catch (e) {
+      if ((e as Error).message.includes("no secret named github")) throw new Skip("the Docker cloud account has no GitHub secret");
+      throw e;
+    }
+    t.diagnostic(`create --cloud --t3 --restricted: ${Math.round((Date.now() - made0) / 1000)}s`);
+    url = made.url;
+    assert.ok(typeof url === "string" && url !== "", "create --cloud --t3 printed no url");
+    const linked = environmentsAt(await t3.environments(), url);
+    assert.equal(linked.length, 1, `t3 environment list has ${linked.length} environments at the sandbox's URL, not one`);
+
+    // Only the exit code is read: the output names the account.
+    const gh = await ds9cli<{ exitCode: number }>(["exec", name, "--cloud", "--", "gh", "auth", "status"]);
+    assert.equal(gh.exitCode, 0, "gh is not signed in");
+
+    await ds9cli(["stop", name, "--cloud"]);
+    const start0 = Date.now();
+    await ds9cli(["start", name, "--cloud"], { timeoutMs: 20 * MINUTE });
+    assert.equal(await answers(url), 200, "the sandbox's URL did not answer 200 within 3 minutes of the start");
+    t.diagnostic(`stop then start, until the url answered: ${Math.round((Date.now() - start0) / 1000)}s`);
+    const after = await ds9cli<{ environmentId: string }>(["link", name, "--cloud"]);
+    assert.equal(after.environmentId, linked[0]!.environmentId, "the link changed across the stop and start");
+    const services = (await runsOf(name, "--cloud")).filter(r => r.label?.startsWith("ds9 service: ") === true);
+    assert.equal(services.length, 2, `runs lists ${services.length} service runs, not two (tailnet and t3)`);
+
+    await ds9cli(["rm", name, "--cloud", "--force"]);
+    removed = true;
+    assert.deepEqual(environmentsAt(await t3.environments(), url), [], "t3 environment list still has the sandbox's URL after rm");
+    const api = new TailscaleApi(async () => tailnet!);
+    assert.deepEqual(await api.nodes(name), [], `the tailnet still has a node for ${name}`);
+  } finally {
+    if (!removed) await removeWithKit(name);
+    else await removeEverywhere(buildName(name));
+    await unlinkAt(url);
+  }
+}, 30 * MINUTE);
+
+liveTest("cloud: a T3 sandbox made in the cloud moves to the laptop and keeps its link",
+  { cloud: true, tailnet: true, t3: true }, async t => {
+  const name = liveName();
+  let url: string | undefined;
+  try {
+    const made0 = Date.now();
+    const made = await ds9cli<{ url?: string }>(["create", "--cloud", "--t3", "--name", name], { timeoutMs: 30 * MINUTE });
+    t.diagnostic(`create --cloud --t3: ${Math.round((Date.now() - made0) / 1000)}s`);
+    url = made.url;
+    assert.ok(typeof url === "string" && url !== "", "create --cloud --t3 printed no url");
+    const before = await ds9cli<{ environmentId: string }>(["link", name, "--cloud"]);
+
+    const move0 = Date.now();
+    await moveTo(name, "local");
+    await settleOn(name, "local");
+    t.diagnostic(`move to the laptop: ${Math.round((Date.now() - move0) / 1000)}s`);
+    assert.equal(await answers(url), 200, "the sandbox's URL did not answer 200 from the laptop within 3 minutes of the move");
+
+    const after = await ds9cli<{ environmentId: string }>(["link", name, "--local"]);
+    assert.equal(after.environmentId, before.environmentId, "the link changed across the move");
+    assert.equal(environmentsAt(await t3.environments(), url).length, 1, "t3 environment list doesn't have the URL once");
+  } finally {
+    await cleanUpMove(name);
+    await removeEverywhere(buildName(name));
+    await unlinkAt(url);
+  }
+}, 30 * MINUTE);
+
+cloudTest("cloud: run with a kit builds it and runs in it", async t => {
+  const name = liveName();
+  try {
+    const run0 = Date.now();
+    const ran = await ds9cli<{ exitCode: number; stdout: string; stderr?: string }>(["run", "--cloud", "--kit", "./.ds9/node", "--name", name, "--", "node", "--version"], { timeoutMs: 30 * MINUTE });
+    t.diagnostic(`run --cloud --kit ./.ds9/node: ${Math.round((Date.now() - run0) / 1000)}s`);
+    assert.equal(ran.exitCode, 0, `run exited ${ran.exitCode}. stdout ends: ${ran.stdout.slice(-300)} stderr ends: ${(ran.stderr ?? "").slice(-300)}`);
+    assert.equal(ran.stdout, "v26.13.1\n");
+  } finally {
+    await removeWithKit(name);
+  }
+}, 30 * MINUTE);

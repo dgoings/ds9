@@ -80,8 +80,10 @@ function promptHint(message: string): string {
 }
 
 // Commands that make a sandbox, and the one that follows a run: an interrupt between the create and the end can leave
-// a sandbox behind under a name never printed, and an interrupt of agent stops the following and not the run.
-export const interruptible = (command: string | undefined): boolean => command === "run" || command === "create" || command === "agent" || command === "logs";
+// a sandbox behind under a name never printed, and an interrupt of agent stops the following and not the run. A kit build
+// makes a throwaway cloud sandbox, so it waits for the build to remove it, as create and run do.
+export const interruptible = (command: string | undefined): boolean =>
+  command === "run" || command === "create" || command === "kit" || command === "agent" || command === "logs";
 
 // The one line an interrupted run or create ends with.
 // Any other interrupt (one whose create failed) is its message, and what it left behind.

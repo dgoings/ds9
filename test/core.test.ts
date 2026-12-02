@@ -3,11 +3,12 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { makeDs9, type Ds9 } from "../src/core.ts";
+import { makeDs9, NO_BUILDER, type Ds9 } from "../src/core.ts";
+import { createCloud } from "../src/cloud/index.ts";
 import { createDs9 } from "../src/index.ts";
 import { Ds9Error } from "../src/errors.ts";
 import { Box, type MoveOptions, type MoveReport } from "../src/box.ts";
-import type { BoxInfo, CreateSpec, ExecOptions, Where } from "../src/types.ts";
+import type { BoxInfo, CreateSpec, ExecOptions, KitSet, Where } from "../src/types.ts";
 import { FakeBackend, FakeCloudApi, FakeRunner } from "./fakes.ts";
 
 const info = (name: string, where: Where, status: BoxInfo["status"]): BoxInfo => ({ name, where, id: name, status });
@@ -94,6 +95,11 @@ const repoDeps = (found: { project: { kits: string[]; network: "open" | "restric
   layers: { extra: { kits: ["/layer/kit"] } },
 });
 const restrictedRepo = { project: { kits: ["./.ds9/kit", "org/kit:1"], network: "restricted" as const, allow: ["pypi.org:443"] }, kits: ["/home/.ds9/cache/kits/a-b-sha/.ds9/kit", "org/kit:1"] };
+// A kit build that records what it was asked, and answers with a template, or as `answer` says.
+const builder = (answer: () => Promise<KitSet> = async () => ({ template: "images/tmpl_x", warnings: [] })) => {
+  const calls: [string[], { name: string; cpus?: number; memoryGb?: number }][] = [];
+  return { calls, buildKits: (kits: string[], o: { name: string; cpus?: number; memoryGb?: number }) => { calls.push([kits, o]); return answer(); } };
+};
 
 test("a local clone applies the repo's kits, network and allow", async () => {
   const asked: unknown[][] = [];
@@ -114,15 +120,16 @@ test("a caller's --restricted and --allow win over the repo's", async () => {
   const spec = createSpec(local);
   assert.equal(spec.network, "restricted"); assert.deepEqual(spec.allow, ["example.org:443", "github.com:443"]);
 });
-test("a cloud clone applies the network and leaves the kits out", async () => {
-  const box = await makeDs9(repoDeps(restrictedRepo)).create({ where: "cloud", name: "ds9-a", repo: "a/b" });
+test("a cloud clone applies the network and creates from the kits' template", async () => {
+  const b = builder();
+  await makeDs9({ ...repoDeps(restrictedRepo), buildKits: b.buildKits }).create({ where: "cloud", name: "ds9-a", repo: "a/b" });
   const spec = createSpec(cloud);
-  assert.deepEqual(spec.kits, []);
+  assert.deepEqual(spec.kits, []); assert.equal(spec.base, "images/tmpl_x");
   assert.equal(spec.network, "restricted"); assert.deepEqual(spec.allow, ["pypi.org:443", "github.com:443"]);
-  // Nothing is said about the kits a cloud create leaves out.
-  assert.deepEqual(box.warnings.filter(w => w.includes("sandbox.json") || w.includes("kits")), []);
   const plain = { project: { kits: [], network: "restricted" as const, allow: [] }, kits: [] };
-  assert.equal((await makeDs9(repoDeps(plain)).create({ where: "cloud", name: "ds9-b", repo: "a/b" })).warnings.some(w => w.includes("sandbox.json")), false);
+  assert.equal((await makeDs9({ ...repoDeps(plain), buildKits: b.buildKits }).create({ where: "cloud", name: "ds9-b", repo: "a/b" })).warnings.some(w => w.includes("sandbox.json")), false);
+  // A repo with no kits builds nothing.
+  assert.equal(b.calls.length, 1);
 });
 test("a clone with no project file is as before, with no warning", async () => {
   // A file in the sandbox that asks for more is not read when the entry reads the repo's file itself.
@@ -171,8 +178,6 @@ test("a local clone says which kits the repo brought", async () => {
   local.calls = [];
   const none = { project: { kits: [], network: "open" as const, allow: [] }, kits: [] };
   assert.equal((await makeDs9(repoDeps(none)).create({ where: "local", name: "ds9-b", repo: "a/b" })).warnings.some(w => w.includes("brought")), false);
-  // In the cloud the kits are left out, so the warning is the one that says so.
-  assert.equal((await makeDs9(repoDeps(restrictedRepo)).create({ where: "cloud", name: "ds9-c", repo: "a/b" })).warnings.some(w => w.includes("brought")), false);
 });
 test("a laptop host the caller allows is kept", async () => {
   const laptop = { project: { kits: [], network: "restricted" as const, allow: ["host.docker.internal:5432", "example.com:443"] }, kits: [] };
@@ -195,27 +200,15 @@ test("a repo's allow and the caller's are joined, and the caller's network wins"
   spec = createSpec(local);
   assert.equal(spec.network, "restricted"); assert.deepEqual(spec.allow, ["pypi.org:443", "other.example:443", "github.com:443"]);
 });
-test("a local clone asks for the kits to be fetched, a cloud clone doesn't", async () => {
+test("a cloud clone fetches its kits and builds them", async () => {
   const asked: unknown[][] = [];
-  await makeDs9(repoDeps(restrictedRepo, asked)).create({ where: "local", name: "ds9-a", repo: "a/b" });
-  await makeDs9(repoDeps(restrictedRepo, asked)).create({ where: "cloud", name: "ds9-b", repo: "a/b" });
-  assert.deepEqual(asked, [["a/b", undefined, { fetch: true }], ["a/b", undefined, { fetch: false }]]);
-});
-test("a cloud clone through createDs9 fetches no kit", async () => {
-  const home = mkdtempSync(join(tmpdir(), "ds9-core-home-"));
-  const before = process.env.DS9_HOME;
-  process.env.DS9_HOME = home;
-  try {
-    const fake = new FakeRunner([[["gh", "api", "repos/a/b/contents/.ds9/sandbox.json"],
-      { stdout: JSON.stringify({ content: Buffer.from('{"kits":["./kit"]}').toString("base64") }) }]]);
-    const box = await createDs9({ runner: fake.run, cloudApi: new FakeCloudApi() }).create({ where: "cloud", name: "ds9-a", repo: "a/b" });
-    assert.equal(fake.calls.some(c => c.argv.join(" ").includes("commits/")), false);
-    assert.equal(fake.calls.some(c => c.argv[0] === "git" && (c.argv[1] === "init" || c.argv[1] === "-C")), false);
-    assert.equal(box.warnings.some(w => w.includes("kits")), false);
-  } finally {
-    if (before === undefined) delete process.env.DS9_HOME; else process.env.DS9_HOME = before;
-    rmSync(home, { recursive: true, force: true });
-  }
+  const b = builder();
+  const box = await makeDs9({ ...repoDeps(restrictedRepo, asked), buildKits: b.buildKits }).create({ where: "cloud", name: "ds9-a", repo: "a/b" });
+  assert.deepEqual(asked, [["a/b", undefined, { fetch: true }]]);
+  assert.deepEqual(b.calls, [[["/home/.ds9/cache/kits/a-b-sha/.ds9/kit", "org/kit:1"], { name: "ds9-a" }]]);
+  assert.deepEqual(createSpec(cloud).kits, []);
+  // The build runs on this laptop, so the warning is given in the cloud too.
+  assert.equal(box.warnings.includes("a/b brought its own kits: ./.ds9/kit, org/kit:1. A kit can add network rules and runs build steps on this laptop."), true);
 });
 test("a bad name with a repo makes no gh call", async () => {
   const asked: unknown[][] = [];
@@ -370,4 +363,227 @@ test("createDs9 gives a Box the mover, which needs the cloud", async () => {
   const box = await createDs9({ runner: fake.run }).create({ where: "local", name: "ds9-a" });
   await assert.rejects(box.move({ to: "cloud" }), (e: Ds9Error) => e.step === "move" && e.message === "the cloud isn't set up, and a move needs the Docker token");
   assert.equal(fake.calls.some(c => c.argv[1] === "move"), false);
+});
+
+// ---- kits in the cloud: built on this laptop into a template
+
+test("a cloud create with kits builds them once and creates from the template", async () => {
+  const b = builder();
+  const d = makeDs9({ local, cloud, buildKits: b.buildKits });
+  await d.create({ where: "cloud", name: "ds9-a", kits: ["./k"] });
+  assert.deepEqual(b.calls, [[["./k"], { name: "ds9-a" }]]);
+  const spec = createSpec(cloud);
+  assert.equal(spec.base, "images/tmpl_x"); assert.deepEqual(spec.kits, []);
+  // No kits, or a local create: nothing is built.
+  await d.create({ where: "cloud", name: "ds9-b" });
+  await d.create({ where: "local", name: "ds9-c", kits: ["./k"] });
+  assert.equal(b.calls.length, 1);
+  assert.deepEqual([createSpec(local).base, createSpec(local).kits], ["claude", ["./k"]]);
+});
+test("a cloud create with a size builds the template at that size", async () => {
+  const b = builder();
+  const d = makeDs9({ local, cloud, buildKits: b.buildKits });
+  await d.create({ where: "cloud", name: "ds9-a", kits: ["./k"], size: { cpus: 4, memoryGb: 8 } });
+  await d.create({ where: "cloud", name: "ds9-b", kits: ["./k"], size: { cpus: 8 } });
+  assert.deepEqual(b.calls.map(c => c[1]), [{ name: "ds9-a", cpus: 4, memoryGb: 8 }, { name: "ds9-b", cpus: 8 }]);
+});
+test("the build's warnings are the sandbox's warnings", async () => {
+  const b = builder(async () => ({ template: "images/tmpl_x", warnings: ["couldn't remove the build sandbox ds9-a-kit (denied). Remove it: ds9 rm ds9-a-kit --force --cloud"] }));
+  const box = await makeDs9({ local, cloud, buildKits: b.buildKits }).create({ where: "cloud", name: "ds9-a", kits: ["./k"] });
+  assert.equal(box.warnings.includes("couldn't remove the build sandbox ds9-a-kit (denied). Remove it: ds9 rm ds9-a-kit --force --cloud"), true);
+});
+test("a build that fails fails the create, and nothing is made", async () => {
+  const failure = new Ds9Error("kits", "sbx could not build the kits: boom", { leftBehind: ["cloud sandbox ds9-a-kit"] });
+  const b = builder(async () => { throw failure; });
+  await assert.rejects(makeDs9({ local, cloud, buildKits: b.buildKits }).create({ where: "cloud", name: "ds9-a", kits: ["./k"] }), (e: unknown) => e === failure);
+  assert.equal(cloud.calls.some(c => c[0] === "create" || c[0] === "remove"), false);
+});
+test("an interrupt during the build waits for it and makes nothing", async () => {
+  let finish!: (set: KitSet) => void;
+  let fail!: (e: Error) => void;
+  const pending = (): Promise<KitSet> => new Promise<KitSet>((res, rej) => { finish = res; fail = rej; });
+  const b = builder(pending);
+  const d = makeDs9({ local, cloud, buildKits: b.buildKits });
+  const tick = (): Promise<void> => new Promise(r => setImmediate(r));
+  const notMade = (left: string[]) => (e: unknown): boolean => {
+    assert.ok(e instanceof Ds9Error, String(e));
+    assert.deepEqual([e.step, e.message, e.leftBehind], ["interrupted", "interrupted before a sandbox was made", left]);
+    return true;
+  };
+
+  let ctl = new AbortController();
+  let settled = false;
+  let p = d.create({ where: "cloud", name: "ds9-a", kits: ["./k"], signal: ctl.signal });
+  p.then(() => { settled = true; }, () => { settled = true; });
+  while (b.calls.length < 1) await tick();
+  ctl.abort();
+  await tick();
+  assert.equal(settled, false); // the build is waited for: it removes its own sandbox
+  finish({ template: "images/tmpl_x", warnings: [] });
+  await assert.rejects(p, notMade([]));
+  assert.equal(cloud.calls.some(c => c[0] === "create" || c[0] === "remove"), false);
+
+  // What the build left behind is still said.
+  ctl = new AbortController();
+  p = d.create({ where: "cloud", name: "ds9-b", kits: ["./k"], signal: ctl.signal });
+  while (b.calls.length < 2) await tick();
+  ctl.abort();
+  finish({ template: "images/tmpl_x", warnings: ["couldn't remove the build sandbox ds9-b-kit (denied). Remove it: ds9 rm ds9-b-kit --force --cloud"] });
+  await assert.rejects(p, notMade(["couldn't remove the build sandbox ds9-b-kit (denied). Remove it: ds9 rm ds9-b-kit --force --cloud"]));
+  ctl = new AbortController();
+  p = d.create({ where: "cloud", name: "ds9-c", kits: ["./k"], signal: ctl.signal });
+  while (b.calls.length < 3) await tick();
+  ctl.abort();
+  fail(new Ds9Error("kits", "sbx could not build the kits: killed", { leftBehind: ["cloud sandbox ds9-c-kit"] }));
+  await assert.rejects(p, notMade(["cloud sandbox ds9-c-kit"]));
+  assert.equal(cloud.calls.some(c => c[0] === "create"), false);
+});
+test("kits in the cloud with --base, with --arch amd64, or with no builder, are refused before anything is made", async () => {
+  const b = builder();
+  const d = makeDs9({ local, cloud, buildKits: b.buildKits, layers: { net: { kits: ["/k/net"] } } });
+  const refused = (message: string) => (e: unknown): boolean => {
+    assert.ok(e instanceof Ds9Error, String(e));
+    assert.deepEqual([e.step, e.message], ["create", message]);
+    return true;
+  };
+  const base = "in the cloud, kits are built on Docker's claude agent, so --base can't be given with kits or a layer that brings them";
+  await assert.rejects(d.create({ where: "cloud", name: "ds9-a", kits: ["./k"], base: "images/tmpl_y" }), refused(base));
+  await assert.rejects(d.create({ where: "cloud", name: "ds9-a", layers: ["net"], base: "images/tmpl_y" }), refused(base));
+  await assert.rejects(d.create({ where: "cloud", name: "ds9-a", kits: ["./k"], arch: "amd64" }), refused("kits are built on this laptop, which makes arm64 templates, so --arch amd64 can't be given with kits in the cloud"));
+  await assert.rejects(makeDs9({ local, cloud }).create({ where: "cloud", name: "ds9-a", kits: ["./k"] }), refused(NO_BUILDER));
+  assert.deepEqual([local.calls, cloud.calls, b.calls], [[], [], []]);
+  assert.equal(NO_BUILDER, "the cloud can't build kits, and this entry has no sbx to build them. On a laptop with sbx, run ds9 kit build --push --kit <folder>, then pass the template it prints as --base");
+  // With no kits, a base and an arch are as before.
+  await d.create({ where: "cloud", name: "ds9-a", base: "images/tmpl_y", arch: "amd64" });
+  assert.deepEqual([createSpec(cloud).base, createSpec(cloud).arch], ["images/tmpl_y", "amd64"]);
+});
+test("a restricted cloud create with a kit of its own warns that its network rules don't apply", async () => {
+  const b = builder();
+  const d = makeDs9({ local, cloud, buildKits: b.buildKits });
+  const box = await d.create({ where: "cloud", name: "ds9-a", network: "restricted", kits: ["./k", "org/kit:1"] });
+  assert.equal(box.warnings.includes("a kit's network rules don't apply in the cloud, so the hosts these kits allow are not allowed in ds9-a: ./k, org/kit:1. Add them with --allow."), true);
+  // An open one, or one on the laptop, says nothing.
+  const open = await d.create({ where: "cloud", name: "ds9-b", kits: ["./k"] });
+  const laptop = await d.create({ where: "local", name: "ds9-c", network: "restricted", kits: ["./k"] });
+  assert.equal([...open.warnings, ...laptop.warnings].some(w => w.includes("network rules")), false);
+  // A project file's kits are named as the file writes them.
+  const upload = await makeDs9({ ...projectDeps(), cloud, buildKits: b.buildKits }).create({ where: "cloud", name: "ds9-d", upload: "/src/app", kits: ["./extra"] });
+  assert.equal(upload.warnings.includes("a kit's network rules don't apply in the cloud, so the hosts these kits allow are not allowed in ds9-d: ./.ds9/kit, org/kit:1, ./extra. Add them with --allow."), true);
+  assert.deepEqual(b.calls.at(-1)![0], ["/src/app/.ds9/kit", "org/kit:1", "./extra"]);
+});
+test("buildKits builds --kit then the layers' kits and gives the template", async () => {
+  const b = builder(async () => ({ template: "images/tmpl_x", warnings: ["w"] }));
+  const d = makeDs9({ local, cloud, buildKits: b.buildKits, layers: { net: { kits: ["/k/net"] }, app: { needs: ["net"], kits: ["/k/app"] } } });
+  assert.deepEqual(await d.buildKits({ kits: ["./k"], layers: ["app"], name: "ds9-a" }), { template: "images/tmpl_x", kits: ["./k", "/k/net", "/k/app"], warnings: ["w"] });
+  assert.deepEqual(b.calls, [[["./k", "/k/net", "/k/app"], { name: "ds9-a" }]]);
+  await d.buildKits({ kits: ["./k"], cpus: 4, memoryGb: 8 });
+  assert.match(b.calls[1]![1].name, /^ds9-kits-[a-z0-9]{5}$/);
+  assert.deepEqual({ ...b.calls[1]![1], name: "" }, { name: "", cpus: 4, memoryGb: 8 });
+  await assert.rejects(d.buildKits({ kits: ["./k"], name: "tests" }), (e: Ds9Error) => e.step === "name");
+  await assert.rejects(d.buildKits({ layers: ["nope"] }), (e: Ds9Error) => e.step === "kits" && e.message === "no layer named nope");
+  await assert.rejects(makeDs9({ local, buildKits: b.buildKits }).buildKits({ kits: ["./k"] }), (e: Ds9Error) => e.step === "kits" && /the cloud isn't set up/.test(e.message));
+  assert.equal(b.calls.length, 2);
+  assert.equal(cloud.calls.length, 0);
+});
+test("buildKits with no kits is refused, and createCloud's names ds9 kit build --push", async () => {
+  const b = builder();
+  const d = makeDs9({ local, cloud, buildKits: b.buildKits, layers: { plain: {} } });
+  for (const o of [{}, { kits: [] }, { layers: ["plain"] }]) {
+    await assert.rejects(d.buildKits(o), (e: Ds9Error) => e.step === "kits" && e.message === "give kits to build: --kit, --tailnet or --t3");
+  }
+  assert.deepEqual(b.calls, []);
+  const api = new FakeCloudApi();
+  const only = createCloud({ api });
+  await assert.rejects(only.buildKits({ kits: ["./k"] }), (e: Ds9Error) => e.step === "kits" && e.message === NO_BUILDER && e.message.includes("ds9 kit build --push"));
+  await assert.rejects(only.create({ where: "cloud", name: "ds9-a", kits: ["./k"] }), (e: Ds9Error) => e.step === "create" && e.message === NO_BUILDER);
+  assert.deepEqual(api.calls, []);
+});
+
+test("a kit named by --kit and by the project file is built once, in the cloud and on the laptop", async () => {
+  const b = builder();
+  const d = makeDs9({ ...projectDeps(), cloud, buildKits: b.buildKits });
+  await d.create({ where: "cloud", name: "ds9-a", upload: "/src/app", kits: ["/src/app/.ds9/kit", "org/kit:1", "./extra"] });
+  assert.deepEqual(b.calls, [[["/src/app/.ds9/kit", "org/kit:1", "./extra"], { name: "ds9-a" }]]);
+  await makeDs9({ ...projectDeps() }).create({ where: "local", name: "ds9-b", upload: "/src/app", kits: ["/src/app/.ds9/kit"] });
+  assert.deepEqual(createSpec(local).kits, ["/src/app/.ds9/kit", "org/kit:1"]);
+});
+
+test("a caller's kit is compared as given, so a kit from another folder is not merged with the project file's ./ kit", async () => {
+  const b = builder();
+  const d = makeDs9({ ...projectDeps(), cloud, buildKits: b.buildKits });
+  // The CLI resolves --kit ./.ds9/kit against the folder it runs in, here /work, not the project folder /src/app.
+  await d.create({ where: "cloud", name: "ds9-a", upload: "/src/app", kits: ["/work/.ds9/kit"] });
+  assert.deepEqual(b.calls.at(-1)![0], ["/src/app/.ds9/kit", "org/kit:1", "/work/.ds9/kit"]);
+  // A ./ entry from a library caller goes to sbx as written, which resolves it in the process's folder, so it is kept too.
+  await d.create({ where: "cloud", name: "ds9-b", upload: "/src/app", kits: ["./.ds9/kit"] });
+  assert.deepEqual(b.calls.at(-1)![0], ["/src/app/.ds9/kit", "org/kit:1", "./.ds9/kit"]);
+  await makeDs9({ ...projectDeps() }).create({ where: "local", name: "ds9-c", upload: "/src/app", kits: ["./.ds9/kit"] });
+  assert.deepEqual(createSpec(local).kits, ["/src/app/.ds9/kit", "org/kit:1", "./.ds9/kit"]);
+});
+
+test("buildKits with a signal is interrupted as create is: the build is waited for, and what it left behind is said", async () => {
+  let finish!: (set: KitSet) => void;
+  let fail!: (e: Error) => void;
+  const b = builder(() => new Promise<KitSet>((res, rej) => { finish = res; fail = rej; }));
+  const d = makeDs9({ local, cloud, buildKits: b.buildKits });
+  const tick = (): Promise<void> => new Promise(r => setImmediate(r));
+  const notMade = (left: string[]) => (e: unknown): boolean => {
+    assert.ok(e instanceof Ds9Error, String(e));
+    assert.deepEqual([e.step, e.message, e.leftBehind], ["interrupted", "interrupted before a sandbox was made", left]);
+    return true;
+  };
+  // Aborted before it starts: nothing is built.
+  const before = new AbortController();
+  before.abort();
+  await assert.rejects(d.buildKits({ kits: ["/k"], name: "ds9-a", signal: before.signal }), notMade([]));
+  assert.equal(b.calls.length, 0);
+
+  let ctl = new AbortController();
+  let settled = false;
+  let p = d.buildKits({ kits: ["/k"], name: "ds9-a", signal: ctl.signal });
+  p.then(() => { settled = true; }, () => { settled = true; });
+  while (b.calls.length < 1) await tick();
+  ctl.abort();
+  await tick();
+  assert.equal(settled, false); // the build is waited for: it removes its own sandbox
+  finish({ template: "images/tmpl_x", warnings: [] });
+  await assert.rejects(p, notMade([]));
+  assert.deepEqual(b.calls[0]![1], { name: "ds9-a" });
+
+  ctl = new AbortController();
+  p = d.buildKits({ kits: ["/k"], name: "ds9-b", signal: ctl.signal });
+  while (b.calls.length < 2) await tick();
+  ctl.abort();
+  finish({ template: "images/tmpl_x", warnings: ["couldn't remove the build sandbox ds9-b-kit (denied). Remove it: ds9 rm ds9-b-kit --force --cloud"] });
+  await assert.rejects(p, notMade(["couldn't remove the build sandbox ds9-b-kit (denied). Remove it: ds9 rm ds9-b-kit --force --cloud"]));
+
+  ctl = new AbortController();
+  p = d.buildKits({ kits: ["/k"], name: "ds9-c", signal: ctl.signal });
+  while (b.calls.length < 3) await tick();
+  ctl.abort();
+  fail(new Ds9Error("kits", "sbx could not build the kits: killed", { leftBehind: ["cloud sandbox ds9-c-kit"] }));
+  await assert.rejects(p, notMade(["cloud sandbox ds9-c-kit"]));
+
+  ctl = new AbortController();
+  p = d.buildKits({ kits: ["/k"], name: "ds9-d", signal: ctl.signal });
+  while (b.calls.length < 4) await tick();
+  ctl.abort();
+  fail(new Ds9Error("kits", "sbx could not build the kits: killed"));
+  await assert.rejects(p, notMade([]));
+  assert.equal(cloud.calls.length, 0);
+});
+
+test("buildKits builds a kit named twice once, where it first appears", async () => {
+  const b = builder();
+  const d = makeDs9({ local, cloud, buildKits: b.buildKits, layers: { net: { kits: ["/k/net"] } } });
+  const built = await d.buildKits({ kits: ["/k/net", "/k/base", "/k/base"], layers: ["net"], name: "ds9-a" });
+  assert.deepEqual(built.kits, ["/k/net", "/k/base"]);
+  assert.deepEqual(b.calls[0]![0], ["/k/net", "/k/base"]);
+});
+test("the restricted cloud warning names a kit once when --kit and the project file both name it", async () => {
+  const b = builder();
+  const d = makeDs9({ ...projectDeps(), cloud, buildKits: b.buildKits });
+  const box = await d.create({ where: "cloud", name: "ds9-a", upload: "/src/app", kits: ["/src/app/.ds9/kit", "org/kit:1", "./extra", "./extra"] });
+  assert.equal(box.warnings.includes("a kit's network rules don't apply in the cloud, so the hosts these kits allow are not allowed in ds9-a: ./.ds9/kit, org/kit:1, ./extra. Add them with --allow."), true,
+    box.warnings.join("\n"));
 });

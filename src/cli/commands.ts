@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { Ds9, CreateOptions, RunOptions } from "../core.ts";
+import type { Ds9, BuildOptions, CreateOptions, RunOptions } from "../core.ts";
 import type { AgentMessage, AgentOptions, AgentRun } from "../agent.ts";
 import type { Box } from "../box.ts";
 import type { Proc, Signal } from "../runs.ts";
@@ -76,13 +76,19 @@ function command(p: Parsed): string[] {
   return p.rest;
 }
 
+// --kit values, with a ./ or ../ folder resolved against the folder ds9 runs in, as sbx would: the library then gets the
+// folder sbx builds, and can tell it from a project file's ./ kit. A reference or an absolute path is passed as written.
+function kitFlags(p: Parsed): string[] | undefined {
+  return many(p.values, "kit")?.map(k => k.startsWith("./") || k.startsWith("../") ? resolve(p.io.cwd, k) : k);
+}
+
 // A flag that isn't given leaves its option out.
 function createOptions(p: Parsed): CreateOptions {
   const v = p.values;
   const o: CreateOptions = { where: flag(v, "cloud") ? "cloud" : "local" };
   const name = str(v, "name"); if (name !== undefined) o.name = name;
   const base = str(v, "base"); if (base !== undefined) o.base = base;
-  const kits = many(v, "kit"); if (kits !== undefined) o.kits = kits;
+  const kits = kitFlags(p); if (kits !== undefined) o.kits = kits;
   const repo = str(v, "repo"); if (repo !== undefined) o.repo = repo;
   const ref = str(v, "ref"); if (ref !== undefined) o.ref = ref;
   const upload = str(v, "upload"); if (upload !== undefined) o.upload = resolve(p.io.cwd, upload);
@@ -135,8 +141,8 @@ const create: Command = {
     const options = createOptions(p);
     const t3 = flag(p.values, "t3");
     return async ds9 => {
-      // A cloud create is refused by the layer's own check. Here a laptop with no T3 CLI is refused before anything is made.
-      if (t3 && options.where !== "cloud") {
+      // A laptop with no T3 CLI is refused before anything is made.
+      if (t3) {
         const t = t3Of(p.io);
         if (!t.installed()) throw new Ds9Error("create", NO_T3_CLI(t.cli));
       }
@@ -151,6 +157,30 @@ const create: Command = {
       out(p.io, p.values, { name, where, ...(network === undefined ? {} : { network }), warnings: b.warnings, ...(url === undefined ? {} : { url }) },
         `${name}  ${where}  ${network ?? "-"}\n` + (url === undefined ? "" : `T3: ${url}\n`));
       warn(p.io, p.values, b.warnings);
+      return 0;
+    };
+  },
+};
+
+const kit: Command = {
+  options: { kit: { type: "string", multiple: true }, tailnet: { type: "boolean" }, t3: { type: "boolean" }, name: { type: "string" },
+    cpus: { type: "string" }, memory: { type: "string" }, push: { type: "boolean" }, ...json },
+  plan: p => {
+    if (p.positionals.length !== 1 || p.positionals[0] !== "build") throw new UsageError("give a kit command: ds9 kit build --push");
+    if (!flag(p.values, "push")) throw new UsageError("kit build needs --push: a create on the laptop builds its kits itself");
+    const v = p.values;
+    const options: BuildOptions = {};
+    const kits = kitFlags(p); if (kits !== undefined) options.kits = kits;
+    const layers = [...(flag(v, "tailnet") ? ["tailnet"] : []), ...(flag(v, "t3") ? ["t3"] : [])];
+    if (layers.length > 0) options.layers = layers;
+    const name = str(v, "name"); if (name !== undefined) options.name = name;
+    const cpus = number(v, "cpus"); if (cpus !== undefined) options.cpus = cpus;
+    const memoryGb = number(v, "memory"); if (memoryGb !== undefined) options.memoryGb = memoryGb;
+    if (p.io.signal !== undefined) options.signal = p.io.signal;
+    return async ds9 => {
+      const built = await ds9.buildKits(options);
+      out(p.io, v, { template: built.template, kits: built.kits, warnings: built.warnings }, `${built.template}\n`);
+      warn(p.io, v, built.warnings);
       return 0;
     };
   },
@@ -672,4 +702,4 @@ const pairCommand: Command = {
   },
 };
 
-export const commands: Record<string, Command> = { create, run, exec, runs, logs, kill, ls, stop, start, rm, net, agent, move, sweep, serve, link: linkCommand, pair: pairCommand };
+export const commands: Record<string, Command> = { create, kit, run, exec, runs, logs, kill, ls, stop, start, rm, net, agent, move, sweep, serve, link: linkCommand, pair: pairCommand };

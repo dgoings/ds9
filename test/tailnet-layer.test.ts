@@ -4,7 +4,7 @@ import { Box } from "../src/box.ts";
 import type { Layer } from "../src/core.ts";
 import { Ds9Error } from "../src/errors.ts";
 import type { TailscaleApi } from "../src/tailnet/api.ts";
-import { DAEMON, ensureService, serve, tailnetLayer } from "../src/tailnet/layer.ts";
+import { DAEMON, ensureService, serve, TAILNET_HOSTS, tailnetLayer } from "../src/tailnet/layer.ts";
 import type { BoxInfo, ExecOptions, ExecResult } from "../src/types.ts";
 import { FakeBackend } from "./fakes.ts";
 
@@ -219,4 +219,29 @@ test("moved starts the daemon before it logs in", async () => {
   assert.deepEqual(argvs().map(a => a[0]), ["sh", "pgrep", "tailscale", "ds9-tailscale-login"]);
   assert.deepEqual(order, ["start"]);
   assert.deepEqual(argvs().indexOf(argvs().find(a => a[0] === "pgrep")!) < argvs().findIndex(a => a[0] === "ds9-tailscale-login"), true);
+});
+
+const cloudBox = (): { box: Box; starts: unknown[][] } => {
+  const cloud: BoxInfo = { ...info, where: "cloud" };
+  const b = new Box(cloud, backend, undefined);
+  const starts: unknown[][] = [];
+  b.start = (async (argv: string[], opts?: unknown) => { starts.push([argv, opts]); return {}; }) as unknown as Box["start"];
+  return { box: b, starts };
+};
+
+test("created in the cloud starts the daemon before the login, and on the laptop does not", async () => {
+  const c = cloudBox();
+  backend.execAnswers = [{ exitCode: 1, stdout: "", stderr: "" }, status("Running")];
+  await layer.created!(c.box);
+  assert.deepEqual(argvs(), [["pgrep", "-x", "tailscaled"], ["tailscale", "status", "--json"]]);
+  assert.deepEqual(c.starts, [[DAEMON, { label: "ds9 service: tailnet" }]]);
+  backend.calls.length = 0;
+  backend.execAnswers = [status("Running")];
+  await layer.created!(box);
+  assert.deepEqual(argvs(), [["tailscale", "status", "--json"]]);
+});
+
+test("the tailnet layer names its kit's hosts", () => {
+  assert.deepEqual(layer.hosts, TAILNET_HOSTS);
+  assert.deepEqual(TAILNET_HOSTS, ["tailscale.com:443", "*.tailscale.com:443", "acme-v02.api.letsencrypt.org:443"]);
 });

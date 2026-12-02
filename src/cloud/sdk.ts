@@ -1,4 +1,4 @@
-import { pat, Sandboxes, type KitLaunchOptions, type Sandbox } from "@docker/sandboxes";
+import { ClientKits, pat, Sandboxes, type ClientCreateOptions, type KitLaunchOptions, type Sandbox } from "@docker/sandboxes";
 import type { ExecResult } from "../types.ts";
 import type { CloudApi, CloudCreate, CloudSandbox, CloudSecret } from "./api.ts";
 
@@ -46,6 +46,29 @@ export function launchOptions(input: CloudCreate): KitLaunchOptions {
   };
 }
 
+type KitInput = NonNullable<ClientCreateOptions["kits"]>[number];
+
+// Docker's bundled claude kit, exactly as kits.launch("claude") sends it. The SDK keeps the kit's bytes private
+// and launch refuses an image, so this calls launch once against a stand-in client that hands back its input.
+let claude: KitInput | undefined;
+export function claudeKit(): KitInput {
+  claude ??= (ClientKits.prototype.launch.call({ client: { create: (x: unknown) => x } } as never, "claude", {}) as unknown as { kits: KitInput[] }).kits[0]!;
+  return claude;
+}
+
+// A create from an image or an imageRef; a kit goes through kits.launch instead.
+// A cloud template ("images/tmpl_…") gets the claude kit inline, since an image alone has no kit applied and no
+// Claude credential handling (docs/spikes.md, S3). It gets no size either: the API refuses cpus with a template,
+// which carries its own shape (plan 2026-12-02-ds9-cloud-kits, Task 1 L4).
+export function createInput(input: CloudCreate): ClientCreateOptions {
+  const opts = launchOptions(input);
+  if (input.image !== undefined) {
+    const { resources: _resources, ...rest } = opts;
+    return { ...rest, image: input.image, kits: [claudeKit()] };
+  }
+  return { ...opts, ...(input.imageRef === undefined ? {} : { imageRef: input.imageRef }) };
+}
+
 // A stored secret as DS9 reads it. The service type is what `--secret github` matches when no display name does.
 export function secretRow(s: { name: string; displayName?: unknown; serviceType?: unknown }): CloudSecret {
   const row: CloudSecret = { id: s.name, displayName: String(s.displayName ?? "") };
@@ -77,11 +100,14 @@ export function sdkApi(docker: { username: string; token: string }): CloudApi {
 
   return {
     async create(input: CloudCreate): Promise<CloudSandbox> {
-      const opts = launchOptions(input);
       const sandbox = input.kit !== undefined
-        ? await client.kits.launch(input.kit, opts)
-        : await client.create({ ...opts, ...(input.image === undefined ? { imageRef: input.imageRef } : { image: input.image }) });
+        ? await client.kits.launch(input.kit, launchOptions(input))
+        : await client.create(createInput(input));
       return summary(sandbox);
+    },
+
+    async image(id: string): Promise<string | undefined> {
+      return (await client.get(id)).core?.image;
     },
 
     async waitRunning(id: string): Promise<CloudSandbox> {

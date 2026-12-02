@@ -51,7 +51,7 @@ export class CloudBackend implements Backend {
 
   async create(spec: CreateSpec): Promise<BoxInfo> {
     if (spec.kits.length > 0) {
-      throw new Ds9Error("create", "the cloud can't build kits. Build a template on a laptop first and pass its name as the base.");
+      throw new Ds9Error("create", "the cloud can't build kits. On a laptop with sbx, build them into a template with ds9 kit build --push, then pass its name as the base");
     }
     let secretIds: string[] = [];
     if (spec.secrets.length > 0) {

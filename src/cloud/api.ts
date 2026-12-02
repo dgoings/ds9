@@ -11,6 +11,7 @@ export interface CloudApi {
   create(input: CloudCreate): Promise<CloudSandbox>; // resolves when the sandbox exists, not when it runs
   waitRunning(id: string): Promise<CloudSandbox>; // resolves when the sandbox is running, rejects if it fails to start
   list(): Promise<CloudSandbox[]>;
+  image(id: string): Promise<string | undefined>; // the image the sandbox runs from: "images/tmpl_…" for a cloud template. Undefined: none named.
   run(id: string, argv: string[], opts: { cwd?: string; env?: Record<string, string>; timeoutMs?: number }): Promise<ExecResult>; // truncated when the API cut the output
   spawn(id: string, argv: string[], opts: SpawnOptions): Promise<void>; // starts argv and returns without waiting
   allowed(id: string): Promise<string[] | undefined>; // the hosts in force now. undefined means the API can't read this sandbox's rules because sbx changed them, and nothing else. Any other failure rejects.

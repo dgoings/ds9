@@ -2089,3 +2089,107 @@ watched for 18 minutes, not the sweep's 4 hours.
 `provides` line now. `ds9 create --t3` then built the kit, and the sandbox
 had `t3 v0.1.13`, the latest release that day. It linked, and `ds9 rm`
 unlinked it.
+
+## Kits in the cloud through `sbx` (2026-12-02)
+
+For the stories "Add ds9 kit build --push" and "Create a sandbox with kits
+and layers in the cloud". `sbx` 0.54.1, Docker 29.9.3.
+
+**Question:** can `sbx --cloud create` build DS9's kits into a cloud
+template today, and does a second create reuse it?
+
+- **`sbx template load` is not the route.** It uploads an image tar built
+  on the laptop (multi-GB, "several minutes") and needs a billable shape.
+- **Kits only build with the `ds9-builder` buildx builder.** Without
+  `BUILDX_BUILDER=ds9-builder`, both `sbx create --kit <folder>` (laptop
+  and cloud) and `sbx kit validate` fail: "OCI exporter is not supported
+  for the docker driver". `src/local/sbx.ts` already sets it for laptop
+  creates. `sbx kit validate` has no such setting, so it can't check a kit
+  on this machine.
+- **The cloud refuses DS9's kits as written:** `agent-context: selected @1
+  and @2 requests cannot compose; migrate all selected guidance to one
+  version`. Each kit declares its agent context as both `@1` and `@2`.
+  The laptop accepts that; the cloud doesn't. Copies that declare only
+  `@2` worked on both sides, and on the laptop the context still arrived
+  (`/home/agent/.claude/kits-agent-context/t3.md`).
+- **First cloud create with base, tailnet and T3 (`@2` only): 93 s.** It
+  built and uploaded a template named
+  `kit3src-sbx-kit-set-claude-<hash>-linux-arm64-2c4096m` (`tmpl_…`). The
+  name holds a hash of the kit set, the platform and the shape.
+- **A second create with the same kits: 7 s.** "kit set — unchanged and
+  already uploaded as template tmpl_…". So `sbx` already caches a kit set
+  as a cloud template, keyed by its contents, platform and shape.
+- **Two warnings at create:** "kit storage at /var/lib/tailscale is not
+  provisioned for cloud sandboxes; those paths live on the sandbox's own
+  disk instead", and "kit credentials for anthropic are not routed when
+  launching an uploaded or imported kit image; the sandbox starts without
+  them". (On 2026-11-01 Claude still signed in through the cloud secret
+  store despite the second warning.)
+- The sandbox was arm64 and had `tailscaled`.
+
+**Not tested:** creating through the API from the template's id with the
+`claude` kit inline; the layers' hooks in such a sandbox; a shape other
+than 2 CPUs and 4 GB.
+
+### Decision
+
+- Declare each kit's agent context as `@2` only.
+- `sbx --cloud create --kit …` with `BUILDX_BUILDER=ds9-builder` is how a
+  kit set reaches the cloud. `sbx`'s own cache makes a repeat fast, so DS9
+  needs no naming or caching of its own.
+- The test sandboxes were removed. The template was kept for the build.
+
+## Before cloud kits (2026-12-02)
+
+Task 1 of `docs/superpowers/plans/2026-12-02-ds9-cloud-kits.md`. Script:
+`spikes/ts/s13-cloud-kits.mjs`. Kits: `spikes/ts/kit-cloud/` (base, tailnet
+and T3 with agent context `@2` only). The plan's table "Decisions from
+Task 1" has each answer and what the build does with it.
+
+- **`sbx --cloud create` takes `--ttl` and `--on-timeout`.**
+- **The API reports the build's template** as `core.image`
+  (`images/tmpl_…`), and the template survives deleting the build sandbox
+  through the API (1.2 s).
+- **A cache-hit build takes 7.6 s.** The whole path, build + delete +
+  create from the template, is about 12 s.
+- **A template fixes the sandbox's size.** The API refuses `resources`
+  with a template: `'cpus' can only be specified with 'imageRef' (inline
+  mode), not with 'template'`. Each size is its own template; a 4 CPU /
+  8 GB build took 75 s the first time.
+- **A sandbox made from the template with the `claude` kit inline** reached
+  `running` in 3.3–3.5 s, arm64, with the kit applied.
+- **It runs nothing from the kits:** no `tailscaled`, no T3 server, no T3
+  `settings.json`, and no kits' agent context. The kits' files are there
+  (`/usr/local/bin/ds9-tailscaled`).
+- **A deny-all policy that lists `*.tailscale.com:443` works for the
+  tailnet:** with `tailscaled` started, the login server and a relay
+  answered, and `example.org` was refused.
+
+All test sandboxes were removed. The two templates (2 CPU / 4 GB and
+4 CPU / 8 GB) were kept as `sbx`'s cache.
+
+## The live suite with cloud kits (2026-12-02)
+
+`npm run test:live` on the branch `ds9/cloud-kits` at 5c2cd35, with
+`DS9_LIVE_REF=ds9/cloud-kits` so the restricted `--t3` test clones this
+branch (`main` still had the Workbook kit's doubled agent context). 28 of 29
+passed in 30 minutes. Nothing was left behind.
+
+| Step | Time |
+|---|---|
+| `ds9 kit build --push --t3`, first build of the kit set | 93 s (an earlier run) |
+| the same, again (cached) | 9–10 s |
+| `ds9 create --cloud --t3`, kits cached | 72 s (to a linked T3) |
+| `ds9 create --cloud --t3 --restricted --secret github --repo dgoings/ds9` (the repo's own kits too, built the first time) | 167 s |
+| `ds9 stop`, then `ds9 start --cloud`, until T3 answered | 20 s |
+| that cloud T3 sandbox moved to the laptop | 60–66 s |
+| `ds9 run --cloud --kit ./.ds9/node -- node --version` | 61 s |
+
+**The one failure** was "cloud: an agent run renews its sandbox, and a sweep
+renews it while the run goes": the sweep returned no actions. Run alone it
+passed once and failed once. Nothing in this branch touches the sweep or
+runs, so it is a flake in that test, filed as a Workbook story.
+
+An earlier run found a real bug, since fixed: `ds9 run --cloud --kit
+./.ds9/node` from the repo named the kit twice (the project file lists it
+too), and `sbx` refused the kit set.

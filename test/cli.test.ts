@@ -8,7 +8,7 @@ import { claudeToken, dockerCredentials } from "../src/cli/credentials.ts";
 import type { AgentMessage, AgentOptions, AgentStatus } from "../src/agent.ts";
 import { Ds9Error } from "../src/errors.ts";
 import type { Box, MoveOptions, MoveReport, RemoveReport } from "../src/box.ts";
-import type { CreateOptions, Ds9, RunOptions, RunOutcome } from "../src/core.ts";
+import type { BuildOptions, CreateOptions, Ds9, RunOptions, RunOutcome } from "../src/core.ts";
 import type { BoxInfo, ExecOptions, ExecResult, NetworkEntry, SweepResult, Where } from "../src/types.ts";
 import { makeDs9 } from "../src/core.ts";
 import { makeMover } from "../src/local/move.ts";
@@ -144,6 +144,8 @@ class FakeDs9 {
     return this.box({ name, where: where ?? "local", id: "1", status: this.status });
   };
   list = async () => this.listed;
+  built: BuildOptions[] = [];
+  buildKits = async (o: BuildOptions) => { if (this.fail) throw this.fail; this.built.push(o); return { template: "images/tmpl_x", kits: ["/k"], warnings: [] as string[] }; };
   sweep = async (o?: { dryRun?: boolean }): Promise<SweepResult> => { if (this.fail) throw this.fail; this.sweeps.push(o); return this.swept; };
   run = async (o: RunOptions): Promise<RunOutcome> => { if (this.fail) throw this.fail; this.ran.push(o); return this.runOutcome; };
   saveNetwork = async (_box: Box, dir: string) => { this.saved.push(dir); return { added: ["pypi.org:443"] }; };
@@ -165,7 +167,7 @@ beforeEach(() => {
 
 test("create maps its flags", async () => {
   assert.equal(await main(["create", "--cloud", "--name", "ds9-a", "--kit", "./k1", "--kit", "./k2", "--cpus", "2", "--memory", "4", "--ttl", "2h", "--restricted", "--allow", "pypi.org", "--secret", "github"], t), 0);
-  assert.deepEqual(t.ds9.created[0], { where: "cloud", name: "ds9-a", kits: ["./k1", "./k2"], size: { cpus: 2, memoryGb: 4 }, ttl: "2h", network: "restricted", allow: ["pypi.org"], secrets: ["github"] });
+  assert.deepEqual(t.ds9.created[0], { where: "cloud", name: "ds9-a", kits: [join(cwd, "k1"), join(cwd, "k2")], size: { cpus: 2, memoryGb: 4 }, ttl: "2h", network: "restricted", allow: ["pypi.org"], secrets: ["github"] });
   assert.equal(t.out, "ds9-a  cloud  restricted\n");
 });
 test("create without --restricted leaves network unset, so the project decides", async () => {
@@ -565,7 +567,7 @@ test("an interrupted create of a given name that couldn't be checked prints the 
   });
 });
 test("the first signal during run or create only aborts; a second says a sandbox may be left behind and exits 130", () => {
-  assert.deepEqual(["run", "create", "exec", "rm", "ls"].map(interruptible), [true, true, false, false, false]);
+  assert.deepEqual(["run", "create", "kit", "exec", "rm", "ls"].map(interruptible), [true, true, true, false, false, false]);
   const controller = new AbortController();
   let err = "";
   const exits: number[] = [];
@@ -1206,4 +1208,91 @@ test("usage lists link, pair and --t3", () => {
   assert.match(USAGE, /\[--tailnet\] \[--t3\]\n/);
   assert.match(USAGE, /\n {2}ds9 link <box> \[--cloud\|--local\]\n/);
   assert.match(USAGE, /\n {2}ds9 pair <box> \[--device D\] \[--cloud\|--local\]\n/);
+});
+
+test("kit build --push prints the template, and with --json one line", async () => {
+  assert.equal(await main(["kit", "build", "--push"], t), 0);
+  assert.equal(t.out, "images/tmpl_x\n");
+  assert.deepEqual(t.ds9.built[0], {});
+  t.out = "";
+  assert.equal(await main(["kit", "build", "--push", "--json"], t), 0);
+  assert.deepEqual(JSON.parse(t.out), { template: "images/tmpl_x", kits: ["/k"], warnings: [] });
+  assert.equal(t.out.trim().includes("\n"), false);
+});
+test("kit build passes --kit, --tailnet, --t3 and --name", async () => {
+  assert.equal(await main(["kit", "build", "--push", "--kit", "./k", "--tailnet", "--t3", "--name", "ds9-x"], t), 0);
+  assert.deepEqual(t.ds9.built[0], { kits: [join(cwd, "k")], layers: ["tailnet", "t3"], name: "ds9-x" });
+});
+test("kit build passes --cpus and --memory", async () => {
+  assert.equal(await main(["kit", "build", "--push", "--kit", "./k", "--cpus", "4", "--memory", "8"], t), 0);
+  assert.deepEqual(t.ds9.built[0], { kits: [join(cwd, "k")], cpus: 4, memoryGb: 8 });
+  assert.equal(await main(["kit", "build", "--push", "--cpus", "0"], t), 2);
+});
+test("kit build without --push, or with another word than build, is a usage error", async () => {
+  assert.equal(await main(["kit", "build"], t), 2);
+  assert.match(t.err, /kit build needs --push: a create on the laptop builds its kits itself/);
+  t.err = "";
+  assert.equal(await main(["kit", "other", "--push"], t), 2);
+  assert.match(t.err, /give a kit command: ds9 kit build --push/);
+  assert.equal(await main(["kit", "--push"], t), 2);
+  assert.deepEqual(t.ds9.built, []);
+});
+test("create --cloud --t3 is refused before anything is made when the laptop has no T3 CLI", async () => {
+  const { cli } = t3Io(false);
+  assert.equal(await main(["create", "--cloud", "--name", "ds9-a", "--t3"], t), 1);
+  assert.equal(t.err, `ds9 create: no T3 CLI at ${cli}. Install T3 Code, or set DS9_T3_CLI.\n`);
+  assert.deepEqual(t.ds9.created, []);
+});
+test("run --cloud --kit passes the kits", async () => {
+  assert.equal(await main(["run", "--cloud", "--kit", "./k", "--", "true"], t), 0);
+  assert.equal(t.ds9.ran[0]!.where, "cloud");
+  assert.deepEqual(t.ds9.ran[0]!.kits, [join(cwd, "k")]);
+});
+test("the usage lists kit build", () => {
+  assert.match(USAGE, /\n {2}ds9 kit build --push \[--kit K\]\.\.\. \[--tailnet\] \[--t3\] \[--name N\] \[--cpus N\] \[--memory GB\]\n/);
+});
+
+test("a ./ or ../ --kit is resolved against the current folder for create, run and kit build, and a reference is passed as written", async () => {
+  const sub = join(cwd, "sub");
+  const io = { ...t, cwd: sub };
+  const flags = ["--kit", "./kit", "--kit", "../shared", "--kit", "org/kit:1", "--kit", "/abs/kit"];
+  const want = [join(sub, "kit"), join(cwd, "shared"), "org/kit:1", "/abs/kit"];
+  assert.equal(await main(["create", "--upload", "..", ...flags], io), 0);
+  assert.deepEqual([t.ds9.created[0]!.upload, t.ds9.created[0]!.kits], [cwd, want]);
+  assert.equal(await main(["run", "--no-upload", ...flags, "--", "true"], io), 0);
+  assert.deepEqual(t.ds9.ran[0]!.kits, want);
+  assert.equal(await main(["kit", "build", "--push", ...flags], io), 0);
+  assert.deepEqual(t.ds9.built[0]!.kits, want);
+});
+
+// A kit build through the real library, held until the signal fires, then ended with `end`.
+async function interruptedKitBuild(end: (finish: (warnings: string[]) => void, fail: (e: Error) => void) => void, json = false): Promise<{ code: number; out: string; err: string }> {
+  let finish!: (warnings: string[]) => void;
+  let fail!: (e: Error) => void;
+  let started!: () => void;
+  const reached = new Promise<void>(r => { started = r; });
+  const buildKits = () => new Promise<{ template: string; warnings: string[] }>((res, rej) => {
+    finish = warnings => res({ template: "images/tmpl_x", warnings });
+    fail = rej;
+    started();
+  });
+  const ctl = new AbortController();
+  const p = main(["kit", "build", "--push", "--kit", "/k", "--name", "ds9-a", ...(json ? ["--json"] : [])],
+    { ...t, ds9: makeDs9({ cloud: new FakeBackend("cloud"), buildKits }), signal: ctl.signal });
+  await reached;
+  ctl.abort();
+  end(finish, fail);
+  const code = await p;
+  return { code, out: t.out, err: t.err };
+}
+test("an interrupted kit build waits for the build, prints no template and exits 130", async () => {
+  assert.deepEqual(await interruptedKitBuild(finish => finish([])), { code: 130, out: "", err: "ds9: interrupted before a sandbox was made\n" });
+});
+test("an interrupted kit build names what the build left behind", async () => {
+  assert.deepEqual(await interruptedKitBuild((_, fail) => fail(new Ds9Error("kits", "sbx could not build the kits: killed", { leftBehind: ["cloud sandbox ds9-a-kit"] }))),
+    { code: 130, out: "", err: "ds9: interrupted before a sandbox was made\nLeft behind: cloud sandbox ds9-a-kit\n" });
+  t.err = "";
+  const json = await interruptedKitBuild((_, fail) => fail(new Ds9Error("kits", "sbx could not build the kits: killed", { leftBehind: ["cloud sandbox ds9-a-kit"] })), true);
+  assert.equal(json.code, 130);
+  assert.deepEqual(JSON.parse(json.out), { ok: false, error: { step: "interrupted", message: "interrupted before a sandbox was made", leftBehind: ["cloud sandbox ds9-a-kit"] } });
 });

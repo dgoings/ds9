@@ -3,7 +3,7 @@ import { Ds9Error } from "./errors.ts";
 import { generateName, validateName } from "./names.ts";
 import { allowHost, hostName, isLaptop, LAPTOP, parseDuration } from "./units.ts";
 import { newlyBlocked } from "./netlog.ts";
-import type { Backend, BoxInfo, CreateSpec, ExecOptions, ExecResult, Network, NetworkEntry, Project, SweepResult, Where } from "./types.ts";
+import type { Backend, BoxInfo, CreateSpec, ExecOptions, ExecResult, Network, NetworkEntry, KitSet, Project, SweepResult, Where } from "./types.ts";
 
 export { WORKDIR };
 
@@ -26,7 +26,9 @@ export interface RunOutcome {
 
 // An optional add-on to a sandbox. Each layer decides for itself whether a sandbox is its own: DS9 keeps no record of it.
 export interface Layer {
-  kits?: string[];                                              // kit folders a local create adds
+  kits?: string[];                                              // kit folders a create adds. In the cloud they are built on this laptop into a template.
+  // The hosts its kits allow. A restricted cloud create sends them in its policy: a kit's rules don't reach a sandbox the API makes.
+  hosts?: string[];
   needs?: string[];                                             // layers chosen with this one, and set up before it
   created?(box: Box): Promise<string[]>;                        // the last step of create. Its strings are warnings. A throw fails the create, which removes the sandbox.
   moved?(box: Box): Promise<string[]>;                          // on the arrival of a move
@@ -55,9 +57,18 @@ export interface Deps {
   // Moves a sandbox to the other side. makeDs9 turns the arrival's info into a Box.
   move?: (box: Box, opts: MoveOptions) => Promise<{ info: BoxInfo; report: MoveReport }>;
   layers?: Record<string, Layer>;
+  // Builds the kits into a cloud template with sbx. name: the sandbox the build is for; the build sandbox is named from it.
+  // cpus and memoryGb: the size the sandbox will have, since a template carries its size.
+  buildKits?: (kits: string[], opts: { name: string; cpus?: number; memoryGb?: number }) => Promise<KitSet>;
 }
+// What to build into a cloud template. name: the build sandbox is named from it; generated ("ds9-kits-xxxxx") when left out.
+// cpus and memoryGb: the size of the sandboxes the template is for, since a template carries its size.
+// signal: once it fires, the build is waited for (it removes its own sandbox), and the call rejects as an interrupt.
+export interface BuildOptions { kits?: string[]; layers?: string[]; name?: string; cpus?: number; memoryGb?: number; signal?: AbortSignal }
 export interface Ds9 {
   create(options: CreateOptions): Promise<Box>;
+  // Builds kits, then the chosen layers' kits, into a cloud template. Only an entry on a laptop with sbx can.
+  buildKits(options: BuildOptions): Promise<{ template: string; kits: string[]; warnings: string[] }>;
   get(name: string, where?: Where): Promise<Box>;
   list(options?: { where?: Where }): Promise<{ boxes: BoxInfo[]; warnings: string[] }>;
   run(options: RunOptions): Promise<RunOutcome>;
@@ -68,8 +79,12 @@ export interface Ds9 {
   layers: Record<string, Layer>;
 }
 
+export const NO_BUILDER = "the cloud can't build kits, and this entry has no sbx to build them. On a laptop with sbx, run ds9 kit build --push --kit <folder>, then pass the template it prints as --base";
+
 const REPO = /^[\w.-]+\/[\w.-]+$/;
 const reason = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+// Each entry once, where it first appears.
+const once = (entries: string[]): string[] => [...new Set(entries)];
 const byName = (a: BoxInfo, b: BoxInfo): number => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
 const other = (where: Where): Where => (where === "local" ? "cloud" : "local");
 const UPLOAD = "/tmp/ds9-upload.tgz";
@@ -119,7 +134,7 @@ function step<T>(signal: AbortSignal | undefined, p: Promise<T>): Promise<T> {
 
 // A function, not an inline check, because TypeScript would otherwise keep an earlier check's answer.
 const aborted = (signal: AbortSignal | undefined): boolean => signal?.aborted === true;
-const notMade = (): Ds9Error => new Ds9Error("interrupted", "interrupted before a sandbox was made");
+const notMade = (leftBehind: string[] = []): Ds9Error => new Ds9Error("interrupted", "interrupted before a sandbox was made", leftBehind.length === 0 ? {} : { leftBehind });
 const interrupted = (name: string, removed: boolean): Ds9Error => removed
   ? new Ds9Error("interrupted", `interrupted: ${name} was removed`)
   : new Ds9Error("interrupted", `interrupted: ${name} is still there`, { leftBehind: [name] });
@@ -146,6 +161,28 @@ async function asksForMore(backend: Backend, name: string): Promise<boolean> {
     return (Array.isArray(file.kits) && file.kits.length > 0) || file.network === "restricted";
   } catch { return false; } // no file, or not one that asks for anything
 }
+
+// Each chosen layer after the ones it needs, each once.
+function chooseLayers(layers: Record<string, Layer>, names: string[], step = "create"): [string, Layer][] {
+  const chosen: [string, Layer][] = [];
+  const seen = new Set<string>();
+  const add = (x: string, by?: string): void => {
+    if (chosen.some(([y]) => y === x)) return;
+    const layer = Object.hasOwn(layers, x) ? layers[x] : undefined;
+    if (layer === undefined) throw new Ds9Error(step, by === undefined ? `no layer named ${x}` : `the ${by} layer needs the ${x} layer, which isn't set up`);
+    seen.add(x);
+    for (const n of layer.needs ?? []) if (!seen.has(n)) add(n, x);
+    chosen.push([x, layer]);
+  };
+  for (const x of names) add(x);
+  return chosen;
+}
+
+// The size a template is built at: the keys the create gives, and no others.
+const buildSize = (size: { cpus?: number; memoryGb?: number } | undefined): { cpus?: number; memoryGb?: number } => ({
+  ...(size?.cpus === undefined ? {} : { cpus: size.cpus }),
+  ...(size?.memoryGb === undefined ? {} : { memoryGb: size.memoryGb }),
+});
 
 export function makeDs9(deps: Deps): Ds9 {
   const side = (where: Where, step: string): Backend => {
@@ -210,21 +247,7 @@ export function makeDs9(deps: Deps): Ds9 {
     if (options.upload !== undefined && deps.snapshot === undefined) {
       throw new Ds9Error("upload", "this entry can't read a local folder");
     }
-    // Each chosen layer after the ones it needs, each once.
-    const chosen: [string, Layer][] = [];
-    const seen = new Set<string>();
-    const add = (x: string, by?: string): void => {
-      if (chosen.some(([y]) => y === x)) return;
-      const layer = Object.hasOwn(layers, x) ? layers[x] : undefined;
-      if (layer === undefined) throw new Ds9Error("create", by === undefined ? `no layer named ${x}` : `the ${by} layer needs the ${x} layer, which isn't set up`);
-      if (where === "cloud" && (layer.kits ?? []).length > 0) {
-        throw new Ds9Error("create", `the ${x} layer needs a kit, and a cloud create can't take kits yet. Create it on the laptop and move it: ds9 move ${options.name ?? "<name>"} --to cloud`);
-      }
-      seen.add(x);
-      for (const n of layer.needs ?? []) if (!seen.has(n)) add(n, x);
-      chosen.push([x, layer]);
-    };
-    for (const x of options.layers ?? []) add(x);
+    const chosen = chooseLayers(layers, options.layers ?? []);
 
     // Set once the backend is asked to make the sandbox: from then on an interrupt removes it.
     let made: string | undefined;
@@ -243,8 +266,8 @@ export function makeDs9(deps: Deps): Ds9 {
       let repoKits: string[] | undefined;
       if (options.upload !== undefined && deps.project !== undefined) ({ dir: projectDir, project } = await step(signal, deps.project(options.upload)));
       if (options.repo !== undefined && deps.repoProject !== undefined) {
-        // The cloud can't take kits, so they are only checked there, not fetched.
-        const found = await step(signal, deps.repoProject(options.repo, options.ref, { fetch: where === "local" }));
+        // Fetched on both sides: in the cloud the kits are built on this laptop.
+        const found = await step(signal, deps.repoProject(options.repo, options.ref, { fetch: true }));
         if (found !== undefined) ({ project, kits: repoKits } = found);
       }
       const network: Network = options.network ?? project?.network ?? "open";
@@ -254,15 +277,32 @@ export function makeDs9(deps: Deps): Ds9 {
       const fileAllow = (project?.allow ?? []).map(allowHost);
       const leftOut = repoKits === undefined ? [] : [...new Set(fileAllow.filter(h => isLaptop(h) && !callerAllow.includes(h)))];
       const allow = [...new Set([...fileAllow.filter(h => !leftOut.includes(h)), ...callerAllow])];
-      // The cloud can't build kits yet, so a repo's are left out there. Nothing is said: cloud kits are a later plan.
-      const skipRepoKits = where === "cloud" && repoKits !== undefined && repoKits.length > 0;
-      const kits = [
-        ...(repoKits !== undefined ? (skipRepoKits ? [] : repoKits) : (project?.kits ?? []).map(entry =>
+      // The project file's kits as the file writes them, not as the paths they were fetched or resolved to.
+      const fileKits = repoKits === undefined ? project?.kits ?? [] : project !== undefined && project.kits.length > 0 ? project.kits : repoKits;
+      const ownKits = [
+        ...(repoKits !== undefined ? repoKits : (project?.kits ?? []).map(entry =>
           entry.startsWith("./") && deps.kitPath !== undefined && projectDir !== undefined ? deps.kitPath(projectDir, entry) : entry)),
         ...(options.kits ?? []),
-        ...chosen.flatMap(([, layer]) => layer.kits ?? []),
       ];
+      // A kit named twice is built once, the first time it appears. The project file's `./` kits are already resolved against the
+      // project folder above; a caller's kits are compared as given, since sbx resolves a `./` one against the process's folder
+      // (the CLI resolves `--kit ./x` against the folder it runs in, so `--kit ./.ds9/node` from the project folder is the file's kit).
+      const kits = once([...ownKits, ...chosen.flatMap(([, layer]) => layer.kits ?? [])]);
+      const cloudKits = where === "cloud" && kits.length > 0;
+      if (cloudKits) {
+        if (options.base !== undefined) {
+          throw new Ds9Error("create", "in the cloud, kits are built on Docker's claude agent, so --base can't be given with kits or a layer that brings them");
+        }
+        if (options.arch === "amd64") {
+          throw new Ds9Error("create", "kits are built on this laptop, which makes arm64 templates, so --arch amd64 can't be given with kits in the cloud");
+        }
+        if (deps.buildKits === undefined) throw new Ds9Error("create", NO_BUILDER);
+      }
       if (network === "restricted" && options.repo !== undefined && !allow.includes("github.com:443")) allow.push("github.com:443");
+      // A kit's rules don't reach a sandbox the API makes, so the layers' hosts go in its policy.
+      if (where === "cloud" && network === "restricted") {
+        for (const host of chosen.flatMap(([, layer]) => layer.hosts ?? []).map(allowHost)) if (!allow.includes(host)) allow.push(host);
+      }
       if (where === "local" && network === "open") {
         const laptop = allow.find(h => LAPTOP.has(hostName(h)));
         if (laptop !== undefined) {
@@ -274,10 +314,8 @@ export function makeDs9(deps: Deps): Ds9 {
       if (leftOut.length > 0) {
         warnings.push(`this repo's .ds9/sandbox.json allows ${leftOut.join(", ")}, which is this laptop. It was left out. To allow it: ${leftOut.map(h => `--allow ${h}`).join(" ")}`);
       }
-      // Named as the file writes them, not as the paths they were fetched to.
-      if (repoKits !== undefined && repoKits.length > 0 && !skipRepoKits) {
-        const named = project !== undefined && project.kits.length > 0 ? project.kits : repoKits;
-        warnings.push(`${options.repo} brought its own kits: ${named.join(", ")}. A kit can add network rules and runs build steps on this laptop.`);
+      if (repoKits !== undefined && repoKits.length > 0) {
+        warnings.push(`${options.repo} brought its own kits: ${fileKits.join(", ")}. A kit can add network rules and runs build steps on this laptop.`);
       }
       const taken = new Set<string>();
       for (const w of ["local", "cloud"] as const) {
@@ -302,6 +340,31 @@ export function makeDs9(deps: Deps): Ds9 {
         options.repo !== undefined ? options.repo.split("/")[1]! : options.upload !== undefined ? (options.upload.split("/").filter(p => p !== "" && p !== "." && p !== "..").at(-1) ?? "box") : "box",
         taken);
 
+      if (where === "cloud" && network === "restricted" && ownKits.length > 0) {
+        // Named as the file writes them, each once: a file kit is matched by the path it was resolved or fetched to.
+        const fileKeys = ownKits.slice(0, ownKits.length - (options.kits ?? []).length);
+        const keyed: [string, string][] = [
+          ...fileKits.map((k, i): [string, string] => [k, fileKits.length === fileKeys.length ? fileKeys[i]! : k]),
+          ...(options.kits ?? []).map((k): [string, string] => [k, k]),
+        ];
+        const seen = new Set<string>();
+        const named: string[] = [];
+        for (const [kit, key] of keyed) if (!seen.has(key)) { seen.add(key); named.push(kit); }
+        warnings.push(`a kit's network rules don't apply in the cloud, so the hosts these kits allow are not allowed in ${name}: ${named.join(", ")}. Add them with --allow.`);
+      }
+      // Not raced against the signal: the build must remove its own sandbox. What it leaves behind is said even after an interrupt.
+      let template: string | undefined;
+      if (cloudKits) {
+        let built: KitSet;
+        try { built = await deps.buildKits!(kits, { name, ...buildSize(options.size) }); } catch (e) {
+          if (aborted(signal) && e instanceof Ds9Error && e.leftBehind.length > 0) throw notMade(e.leftBehind);
+          throw e;
+        }
+        if (aborted(signal)) throw notMade(built.warnings);
+        template = built.template;
+        warnings.push(...built.warnings);
+      }
+
       // Packed before the sandbox exists, so a folder that can't be packed, or is too large, costs nothing.
       let archive: Uint8Array | undefined;
       if (options.upload !== undefined) {
@@ -314,7 +377,7 @@ export function makeDs9(deps: Deps): Ds9 {
 
       const local = where === "local";
       const spec: CreateSpec = {
-        name, base: options.base ?? "claude", kits,
+        name, base: template ?? options.base ?? "claude", kits: template === undefined ? kits : [],
         cpus: options.size?.cpus ?? (local ? 4 : 2), memoryGb: options.size?.memoryGb ?? (local ? 8 : 4),
         ttlMs: parseDuration(options.ttl ?? "8h"), onTimeout: options.onTimeout ?? "stop", arch: options.arch ?? "arm64",
         secrets: options.secrets ?? [], network, allow, labels: options.labels ?? {},
@@ -356,7 +419,7 @@ export function makeDs9(deps: Deps): Ds9 {
       return sandbox;
     } catch (e) {
       if (!aborted(signal)) throw await withLeft(e, await toldLayers());
-      if (made === undefined) throw notMade();
+      if (made === undefined) throw e instanceof Ds9Error && e.step === "interrupted" ? e : notMade();
       if (createFailed) await whoseIsIt(backend, made, options.name !== undefined);
       const gone = keep ? false : await discard();
       const left = await toldLayers();
@@ -517,8 +580,28 @@ export function makeDs9(deps: Deps): Ds9 {
     return outcome;
   }
 
+  // Kits, then the chosen layers' kits, in make's order, built into a cloud template.
+  async function buildKits(options: BuildOptions): Promise<{ template: string; kits: string[]; warnings: string[] }> {
+    side("cloud", "kits");
+    const kits = once([...(options.kits ?? []), ...chooseLayers(layers, options.layers ?? [], "kits").flatMap(([, layer]) => layer.kits ?? [])]);
+    if (kits.length === 0) throw new Ds9Error("kits", "give kits to build: --kit, --tailnet or --t3");
+    if (deps.buildKits === undefined) throw new Ds9Error("kits", NO_BUILDER);
+    if (options.name !== undefined) validateName(options.name);
+    const name = options.name ?? generateName("kits", new Set());
+    const { signal } = options;
+    if (aborted(signal)) throw notMade();
+    // Not raced against the signal, as in create: the build must remove its own sandbox, and what it leaves behind is said.
+    let built: KitSet;
+    try { built = await deps.buildKits(kits, { name, ...buildSize(options) }); } catch (e) {
+      if (aborted(signal)) throw notMade(e instanceof Ds9Error ? e.leftBehind : []);
+      throw e;
+    }
+    if (aborted(signal)) throw notMade(built.warnings);
+    return { template: built.template, kits, warnings: built.warnings };
+  }
+
   return {
-    create, get, list, run,
+    create, get, list, run, buildKits,
     async sweep() { throw new Ds9Error("sweep", "a sweep runs on a laptop with sbx"); },
     layers,
     async saveNetwork(box, dir) {

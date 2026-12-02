@@ -3,7 +3,7 @@ import { check, spawnDetached, type Detacher, type RunResult, type Runner } from
 import { mergeEntries } from "../netlog.ts";
 import type { Backend, BoxInfo, CreateSpec, ExecOptions, ExecResult, Network, NetworkLog, Rules, SpawnOptions } from "../types.ts";
 
-const BUILDER = "ds9-builder";
+export const BUILDER = "ds9-builder";
 const MINUTE = 60_000;
 
 interface SbxRow { name: string; id: string; status: string; created_at?: string; last_used_at?: string }
@@ -40,6 +40,12 @@ export function execResult(r: RunResult, name: string, argv: string[], timeoutMs
   return { exitCode: r.code, stdout: r.stdout, stderr: r.stderr };
 }
 
+// The buildx builder that sbx builds kits with: made on first use.
+export async function ensureBuilder(runner: Runner, step: string): Promise<void> {
+  const inspect = await runner(["docker", "buildx", "inspect", BUILDER]);
+  if (inspect.code !== 0) await check(runner, step, ["docker", "buildx", "create", "--name", BUILDER, "--driver", "docker-container"]);
+}
+
 export class SbxBackend implements Backend {
   readonly where = "local" as const;
   private runner: Runner;
@@ -53,10 +59,7 @@ export class SbxBackend implements Backend {
   }
 
   async create(spec: CreateSpec): Promise<BoxInfo> {
-    if (spec.kits.length > 0) {
-      const inspect = await this.runner(["docker", "buildx", "inspect", BUILDER]);
-      if (inspect.code !== 0) await check(this.runner, "create", ["docker", "buildx", "create", "--name", BUILDER, "--driver", "docker-container"]);
-    }
+    if (spec.kits.length > 0) await ensureBuilder(this.runner, "create");
     const argv = ["sbx", "create", "--name", spec.name, "--cpus", String(spec.cpus), "--memory", `${spec.memoryGb}g`, spec.base];
     for (const kit of spec.kits) argv.push("--kit", kit);
     await check(this.runner, "create", argv, { env: { BUILDX_BUILDER: BUILDER }, input: "", timeoutMs: 30 * MINUTE });

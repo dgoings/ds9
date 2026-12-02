@@ -9,6 +9,7 @@ import { findProject, saveAllow } from "./project.ts";
 import { snapshot } from "./snapshot.ts";
 import { makeSweeper } from "./local/sweep.ts";
 import { repoProject } from "./local/repokits.ts";
+import { buildKitSet } from "./local/kitset.ts";
 import { TailscaleApi, type TailscaleCredentials } from "./tailnet/api.ts";
 import { tailnetLayer } from "./tailnet/layer.ts";
 import { t3Layer } from "./t3/layer.ts";
@@ -99,6 +100,7 @@ export function createDs9(options: Ds9Options = {}): Ds9 {
     snapshot: dir => snapshot(dir, runner),
     move: makeMover({ runner, local, cloud, after: movedHook(layers) }),
     layers,
+    ...(api === undefined ? {} : { buildKits: (kits, o) => buildKitSet({ runner, api }, kits, o) }),
   });
   return { ...ds9, sweep: makeSweeper({ ds9, runner, home }) };
 }
