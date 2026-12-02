@@ -2193,3 +2193,191 @@ runs, so it is a flake in that test, filed as a Workbook story.
 An earlier run found a real bug, since fixed: `ds9 run --cloud --kit
 ./.ds9/node` from the repo named the kit twice (the project file lists it
 too), and `sbx` refused the kit set.
+
+## Where create spends its time (2026-12-02)
+
+For the story "Spike: find ways to speed up sandbox creation, especially in
+cloud". Branch `ds9/speed-spike`. `sbx` 0.54.1. Each step was timed with
+`DS9_TIMING=1`, which this branch adds: every step of `create` writes
+`ds9 timing: <step> <ms>ms` to stderr. Experiments were tried on the branch
+behind spike-only switches, measured, and taken out again.
+
+### Totals
+
+The whole create, as its own timing line gives it. Two runs each, unless
+said.
+
+| Create | Run 1 | Run 2 |
+|---|---|---|
+| plain, laptop | 4.6 s | 5.8 s |
+| `--t3` (with the tailnet), laptop | 50.5 s | 50.0 s (a third: 56.7 s) |
+| plain, `--cloud` | 7.5 s | 8.5 s |
+| `--cloud --repo octocat/Hello-World` | 8.9 s | 8.9 s |
+| `--cloud --t3`, template already built | 73.7 s | 75.3 s |
+| `--cloud --t3`, template missing (a throwaway kit added) | 127.6 s | 137.1 s |
+| `--cloud --t3 --secret github --repo dgoings/ds9` (its own kits, template built) | 82.9 s | not run |
+
+### The steps of `create --cloud --t3`
+
+Template already built, two runs.
+
+| Step | Run 1 | Run 2 |
+|---|---|---|
+| credentials, and the name checked on both sides | 0.6 s | 0.5 s |
+| kit template check (`sbx --cloud create` of a build sandbox: 7.5 s; list, read image, remove it) | 9.0 s | 9.3 s |
+| the sandbox made (API create 3.0 s, running 0.3 s, network mode 0.3 s) | 3.6 s | 3.5 s |
+| `mkdir` of the workspace | 1.3 s | 1.3 s |
+| Git identity (one probe, two writes) | 2.1 s | 2.2 s |
+| tailnet: start `tailscaled` | 2.5 s | 2.5 s |
+| tailnet: wait for it, free the old node, mint a key | 1.3 s | 1.2 s |
+| tailnet: `tailscale up` | 6.7 s | 6.7 s |
+| T3: write settings, start the server | 5.7 s | 4.5 s |
+| T3: `tailscale serve` | 1.9 s | 1.7 s |
+| **T3: wait for HTTPS 200 from the laptop** | **33.8 s** | **36.6 s** |
+| T3: link to the laptop's T3 | 4.5 s | 4.7 s |
+| T3: `t3 project add` | 0.7 s | 0.5 s |
+
+With the template missing, the kit template step took 63.5 s and 73.2 s;
+everything else was the same. On the laptop, the same layers took 7.5 s
+for the tailnet and 37–43 s for T3, of which the HTTPS wait was 34–40 s.
+A cloud clone of `dgoings/ds9` took 1.4 s, and reading its project file
+and kits with `gh` took 3.7 s.
+
+**Every cloud exec pays about 0.3 s before it runs.** The cloud backend
+lists all sandboxes to find the one by name (0.12–0.2 s), then the SDK
+gets it again by id (0.12–0.2 s), then runs the command (0.35–0.5 s). A
+`create --cloud --t3` makes 19 such execs: 5–5.7 s of lookups. An exec
+with input goes through `sbx --cloud exec`, which takes 1.2–1.6 s for a
+small file.
+
+### The certificate wait
+
+**Yes, a step still waits on a new certificate.** On every `--t3` create,
+laptop or cloud, the laptop's first HTTPS request to the new name waits
+32–37 s. The T3 server is not the cause: on the laptop it answered on its
+own port inside the sandbox within 2 s of the create, before the tailnet
+login ended. Asked by its tailnet IP (`curl --resolve`), the name gave 200
+about 33 s after `tailscale serve`, as long as DS9's probe waits in a clean
+run. Until then DS9's probe timed out (curl exit 28): the TLS handshake
+waits for the certificate. Tailscale fetches it from Let's Encrypt on the first
+request.
+
+- **Reusing hostnames would not help a create.** The certificate is kept in
+  `tailscaled`'s state, which is new in every sandbox. Let's Encrypt also
+  allows only 5 certificates a week for the same name. Carrying the state
+  would help a move, which keeps the name (not measured).
+- **Asking earlier helps only by overlapping other work.** The certificate
+  can't be asked for before `tailscale up`, and the link needs it. See
+  "Steps in parallel".
+- **The probe loses about 4 s.** It gives up after 5 s and then sleeps
+  3 s, so it notices the certificate up to 8 s late.
+- **A name looked up too early costs another 10–30 s.** A laptop lookup of
+  the name before the node joined (a test poller did one) made the system
+  resolver fail for 45–67 s, while MagicDNS itself answered. DS9 doesn't
+  look the name up early today. A probe by the node's IP would be immune.
+
+### Each idea
+
+**Published kits instead of local kit folders: not worth it.** On the
+laptop, a create with base, tailnet and T3 kits took 3.2–4.6 s in
+`sbx create`, the same as with no kits (3.3–4.0 s). A changed T3 kit took
+25 s once, then 3.4 s. So a registry kit could save at most about 21 s, once
+per laptop per kit change, and it costs a pull instead. The cloud API can't
+name a registry kit. Not published, as the brief said.
+
+**Remembering the template on the laptop: tried, saves about 9 s.** The
+kit template check makes a cloud sandbox every time just to learn that the
+template exists. A spike-only cache, keyed by a hash of the kit folders and
+the size, skipped it: hashing took 2 ms, and `create --cloud --t3` took
+59.9 s instead of 74–75 s. `sbx --cloud template ls` checks a template is
+still there in 0.65 s, if that check is wanted. A missing or removed
+template must fall back to the build. Note that `t3Version: latest` is
+resolved only when the kit set is first built: neither `sbx`'s cache nor
+this one notices a new T3 release.
+
+**A pool of ready cloud sandboxes: not now.** A ready member (tailnet up,
+certificate fetched, T3 running) would only need a clone (1–2 s), the Git
+identity, `t3 project add` (0.5–4.7 s) and the link (4.5 s): about 10 s
+instead of 55–75 s, so it saves about 45–65 s. Costs and limits:
+
+- Each member is a running 2 CPU / 4 GB cloud sandbox: a pool of N costs
+  24 × N sandbox-hours a day while idle.
+- The 24-hour ceiling counts from creation. A member taken at hour 20 stops
+  4 hours later, so members must be replaced well before, say every 12
+  hours, so a claimed one has at least 12 hours.
+- Every replacement is a new tailnet node and a new certificate. Let's
+  Encrypt limits certificates per domain per week; whether each tailnet
+  counts as its own domain was not checked.
+- The name is the member's, not one from the repo or `--name`, since it is
+  the tailnet name and the certificate's.
+- Only the default shape fits: one size, the open network, the standard
+  kits, no extra secrets. A restricted network, `--secret`, a repo's own
+  kits or another size each need their own pool.
+- Someone must refill it after a claim. The hourly sweep is too slow.
+
+**Steps in parallel: tried in part, saves about 7 s, more is possible.**
+Today every step waits for the one before. What could overlap:
+
+- The two name-check listings, next to each other and to the repo's
+  project file or the kit template check: about 0.5 s.
+- The workspace steps (mkdir, clone, upload, Git identity) next to the
+  tailnet login: they don't need each other. About 3 s, more with a big
+  clone or upload.
+- Freeing the old node and minting the key on the laptop, while
+  `tailscaled` starts: about 0.6 s.
+- `tailscale serve` right after the login, so the certificate is asked for
+  while T3's settings are written, its server starts and `t3 project add`
+  runs. Only the link needs the certificate.
+
+The last one was tried, with a probe that waits up to 30 s and sleeps 1 s:
+`create --cloud --t3` took 67.3 s and 66.8 s instead of 73.7 s and 75.3 s.
+On the laptop it changed nothing (52.7 s and 49.6 s), since only `serve`
+runs there between the login and the wait. With the template cache too,
+the cloud create took 56.2 s and 55.4 s.
+
+### Recommendation
+
+Together these should bring `create --cloud --t3` with a built template
+from about 75 s to about 45–50 s. The certificate (about 33 s) is then most
+of what is left. Ranked by gain for the work:
+
+1. **Remember each kit set's template on the laptop.** Key it by a hash of
+   the kit folders' contents, the size and the platform, and keep it in
+   `~/.ds9`. On a hit, create from the template without the build sandbox;
+   if the create says the template is gone, build and try once more. This
+   saves about 9 s on every cloud create with kits or layers. `ds9 kit
+   build --push` should fill the same record.
+2. **Serve before starting T3, and probe sooner.** Run `tailscale serve`
+   right after the tailnet login, start the HTTPS probe at once, and write
+   the settings, start the server and add the project while it waits. Let
+   the probe wait longer (up to 30 s) and sleep 1 s. About 7 s off a cloud
+   `--t3` create.
+3. **Find a cloud sandbox once per create.** The cloud backend looks the
+   sandbox up by name, and the SDK gets it again, for every exec, read and
+   write. Keep the id from the create (and the SDK's handle) for the steps
+   that follow. About 5 s off a cloud `--t3` create, and 0.3 s off every
+   cloud exec elsewhere (`exec`, `agent`, `runs`).
+4. **Log into the tailnet next to the workspace steps.** Start the tailnet
+   layer's work as soon as the sandbox runs, and the mkdir, clone or upload
+   and Git identity beside it. `t3 project add` still waits for the clone.
+   About 3 s, more with a clone or upload.
+5. **Fewer round trips for the small steps.** Set the Git identity in one
+   exec that writes it only when none is set (about 1.3 s in the cloud).
+   Write T3's settings file through the API's file write instead of
+   `sbx --cloud exec` (about 1 s). Don't wait for the kit build sandbox's
+   deletion to finish (about 0.8 s; moot with item 1 on a hit).
+
+Not recommended now: published kits (no gain on a warm laptop) and a pool
+(cost, the ceiling, the certificate limit and fixed names, for about 45 s
+more). Worth a later spike: linking T3 over plain HTTP on the tailnet,
+which needs no certificate at all, if T3 and the phone accept it; and
+carrying the certificate across a move.
+
+**Also seen:** once in about 20 tailnet logins, `tailscale up` hung until the
+120 s limit, and the create failed and removed its sandbox. It did not
+happen again.
+
+Every sandbox was named `ds9-spike-…` and removed by name (two `ds9 run`
+sandboxes removed themselves); no T3 link or tailnet node of theirs was
+left. The two templates built for the throwaway
+kit were removed with `sbx --cloud template rm`.
