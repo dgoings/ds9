@@ -2089,3 +2089,52 @@ watched for 18 minutes, not the sweep's 4 hours.
 `provides` line now. `ds9 create --t3` then built the kit, and the sandbox
 had `t3 v0.1.13`, the latest release that day. It linked, and `ds9 rm`
 unlinked it.
+
+## Kits in the cloud through `sbx` (2026-12-02)
+
+For the stories "Add ds9 kit build --push" and "Create a sandbox with kits
+and layers in the cloud". `sbx` 0.54.1, Docker 29.9.3.
+
+**Question:** can `sbx --cloud create` build DS9's kits into a cloud
+template today, and does a second create reuse it?
+
+- **`sbx template load` is not the route.** It uploads an image tar built
+  on the laptop (multi-GB, "several minutes") and needs a billable shape.
+- **Kits only build with the `ds9-builder` buildx builder.** Without
+  `BUILDX_BUILDER=ds9-builder`, both `sbx create --kit <folder>` (laptop
+  and cloud) and `sbx kit validate` fail: "OCI exporter is not supported
+  for the docker driver". `src/local/sbx.ts` already sets it for laptop
+  creates. `sbx kit validate` has no such setting, so it can't check a kit
+  on this machine.
+- **The cloud refuses DS9's kits as written:** `agent-context: selected @1
+  and @2 requests cannot compose; migrate all selected guidance to one
+  version`. Each kit declares its agent context as both `@1` and `@2`.
+  The laptop accepts that; the cloud doesn't. Copies that declare only
+  `@2` worked on both sides, and on the laptop the context still arrived
+  (`/home/agent/.claude/kits-agent-context/t3.md`).
+- **First cloud create with base, tailnet and T3 (`@2` only): 93 s.** It
+  built and uploaded a template named
+  `kit3src-sbx-kit-set-claude-<hash>-linux-arm64-2c4096m` (`tmpl_…`). The
+  name holds a hash of the kit set, the platform and the shape.
+- **A second create with the same kits: 7 s.** "kit set — unchanged and
+  already uploaded as template tmpl_…". So `sbx` already caches a kit set
+  as a cloud template, keyed by its contents, platform and shape.
+- **Two warnings at create:** "kit storage at /var/lib/tailscale is not
+  provisioned for cloud sandboxes; those paths live on the sandbox's own
+  disk instead", and "kit credentials for anthropic are not routed when
+  launching an uploaded or imported kit image; the sandbox starts without
+  them". (On 2026-11-01 Claude still signed in through the cloud secret
+  store despite the second warning.)
+- The sandbox was arm64 and had `tailscaled`.
+
+**Not tested:** creating through the API from the template's id with the
+`claude` kit inline; the layers' hooks in such a sandbox; a shape other
+than 2 CPUs and 4 GB.
+
+### Decision
+
+- Declare each kit's agent context as `@2` only.
+- `sbx --cloud create --kit …` with `BUILDX_BUILDER=ds9-builder` is how a
+  kit set reaches the cloud. `sbx`'s own cache makes a repeat fast, so DS9
+  needs no naming or caching of its own.
+- The test sandboxes were removed. The template was kept for the build.
