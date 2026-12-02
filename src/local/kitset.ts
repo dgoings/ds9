@@ -24,6 +24,15 @@ export async function buildKitSet(
   const { runner, api } = deps;
   const build = buildName(opts.name);
   validateName(build);
+  // The build name must be free, and only a sandbox this build made is ever removed: one that was there before is someone's.
+  let before;
+  try { before = await api.list(); } catch (e) {
+    throw new Ds9Error("kits", `could not list cloud sandboxes to check that ${build} is free: ${reason(e)}`, { cause: e });
+  }
+  if (before.some(s => s.displayName === build)) {
+    throw new Ds9Error("kits", `a cloud sandbox named ${build} already exists, and a kit build needs that name. Remove it or give another --name`);
+  }
+  const known = new Set(before.map(s => s.id));
   await ensureBuilder(runner, "kits");
   const argv = ["sbx", "--cloud", "create", "--name", build, "--cpus", String(opts.cpus ?? 2), "--memory", `${opts.memoryGb ?? 4}g`,
     "--ttl", "30m", "--on-timeout", "delete", "claude"];
@@ -32,7 +41,7 @@ export async function buildKitSet(
   const r = await runner(argv, { env: { BUILDX_BUILDER: BUILDER }, input: "", timeoutMs: BUILD_LIMIT_MS });
   let made;
   let listError: unknown;
-  try { made = (await api.list()).find(s => s.displayName === build); } catch (e) { listError = e; }
+  try { made = (await api.list()).find(s => s.displayName === build && !known.has(s.id)); } catch (e) { listError = e; }
   if (r.code !== 0) {
     const left: string[] = listError === undefined ? [] : [`cloud sandbox ${build}`];
     if (made !== undefined) {
