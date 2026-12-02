@@ -2138,3 +2138,32 @@ than 2 CPUs and 4 GB.
   kit set reaches the cloud. `sbx`'s own cache makes a repeat fast, so DS9
   needs no naming or caching of its own.
 - The test sandboxes were removed. The template was kept for the build.
+
+## Before cloud kits (2026-12-02)
+
+Task 1 of `docs/superpowers/plans/2026-12-02-ds9-cloud-kits.md`. Script:
+`spikes/ts/s13-cloud-kits.mjs`. Kits: `spikes/ts/kit-cloud/` (base, tailnet
+and T3 with agent context `@2` only). The plan's table "Decisions from
+Task 1" has each answer and what the build does with it.
+
+- **`sbx --cloud create` takes `--ttl` and `--on-timeout`.**
+- **The API reports the build's template** as `core.image`
+  (`images/tmpl_…`), and the template survives deleting the build sandbox
+  through the API (1.2 s).
+- **A cache-hit build takes 7.6 s.** The whole path, build + delete +
+  create from the template, is about 12 s.
+- **A template fixes the sandbox's size.** The API refuses `resources`
+  with a template: `'cpus' can only be specified with 'imageRef' (inline
+  mode), not with 'template'`. Each size is its own template; a 4 CPU /
+  8 GB build took 75 s the first time.
+- **A sandbox made from the template with the `claude` kit inline** reached
+  `running` in 3.3–3.5 s, arm64, with the kit applied.
+- **It runs nothing from the kits:** no `tailscaled`, no T3 server, no T3
+  `settings.json`, and no kits' agent context. The kits' files are there
+  (`/usr/local/bin/ds9-tailscaled`).
+- **A deny-all policy that lists `*.tailscale.com:443` works for the
+  tailnet:** with `tailscaled` started, the login server and a relay
+  answered, and `example.org` was refused.
+
+All test sandboxes were removed. The two templates (2 CPU / 4 GB and
+4 CPU / 8 GB) were kept as `sbx`'s cache.

@@ -1,0 +1,72 @@
+# syntax=docker/sandbox-kit:3
+# Puts a sandbox on a tailnet. Opt-in, because it widens egress to
+# Tailscale's hosts. It publishes nothing by itself: it only joins the
+# network.
+#
+# The auth key never lives in the kit or the sandbox environment (sbx has
+# no custom secret services). `ds9 create` and `ds9 move` mint a short-lived
+# login key and pipe it to `ds9-tailscale-login <hostname>` on stdin, inside
+# the sandbox.
+#
+# Node state persists on a volume, so restarts reconnect without the key.
+schemaVersion: "3"
+displayName: DS9 tailnet
+description: >-
+  Runs tailscaled in userspace mode so the sandbox joins the tailnet.
+
+kind: mixin
+
+args:
+  tailscaleVersion:
+    default: "1.104.4"
+    pattern: '^[0-9]+\.[0-9]+\.[0-9]+$'
+    description: Tailscale release to install
+    buildArg: TAILSCALE_VERSION
+
+provides: ["tailscale@${{ kit.args.tailscaleVersion }}"]
+
+capabilities:
+  - type: com.docker.sandbox/network-policy@1
+    config:
+      runtime:
+        allow:
+          # Control plane, login, log upload, and DERP relays (derpN.*).
+          - tailscale.com
+          - "*.tailscale.com"
+          # The HTTPS certificate for <name>.<tailnet>.ts.net comes from
+          # Let's Encrypt over ACME.
+          - acme-v02.api.letsencrypt.org
+
+  # Node identity survives stop/start and daemon restarts.
+  - type: com.docker.sandbox/volume@1
+    description: tailscaled node state
+    config: {path: /var/lib/tailscale, size: 64m, mode: "0700"}
+
+  # With nothing attached the sandbox would otherwise auto-stop and drop
+  # off the tailnet. Cloud sandboxes cannot provide this; they keep their
+  # TTL instead.
+  - type: com.docker.sandbox/long-running@1
+    optional: true
+
+  - type: com.docker.sandbox/lifecycle@1
+    config:
+      startup:
+        - command: /usr/local/bin/ds9-tailscaled
+          user: "0"
+          background: true
+          env: [HTTP_PROXY, HTTPS_PROXY, NO_PROXY, SSL_CERT_FILE]
+          description: Start tailscaled in userspace-networking mode
+
+  - type: com.docker.sandbox/agent-context@2
+    optional: true
+    config: &agent-context
+      content: |
+        # Tailnet
+
+        This sandbox is on a tailnet (userspace networking; `tailscale
+        status` shows the node). Do not run `tailscale down` or
+        `tailscale logout`: that disconnects the client driving this
+        session.
+
+
+dockerfile: tailnet.dockerfile

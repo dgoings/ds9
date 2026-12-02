@@ -1,0 +1,86 @@
+# syntax=docker/sandbox-kit:3
+# Runs the T3 server on a loopback port. It publishes nothing by itself.
+# The GitHub hosts for git and gh come from the base kit.
+schemaVersion: "3"
+displayName: DS9 T3
+description: >-
+  T3 Code runtime, started on a loopback port. It publishes nothing by itself.
+
+kind: mixin
+
+args:
+  t3Version:
+    default: "latest"
+    pattern: '^(latest|[0-9]+\.[0-9]+\.[0-9]+)$'
+    description: T3 Code release whose runtime is installed at /opt/t3. "latest" is the newest release when the kit is built.
+    buildArg: T3_VERSION
+  t3Telemetry:
+    default: "false"
+    enum: ["true", "false"]
+    description: Anonymous t3 server telemetry
+    env: T3CODE_TELEMETRY_ENABLED
+  servePort:
+    default: "3773"
+    pattern: '^[0-9]+$'
+    description: Loopback port of the t3 server
+    env: DS9_T3_PORT
+
+# No `provides`: sbx wants a version number in it, and refuses "t3@latest".
+
+capabilities:
+  - type: com.docker.sandbox/network-policy@1
+    config:
+      runtime:
+        allow:
+          # T3's SSH launcher downloads its runtime from GitHub releases,
+          # which redirect here.
+          - release-assets.githubusercontent.com:443
+          - objects.githubusercontent.com:443
+
+  - type: com.docker.sandbox/lifecycle@1
+    config:
+      startup:
+        - command: /usr/local/bin/ds9-t3-serve
+          user: agent
+          background: true
+          env:
+            - DS9_T3_PORT
+            - WORKSPACE_DIR
+            - HTTP_PROXY
+            - HTTPS_PROXY
+            - NO_PROXY
+            - http_proxy
+            - https_proxy
+            - no_proxy
+            - NODE_USE_ENV_PROXY
+            - NODE_EXTRA_CA_CERTS
+            - SSL_CERT_FILE
+            - REQUESTS_CA_BUNDLE
+            - GH_TOKEN
+            - ANTHROPIC_API_KEY
+            - MCP_GATEWAY_URL
+            - MCP_SENTINEL_TOKEN_NAME
+            - T3CODE_TELEMETRY_ENABLED
+          description: Start the T3 server on loopback
+
+      files:
+        - path: /home/agent/.t3/userdata/settings.json
+          content: |
+            {
+              "linkedEnvironmentsEnabled": true,
+              "guestSharingEnabled": true
+            }
+          mode: "0644"
+          overwrite: false
+          description: Turn on T3's linked-environments Labs setting
+
+  - type: com.docker.sandbox/agent-context@2
+    optional: true
+    config: &agent-context
+      content: |
+        # T3 Code
+
+        `t3` (T3 Code) is on PATH. Do not stop or restart the T3 server.
+
+
+dockerfile: t3.dockerfile

@@ -83,13 +83,13 @@ Kits: copies of `kits/base`, `kits/tailnet`, `kits/t3` under `spikes/ts/kit-clou
 
 | Check | Outcome | What the tasks do |
 |---|---|---|
-| L1 | | |
-| L2 | | |
-| L3 | | |
-| L4 | | |
-| L5 | | |
-| L6 | | |
-| L7 | | |
+| L1 | Yes: `sbx --cloud create` takes `--ttl` and `--on-timeout`. | The build passes `--ttl 15m --on-timeout delete`, so a killed build's sandbox goes by itself. |
+| L2 | Yes: `core.image` reads `images/tmpl_…`, the same id as `sbx`'s "template" line. | The build reads `core.image`. No parsing of `sbx` output. |
+| L3 | Yes: the template survives an API delete of the build sandbox (1.2 s). A repeat build said "unchanged and already uploaded" and returned in 7.6 s. | As planned: the build removes its sandbox through the API. |
+| L4 | **The API refuses a size with a template:** `'cpus' can only be specified with 'imageRef' (inline mode), not with 'template'`. The template carries its shape (`…-2c4096m`). With no `resources`, both a 2 CPU / 4 GB and a 4 CPU / 8 GB template reached `running` in 3.3–3.5 s, `aarch64`, with the `claude` kit applied and the template's size. `SBX_CRED_ANTHROPIC_MODE` was unset, as expected with no Claude secret in the account. A new shape's first build took 75 s. | Task 4 builds at the create's `--cpus`/`--memory`. Task 3's `createInput` leaves out `resources` when it sends an `image` (it may keep `platform`, which was accepted). |
+| L5 | No `tailscaled`, nothing on 3773, no T3 `settings.json`, and no kits' agent context in `/home/agent/.claude/kits-agent-context/`. `/usr/local/bin/ds9-tailscaled` is there. | Task 6 as planned. The docs list the missing agent context as a known limit of a cloud sandbox with kits. |
+| L6 | Yes: with `tailscaled` started, `login.tailscale.com` 302, `derp1.tailscale.com` 200, `controlplane.tailscale.com` 302 through the deny-all policy; `example.org` refused. | No refusal for `--restricted --tailnet` in the cloud. `*.tailscale.com:443` goes in the policy. |
+| L7 | Cache hit: build 7.6 s + delete 1.2 s + create 3.5 s ≈ 12.3 s. | The docs give about 12 s with the kits built, and about 75–95 s the first time for a kit set and size. |
 
 ### Task 2: Kits declare agent context `@2` only
 
