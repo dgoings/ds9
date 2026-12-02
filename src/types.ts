@@ -41,3 +41,5 @@ export interface Backend {
   restore(name: string, rules: Rules): Promise<void>; // makes the rules hold on a sandbox that has just arrived
   secretNames?(): Promise<string[]>; // cloud only: the display names and service types of the account's stored secrets, each once
 }
+
+export interface KitSet { template: string; warnings: string[] } // template: "images/tmpl_…"

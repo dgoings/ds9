@@ -3,7 +3,7 @@ import { Ds9Error } from "./errors.ts";
 import { generateName, validateName } from "./names.ts";
 import { allowHost, hostName, isLaptop, LAPTOP, parseDuration } from "./units.ts";
 import { newlyBlocked } from "./netlog.ts";
-import type { Backend, BoxInfo, CreateSpec, ExecOptions, ExecResult, Network, NetworkEntry, Project, SweepResult, Where } from "./types.ts";
+import type { Backend, BoxInfo, CreateSpec, ExecOptions, ExecResult, Network, NetworkEntry, KitSet, Project, SweepResult, Where } from "./types.ts";
 
 export { WORKDIR };
 
@@ -55,6 +55,9 @@ export interface Deps {
   // Moves a sandbox to the other side. makeDs9 turns the arrival's info into a Box.
   move?: (box: Box, opts: MoveOptions) => Promise<{ info: BoxInfo; report: MoveReport }>;
   layers?: Record<string, Layer>;
+  // Builds the kits into a cloud template with sbx. name: the sandbox the build is for; the build sandbox is named from it.
+  // cpus and memoryGb: the size the sandbox will have, since a template carries its size.
+  buildKits?: (kits: string[], opts: { name: string; cpus?: number; memoryGb?: number }) => Promise<KitSet>;
 }
 export interface Ds9 {
   create(options: CreateOptions): Promise<Box>;
