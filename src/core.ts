@@ -396,7 +396,7 @@ export function makeDs9(deps: Deps): Ds9 {
       }
 
       const exec = (stepName: string, argv: string[], opts?: ExecOptions, explain?: (why: string) => string) =>
-        step(signal, timed(`${stepName} ${argv[0]}`, () => setUp(discard, name, stepName, argv.join(" "), () => backend.exec(name, argv, opts), explain)));
+        step(signal, timed(`${stepName} ${argv.slice(0, 2).join(" ")}`, () => setUp(discard, name, stepName, argv.join(" "), () => backend.exec(name, argv, opts), explain)));
       await exec("create", ["mkdir", "-p", WORKDIR], undefined, why => `could not make ${WORKDIR} in ${name}: ${why}`);
       if (options.repo !== undefined) {
         const inWorkdir = { cwd: WORKDIR, timeoutMs: CLONE_TIMEOUT_MS };
