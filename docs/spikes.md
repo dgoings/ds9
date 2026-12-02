@@ -2167,3 +2167,29 @@ Task 1" has each answer and what the build does with it.
 
 All test sandboxes were removed. The two templates (2 CPU / 4 GB and
 4 CPU / 8 GB) were kept as `sbx`'s cache.
+
+## The live suite with cloud kits (2026-12-02)
+
+`npm run test:live` on the branch `ds9/cloud-kits` at 5c2cd35, with
+`DS9_LIVE_REF=ds9/cloud-kits` so the restricted `--t3` test clones this
+branch (`main` still had the Workbook kit's doubled agent context). 28 of 29
+passed in 30 minutes. Nothing was left behind.
+
+| Step | Time |
+|---|---|
+| `ds9 kit build --push --t3`, first build of the kit set | 93 s (an earlier run) |
+| the same, again (cached) | 9–10 s |
+| `ds9 create --cloud --t3`, kits cached | 72 s (to a linked T3) |
+| `ds9 create --cloud --t3 --restricted --secret github --repo dgoings/ds9` (the repo's own kits too, built the first time) | 167 s |
+| `ds9 stop`, then `ds9 start --cloud`, until T3 answered | 20 s |
+| that cloud T3 sandbox moved to the laptop | 60–66 s |
+| `ds9 run --cloud --kit ./.ds9/node -- node --version` | 61 s |
+
+**The one failure** was "cloud: an agent run renews its sandbox, and a sweep
+renews it while the run goes": the sweep returned no actions. Run alone it
+passed once and failed once. Nothing in this branch touches the sweep or
+runs, so it is a flake in that test, filed as a Workbook story.
+
+An earlier run found a real bug, since fixed: `ds9 run --cloud --kit
+./.ds9/node` from the repo named the kit twice (the project file lists it
+too), and `sbx` refused the kit set.
