@@ -8,7 +8,7 @@ import { claudeToken, dockerCredentials } from "../src/cli/credentials.ts";
 import type { AgentMessage, AgentOptions, AgentStatus } from "../src/agent.ts";
 import { Ds9Error } from "../src/errors.ts";
 import type { Box, MoveOptions, MoveReport, RemoveReport } from "../src/box.ts";
-import type { CreateOptions, Ds9, RunOptions, RunOutcome } from "../src/core.ts";
+import type { BuildOptions, CreateOptions, Ds9, RunOptions, RunOutcome } from "../src/core.ts";
 import type { BoxInfo, ExecOptions, ExecResult, NetworkEntry, SweepResult, Where } from "../src/types.ts";
 import { makeDs9 } from "../src/core.ts";
 import { makeMover } from "../src/local/move.ts";
@@ -144,6 +144,8 @@ class FakeDs9 {
     return this.box({ name, where: where ?? "local", id: "1", status: this.status });
   };
   list = async () => this.listed;
+  built: BuildOptions[] = [];
+  buildKits = async (o: BuildOptions) => { if (this.fail) throw this.fail; this.built.push(o); return { template: "images/tmpl_x", kits: ["/k"], warnings: [] as string[] }; };
   sweep = async (o?: { dryRun?: boolean }): Promise<SweepResult> => { if (this.fail) throw this.fail; this.sweeps.push(o); return this.swept; };
   run = async (o: RunOptions): Promise<RunOutcome> => { if (this.fail) throw this.fail; this.ran.push(o); return this.runOutcome; };
   saveNetwork = async (_box: Box, dir: string) => { this.saved.push(dir); return { added: ["pypi.org:443"] }; };
@@ -1206,4 +1208,46 @@ test("usage lists link, pair and --t3", () => {
   assert.match(USAGE, /\[--tailnet\] \[--t3\]\n/);
   assert.match(USAGE, /\n {2}ds9 link <box> \[--cloud\|--local\]\n/);
   assert.match(USAGE, /\n {2}ds9 pair <box> \[--device D\] \[--cloud\|--local\]\n/);
+});
+
+test("kit build --push prints the template, and with --json one line", async () => {
+  assert.equal(await main(["kit", "build", "--push"], t), 0);
+  assert.equal(t.out, "images/tmpl_x\n");
+  assert.deepEqual(t.ds9.built[0], {});
+  t.out = "";
+  assert.equal(await main(["kit", "build", "--push", "--json"], t), 0);
+  assert.deepEqual(JSON.parse(t.out), { template: "images/tmpl_x", kits: ["/k"], warnings: [] });
+  assert.equal(t.out.trim().includes("\n"), false);
+});
+test("kit build passes --kit, --tailnet, --t3 and --name", async () => {
+  assert.equal(await main(["kit", "build", "--push", "--kit", "./k", "--tailnet", "--t3", "--name", "ds9-x"], t), 0);
+  assert.deepEqual(t.ds9.built[0], { kits: ["./k"], layers: ["tailnet", "t3"], name: "ds9-x" });
+});
+test("kit build passes --cpus and --memory", async () => {
+  assert.equal(await main(["kit", "build", "--push", "--kit", "./k", "--cpus", "4", "--memory", "8"], t), 0);
+  assert.deepEqual(t.ds9.built[0], { kits: ["./k"], cpus: 4, memoryGb: 8 });
+  assert.equal(await main(["kit", "build", "--push", "--cpus", "0"], t), 2);
+});
+test("kit build without --push, or with another word than build, is a usage error", async () => {
+  assert.equal(await main(["kit", "build"], t), 2);
+  assert.match(t.err, /kit build needs --push: a create on the laptop builds its kits itself/);
+  t.err = "";
+  assert.equal(await main(["kit", "other", "--push"], t), 2);
+  assert.match(t.err, /give a kit command: ds9 kit build --push/);
+  assert.equal(await main(["kit", "--push"], t), 2);
+  assert.deepEqual(t.ds9.built, []);
+});
+test("create --cloud --t3 is refused before anything is made when the laptop has no T3 CLI", async () => {
+  const { cli } = t3Io(false);
+  assert.equal(await main(["create", "--cloud", "--name", "ds9-a", "--t3"], t), 1);
+  assert.equal(t.err, `ds9 create: no T3 CLI at ${cli}. Install T3 Code, or set DS9_T3_CLI.\n`);
+  assert.deepEqual(t.ds9.created, []);
+});
+test("run --cloud --kit passes the kits", async () => {
+  assert.equal(await main(["run", "--cloud", "--kit", "./k", "--", "true"], t), 0);
+  assert.equal(t.ds9.ran[0]!.where, "cloud");
+  assert.deepEqual(t.ds9.ran[0]!.kits, ["./k"]);
+});
+test("the usage lists kit build", () => {
+  assert.match(USAGE, /\n {2}ds9 kit build --push \[--kit K\]\.\.\. \[--tailnet\] \[--t3\] \[--name N\] \[--cpus N\] \[--memory GB\]\n/);
 });
