@@ -378,6 +378,15 @@ threads there. `rm` backs up the work, unlinks it from T3 and removes it.
 
 Check: `ds9 ls` no longer lists the sandbox.
 
+To make the same sandbox in the cloud, use this create in place of the first:
+
+```fish
+ds9 create --cloud --t3 --secret github --repo <owner/name>
+```
+
+The first build of the kit set takes about 90 seconds. A repeat takes about
+12. Add `--cloud` to the other commands.
+
 ## If something fails
 
 - **A create fails partway.** It removes what it made. The error says what

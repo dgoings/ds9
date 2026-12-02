@@ -70,7 +70,10 @@ Below, `[--cloud]` means: add it for a cloud sandbox.
 
 When Dylan wants to watch or steer the sandbox from T3 Code or a phone, create it with `--t3`, on the laptop:
 `ds9 create --t3 --repo owner/name --json`. The output has `url`, its T3 address. The sandbox shows up in the T3 Code app.
-A T3 sandbox can't be created in the cloud. To get one there, create it on the laptop and `ds9 move` it.
+For a task that must outlast the laptop, create it in the cloud: `ds9 create --cloud --t3 --secret github --repo owner/name --json`.
+The first build takes about 90 s.
+A T3 thread in a sandbox can't sign in to Claude yet, on the laptop or in the cloud, so T3 won't start a thread there.
+The server, the link and the pairing work. Use `ds9 agent` to run Claude in the sandbox.
 For a phone, run `ds9 pair <box>` and give Dylan the QR it prints, to scan. Never give him the URL or the app link: they hold a pairing token, and the app link does not open on a phone.
 Never put the pairing output in a file, an issue or the task text. A pairing works once and expires in 10 minutes. Run `ds9 pair` again for another.
 The link survives a stop, a start and a move. It expires after 30 days, and the hourly sweep renews it while the sandbox runs.
