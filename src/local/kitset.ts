@@ -26,26 +26,31 @@ export async function buildKitSet(
   validateName(build);
   await ensureBuilder(runner, "kits");
   const argv = ["sbx", "--cloud", "create", "--name", build, "--cpus", String(opts.cpus ?? 2), "--memory", `${opts.memoryGb ?? 4}g`,
-    "--ttl", "15m", "--on-timeout", "delete", "claude"];
+    "--ttl", "30m", "--on-timeout", "delete", "claude"];
   for (const kit of kits) argv.push("--kit", kit);
   const command = argv.join(" ");
   const r = await runner(argv, { env: { BUILDX_BUILDER: BUILDER }, input: "", timeoutMs: BUILD_LIMIT_MS });
-  const made = (await api.list()).find(s => s.displayName === build);
+  let made;
+  let listError: unknown;
+  try { made = (await api.list()).find(s => s.displayName === build); } catch (e) { listError = e; }
   if (r.code !== 0) {
-    const left: string[] = [];
+    const left: string[] = listError === undefined ? [] : [`cloud sandbox ${build}`];
     if (made !== undefined) {
       try { await api.remove(made.id); } catch { left.push(`cloud sandbox ${build}`); }
     }
-    const detail = (r.stderr.trim() !== "" ? r.stderr : r.stdout).trim().slice(-2000);
+    const detail = (r.stderr.trim() !== "" ? r.stderr : r.stdout).trim().slice(-2000) || `exit ${r.code}`;
     throw new Ds9Error("kits", `sbx could not build the kits: ${detail}`, { command, leftBehind: left });
+  }
+  if (listError !== undefined) {
+    throw new Ds9Error("kits", `could not list cloud sandboxes to find ${build}: ${reason(listError)}`, { command, leftBehind: [`cloud sandbox ${build}`], cause: listError });
   }
   if (made === undefined) throw new Ds9Error("kits", `sbx made no sandbox named ${build}, so the kits' template is not known`, { command });
   let image: string | undefined;
   try {
     image = await api.image(made.id);
   } catch (e) {
-    await removeQuietly(api, made.id, build);
-    throw new Ds9Error("kits", `could not read the image of ${build}: ${reason(e)}`, { command, cause: e });
+    const left = await removeQuietly(api, made.id, build);
+    throw new Ds9Error("kits", `could not read the image of ${build}: ${reason(e)}`, { command, leftBehind: left, cause: e });
   }
   if (image === undefined || !TEMPLATE.test(image)) {
     const left = await removeQuietly(api, made.id, build);
