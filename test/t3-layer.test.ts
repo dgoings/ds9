@@ -6,7 +6,7 @@ import type { Layer } from "../src/core.ts";
 import { Ds9Error } from "../src/errors.ts";
 import { createDs9 } from "../src/index.ts";
 import type { RunResult } from "../src/proc.ts";
-import { RENEW_WITHIN_DAYS, resumeMessage, T3_FILE, t3Layer } from "../src/t3/layer.ts";
+import { RENEW_WITHIN_DAYS, resumeMessage, T3_FILE, T3_HOSTS, T3_SETTINGS, T3_SETTINGS_FILE, t3Layer } from "../src/t3/layer.ts";
 import { T3 } from "../src/t3/t3.ts";
 import type { BoxInfo, ExecOptions, ExecResult } from "../src/types.ts";
 import { FakeBackend, FakeRunner } from "./fakes.ts";
@@ -442,4 +442,53 @@ test("createDs9 registers the t3 layer after tailnet, and refuses it without tai
   assert.throws(() => createDs9({ runner: runner.run, t3: { cli: CLI } }),
     (e: Ds9Error) => e instanceof Ds9Error && e.message === "the t3 layer needs tailnet credentials");
   assert.deepEqual(runner.calls, []);
+});
+
+const SETTINGS_SCRIPT = 'test -e "$1" || { mkdir -p "$(dirname "$1")" && cat > "$1"; }';
+const SETTINGS = ["sh", "-c", SETTINGS_SCRIPT, "sh", T3_SETTINGS_FILE];
+const toCloud = () => {
+  box = new Box({ ...info, where: "cloud" }, backend, undefined);
+  box.start = (async (argv: string[], opts?: unknown) => { starts.push([argv, opts]); return {}; }) as unknown as Box["start"];
+};
+
+test("created in the cloud writes the settings when they are missing, and starts the server before serve", async () => {
+  toCloud();
+  const { layer } = setup([[["curl"], { stdout: "200" }], ...LINK]);
+  backend.execAnswers = [ok(), no(), ok(), ok(), SELF, ok(), MINTED, ok(), ok("git@github.com:o/my-repo.git\n"), ADDED, ok()];
+  await layer.created!(box);
+  const all = argvs();
+  assert.deepEqual(all.slice(0, 2), [SETTINGS, ANSWERS]);
+  assert.equal((execs()[0]![3] as ExecOptions).input, T3_SETTINGS);
+  assert.deepEqual(starts, [[["/usr/local/bin/ds9-t3-serve"], { label: "ds9 service: t3", env: { T3CODE_TELEMETRY_ENABLED: "false" } }]]);
+  assert.ok(all.findIndex(a => a[0] === "tailscale") > 1);
+});
+
+test("created in the cloud keeps settings that are there", async () => {
+  toCloud();
+  const { layer } = setup([[["curl"], { stdout: "200" }], ...LINK]);
+  backend.execAnswers = [ok(), ok(), ok(), ok(), SELF, ok(), MINTED, ok(), ok("git@github.com:o/my-repo.git\n"), ADDED, ok()];
+  await layer.created!(box);
+  assert.deepEqual(argvs()[0], SETTINGS);
+  assert.equal(argvs()[0]!.some(a => a.includes(T3_SETTINGS_FILE) && a !== T3_SETTINGS_FILE), false);
+  assert.deepEqual(starts, []);
+});
+
+test("a failed settings write in the cloud is a t3 error", async () => {
+  toCloud();
+  const { layer } = setup();
+  backend.execAnswers = [no("read-only")];
+  await assert.rejects(layer.created!(box), (e: Ds9Error) => e.step === "t3" && e.message.includes("read-only"));
+});
+
+test("created on the laptop writes no settings and starts no server", async () => {
+  const { layer } = setup([[["curl"], { stdout: "200" }], ...LINK]);
+  backend.execAnswers = [ok(), ok(), SELF, ok(), MINTED, ok(), ok("git@github.com:o/my-repo.git\n"), ADDED, ok()];
+  await layer.created!(box);
+  assert.equal(argvs().some(a => a[0] === "sh" && a[3] === "sh" && a[4] === T3_SETTINGS_FILE), false);
+  assert.equal(argvs().some(a => a.join(" ") === ANSWERS.join(" ")), false);
+  assert.deepEqual(starts, []);
+});
+
+test("the T3 layer names its kits' hosts", () => {
+  assert.deepEqual(setup().layer.hosts, T3_HOSTS);
 });

@@ -14,6 +14,13 @@ export const resumeMessage = (where: "local" | "cloud"): string =>
   + "restart anything you need (dev servers, watchers) and carry on where you left off.";
 export const RENEW_WITHIN_DAYS = 7;
 
+// The hosts kits/base and kits/t3 allow. A cloud create puts them in its policy.
+export const T3_HOSTS = ["github.com:443", "api.github.com:443", "downloads.claude.ai:443",
+  "release-assets.githubusercontent.com:443", "objects.githubusercontent.com:443"];
+export const T3_SETTINGS_FILE = "/home/agent/.t3/userdata/settings.json";
+// The kit's `files` entry, word for word. A sandbox made from an image gets no kit files.
+export const T3_SETTINGS = '{\n  "linkedEnvironmentsEnabled": true,\n  "guestSharingEnabled": true\n}\n';
+
 const WORKSPACE = "/home/agent/workspace";
 const BASE_DIR = "/home/agent/.t3";
 const SERVER = ["/usr/local/bin/ds9-t3-serve"];
@@ -26,6 +33,7 @@ const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
 const ID = /^[0-9a-f-]{36}$/;
 const ADDED = /^Added project ([0-9a-f-]{36}) \(/m;
+const WRITE_SETTINGS = 'test -e "$1" || { mkdir -p "$(dirname "$1")" && cat > "$1"; }';
 // Fixed text: the JSON comes on stdin.
 const SAVE = `mkdir -p /home/agent/.ds9 && cat > ${T3_FILE}.tmp && mv ${T3_FILE}.tmp ${T3_FILE}`;
 
@@ -111,10 +119,17 @@ export function t3Layer(deps: {
   return {
     kits: deps.kits,
     needs: ["tailnet"],
+    hosts: T3_HOSTS,
 
     async created(box) {
       if (!deps.t3.installed()) throw new Ds9Error("t3", NO_T3_CLI(deps.t3.cli));
       try {
+        // A sandbox made from an image has no kit files and starts no kit command. On the laptop the kit does both.
+        if (box.info.where === "cloud") {
+          const w = await box.exec(["sh", "-c", WRITE_SETTINGS, "sh", T3_SETTINGS_FILE], { input: T3_SETTINGS });
+          if (w.exitCode !== 0) throw new Ds9Error("t3", `could not write ${T3_SETTINGS_FILE} in ${box.info.name}: ${detail(w)}`);
+          await keep(box);
+        }
         const url = await serve(box, T3_PORT);
         await answering(url);
         await link(deps, box);
