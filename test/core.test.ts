@@ -498,3 +498,12 @@ test("buildKits with no kits is refused, and createCloud's names ds9 kit build -
   await assert.rejects(only.create({ where: "cloud", name: "ds9-a", kits: ["./k"] }), (e: Ds9Error) => e.step === "create" && e.message === NO_BUILDER);
   assert.deepEqual(api.calls, []);
 });
+
+test("a kit named by --kit and by the project file is built once, in the cloud and on the laptop", async () => {
+  const b = builder();
+  const d = makeDs9({ ...projectDeps(), cloud, buildKits: b.buildKits });
+  await d.create({ where: "cloud", name: "ds9-a", upload: "/src/app", kits: ["./.ds9/kit", "org/kit:1", "./extra"] });
+  assert.deepEqual(b.calls, [[["/src/app/.ds9/kit", "org/kit:1", "./extra"], { name: "ds9-a" }]]);
+  await makeDs9({ ...projectDeps() }).create({ where: "local", name: "ds9-b", upload: "/src/app", kits: ["/src/app/.ds9/kit"] });
+  assert.deepEqual(createSpec(local).kits, ["/src/app/.ds9/kit", "org/kit:1"]);
+});

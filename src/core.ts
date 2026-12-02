@@ -281,7 +281,17 @@ export function makeDs9(deps: Deps): Ds9 {
           entry.startsWith("./") && deps.kitPath !== undefined && projectDir !== undefined ? deps.kitPath(projectDir, entry) : entry)),
         ...(options.kits ?? []),
       ];
-      const kits = [...ownKits, ...chosen.flatMap(([, layer]) => layer.kits ?? [])];
+      // A kit named twice is built once, the first time it appears. A `./` kit is compared as the path it resolves to against the
+      // project folder (the folder a create runs from), so `--kit ./.ds9/node` and the project file's `./.ds9/node` are one kit.
+      const kitKey = (entry: string): string =>
+        entry.startsWith("./") && deps.kitPath !== undefined && projectDir !== undefined ? deps.kitPath(projectDir, entry) : entry;
+      const seenKits = new Set<string>();
+      const kits = [...ownKits, ...chosen.flatMap(([, layer]) => layer.kits ?? [])].filter(entry => {
+        const key = kitKey(entry);
+        if (seenKits.has(key)) return false;
+        seenKits.add(key);
+        return true;
+      });
       const cloudKits = where === "cloud" && kits.length > 0;
       if (cloudKits) {
         if (options.base !== undefined) {

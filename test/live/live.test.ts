@@ -778,16 +778,7 @@ liveTest("a T3 sandbox keeps its link across a move to the cloud and back", { cl
     await settleOn(name, "local");
 
     // The laptop gets an answer from the sandbox's URL: the tailnet daemon and the T3 server came back as runs.
-    let code = 0;
-    for (const until = Date.now() + 3 * MINUTE; code !== 200 && Date.now() < until;) {
-      try {
-        const res = await fetch(url, { signal: AbortSignal.timeout(15_000) });
-        code = res.status;
-        await res.body?.cancel();
-      } catch { code = 0; }
-      if (code !== 200) await sleep(5_000);
-    }
-    assert.equal(code, 200, "the sandbox's URL did not answer 200 from the laptop within 3 minutes of the move back");
+    assert.equal(await answers(url), 200, "the sandbox's URL did not answer 200 from the laptop within 3 minutes of the move back");
 
     const after = await ds9cli<{ environmentId: string }>(["link", name]);
     assert.equal(after.environmentId, before.environmentId, "the link changed across the move");
@@ -939,9 +930,9 @@ cloudTest("cloud: run with a kit builds it and runs in it", async t => {
   const name = liveName();
   try {
     const run0 = Date.now();
-    const ran = await ds9cli<{ exitCode: number; stdout: string }>(["run", "--cloud", "--kit", "./.ds9/node", "--name", name, "--", "node", "--version"], { timeoutMs: 30 * MINUTE });
+    const ran = await ds9cli<{ exitCode: number; stdout: string; stderr?: string }>(["run", "--cloud", "--kit", "./.ds9/node", "--name", name, "--", "node", "--version"], { timeoutMs: 30 * MINUTE });
     t.diagnostic(`run --cloud --kit ./.ds9/node: ${Math.round((Date.now() - run0) / 1000)}s`);
-    assert.equal(ran.exitCode, 0);
+    assert.equal(ran.exitCode, 0, `run exited ${ran.exitCode}. stdout ends: ${ran.stdout.slice(-300)} stderr ends: ${(ran.stderr ?? "").slice(-300)}`);
     assert.equal(ran.stdout, "v26.13.1\n");
   } finally {
     await removeWithKit(name);

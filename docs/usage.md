@@ -1093,6 +1093,9 @@ sandbox from it.
   For a newer T3, remove the template: `sbx --cloud template ls`, then
   `sbx --cloud template rm <id>`.
 - `sbx` and the Docker token must be signed in to the same Docker account.
+- A kit that declares its agent context as both `agent-context@1` and `@2` is
+  refused in the cloud (`agent-context: selected @1 and @2 requests cannot
+  compose`). A repo's own kits must declare `@2` only. DS9's own kits do.
 - A kit's network rules don't apply in the cloud. A restricted sandbox gets
   its layers' hosts and your `--allow` hosts.
 - A kit's startup commands and files don't run there. The layers start
