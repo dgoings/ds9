@@ -341,7 +341,15 @@ export function makeDs9(deps: Deps): Ds9 {
         taken);
 
       if (where === "cloud" && network === "restricted" && ownKits.length > 0) {
-        const named = [...fileKits, ...(options.kits ?? [])];
+        // Named as the file writes them, each once: a file kit is matched by the path it was resolved or fetched to.
+        const fileKeys = ownKits.slice(0, ownKits.length - (options.kits ?? []).length);
+        const keyed: [string, string][] = [
+          ...fileKits.map((k, i): [string, string] => [k, fileKits.length === fileKeys.length ? fileKeys[i]! : k]),
+          ...(options.kits ?? []).map((k): [string, string] => [k, k]),
+        ];
+        const seen = new Set<string>();
+        const named: string[] = [];
+        for (const [kit, key] of keyed) if (!seen.has(key)) { seen.add(key); named.push(kit); }
         warnings.push(`a kit's network rules don't apply in the cloud, so the hosts these kits allow are not allowed in ${name}: ${named.join(", ")}. Add them with --allow.`);
       }
       // Not raced against the signal: the build must remove its own sandbox. What it leaves behind is said even after an interrupt.
@@ -575,7 +583,7 @@ export function makeDs9(deps: Deps): Ds9 {
   // Kits, then the chosen layers' kits, in make's order, built into a cloud template.
   async function buildKits(options: BuildOptions): Promise<{ template: string; kits: string[]; warnings: string[] }> {
     side("cloud", "kits");
-    const kits = [...(options.kits ?? []), ...chooseLayers(layers, options.layers ?? [], "kits").flatMap(([, layer]) => layer.kits ?? [])];
+    const kits = once([...(options.kits ?? []), ...chooseLayers(layers, options.layers ?? [], "kits").flatMap(([, layer]) => layer.kits ?? [])]);
     if (kits.length === 0) throw new Ds9Error("kits", "give kits to build: --kit, --tailnet or --t3");
     if (deps.buildKits === undefined) throw new Ds9Error("kits", NO_BUILDER);
     if (options.name !== undefined) validateName(options.name);

@@ -572,3 +572,18 @@ test("buildKits with a signal is interrupted as create is: the build is waited f
   await assert.rejects(p, notMade([]));
   assert.equal(cloud.calls.length, 0);
 });
+
+test("buildKits builds a kit named twice once, where it first appears", async () => {
+  const b = builder();
+  const d = makeDs9({ local, cloud, buildKits: b.buildKits, layers: { net: { kits: ["/k/net"] } } });
+  const built = await d.buildKits({ kits: ["/k/net", "/k/base", "/k/base"], layers: ["net"], name: "ds9-a" });
+  assert.deepEqual(built.kits, ["/k/net", "/k/base"]);
+  assert.deepEqual(b.calls[0]![0], ["/k/net", "/k/base"]);
+});
+test("the restricted cloud warning names a kit once when --kit and the project file both name it", async () => {
+  const b = builder();
+  const d = makeDs9({ ...projectDeps(), cloud, buildKits: b.buildKits });
+  const box = await d.create({ where: "cloud", name: "ds9-a", upload: "/src/app", kits: ["/src/app/.ds9/kit", "org/kit:1", "./extra", "./extra"] });
+  assert.equal(box.warnings.includes("a kit's network rules don't apply in the cloud, so the hosts these kits allow are not allowed in ds9-a: ./.ds9/kit, org/kit:1, ./extra. Add them with --allow."), true,
+    box.warnings.join("\n"));
+});

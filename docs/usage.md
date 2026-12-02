@@ -1056,8 +1056,9 @@ ds9 kit build --push --t3 --name ds9-t3-base --cpus 4 --memory 8
 ```
 
 Builds kits into a cloud template on this laptop and prints its id. Flags:
-`--kit` (repeatable), `--tailnet`, `--t3`, `--name` (the build sandbox's
-name), `--cpus N` and `--memory GB`. Give at least one of `--kit`,
+`--kit` (repeatable, a `./` folder found from the folder you run `ds9` in),
+`--tailnet`, `--t3`, `--name` (the build sandbox is `<name>-kit`), `--cpus N`
+and `--memory GB`. Give at least one of `--kit`,
 `--tailnet` or `--t3`. `--push` is required: a create on the laptop builds
 its kits itself. A template carries its size, so each kit set at each size
 is its own template.
@@ -1074,7 +1075,7 @@ images/tmpl_01hx...
 ```
 
 ```json
-{"template":"images/tmpl_01hx...","kits":["./my-kit"],"warnings":[]}
+{"template":"images/tmpl_01hx...","kits":["/Users/me/my-kit"],"warnings":[]}
 ```
 
 `--base images/tmpl_...` then works from any entry, `createCloud` included.
@@ -1123,6 +1124,9 @@ Errors that name this:
 - `kits are built on this laptop, which makes arm64 templates, so --arch
   amd64 can't be given with kits in the cloud`
 - `give kits to build: --kit, --tailnet or --t3`
+- `a cloud sandbox named <name>-kit already exists, and a kit build needs that
+  name. Remove it or give another --name`. The build never removes a sandbox
+  that was there before it started.
 
 ## The network
 
@@ -1158,7 +1162,11 @@ A project says what its sandboxes need in `.ds9/sandbox.json`:
 (`registry/name:tag`). `network` is `open` (the default) or `restricted`.
 `allow` is a list of hosts. Any other key is an error. `--restricted` and
 `--kit` add to what the file says, and `--allow` is joined with its `allow`
-list.
+list. A `--kit ./x` or `../x` is found from the folder you run `ds9` in, and
+the file's `./` kits from the folder that holds `.ds9`. A kit named twice, by
+`--kit` and the file or by a layer, is built once, where it first appears: the
+same folder named both ways is one kit, and two folders with the same
+relative name are two.
 
 **An uploaded folder.** `--upload DIR` reads the file from `DIR` or from the
 nearest folder above it, up to the top of the checkout (the folder with

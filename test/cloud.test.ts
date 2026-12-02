@@ -220,6 +220,7 @@ test("a create from a cloud template sends the claude kit inline with the image,
   assert.deepEqual(sent.platform, opts.platform); assert.deepEqual(sent.lifecycle, opts.lifecycle);
   assert.deepEqual(sent.labels, opts.labels); assert.deepEqual(sent.network, opts.network);
   assert.equal(sent.displayName, "ds9-a");
+  assert.deepEqual((createInput({ ...base, image: "images/tmpl_x", secretIds: ["secrets/s1"] }) as Record<string, unknown>).storage, { secrets: ["secrets/s1"] });
 });
 test("a create from a public image sends no kit", () => {
   const base: CloudCreate = { displayName: "ds9-a", cpus: 2, memoryMib: 4096, timeoutMs: 1000, onTimeout: "stop", arch: "arm64", secretIds: [], labels: {} };
