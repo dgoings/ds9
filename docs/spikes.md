@@ -2441,3 +2441,35 @@ Every sandbox was named `ds9-spike-…` and removed by name (two `ds9 run`
 sandboxes removed themselves); no T3 link or tailnet node of theirs was
 left. The two templates built for the throwaway
 kit were removed with `sbx --cloud template rm`.
+
+## A create from a missing template (2026-12-02)
+
+For the story "Remember each kit set's cloud template on the laptop".
+`@docker/sandboxes` 0.53.0, `sbx` 0.54.1.
+
+**Question:** what does the cloud API return when a create names a
+template that doesn't exist in the account?
+
+Two creates through DS9's own `sdkApi` (`client.create` with the image,
+the `claude` kit inline and no size, as DS9 sends a template), each with a
+made-up id: `images/tmpl_ds9probe0000000000000000` and one shaped like a
+real id, `images/tmpl_001mzzzzzzzzzzzzzzzzzzzzzzzzzz`.
+
+- **Both were refused at once (191 ms and 202 ms) and made nothing.** No
+  sandbox with either name was there after.
+- The SDK throws a `ValidationError` with `httpStatus` 400 and message
+  `invalidArgument` (the code, not the server's words).
+- The server's words are in `decoded.raw`: `{"code": "invalidArgument",
+  "message": "unknown template: tmpl_…"}`, with `details: []`.
+- So DS9 treats a template as gone only on code `invalidArgument` with a
+  message that starts `unknown template`. Other `invalidArgument` errors
+  (such as `'cpus' can only be specified with 'imageRef'`) are not that.
+
+**Not tried:** a template of another Docker account. There is no second
+account here. The record is keyed by the account, so DS9 never names
+another account's template from it. If the API answers such a create with
+the same `unknown template` error, the create builds again and retries, as
+for a missing one. If it answers with another error, the create fails as
+before.
+
+Nothing was made, so nothing was removed. No template was removed.
