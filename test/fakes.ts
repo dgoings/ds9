@@ -35,6 +35,7 @@ export class FakeCloudApi implements CloudApi {
   secretList: CloudSecret[] = [];
   policy: { policyId: string; hosts: string[] } | undefined = undefined;
   allowedHosts: string[] | undefined = [];
+  images: Record<string, string> = {};
 
   // networkMode and waitRunning are steps create makes on every sandbox: they are answered but not recorded,
   // so `calls` shows what a test did, not what the backend checked afterwards.
@@ -56,6 +57,7 @@ export class FakeCloudApi implements CloudApi {
     return this.sandboxes.find(s => s.id === id) ?? { id, displayName: id, status: "running" };
   }
   async list(): Promise<CloudSandbox[]> { this.note("list"); return [...this.sandboxes]; }
+  async image(id: string): Promise<string | undefined> { this.note("image", id); return this.images[id]; }
   async run(id: string, argv: string[], opts: { cwd?: string; env?: Record<string, string>; timeoutMs?: number }): Promise<ExecResult> {
     this.note("run", id, argv, opts);
     return { exitCode: 0, stdout: "", stderr: "", ...this.runAnswer };
