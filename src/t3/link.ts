@@ -2,6 +2,7 @@ import type { Box } from "../box.ts";
 import { Ds9Error } from "../errors.ts";
 import type { Runner } from "../proc.ts";
 import { savedRoutes, serve, type Scheme } from "../tailnet/layer.ts";
+import { timed } from "../timing.ts";
 import type { T3, T3Environment } from "./t3.ts";
 
 export const T3_PORT = 3773;
@@ -148,11 +149,11 @@ const time = (e: T3Environment): number => {
 // without saying so.
 export async function link(deps: { t3: T3 } & Probe, box: Box): Promise<{ name: string; url: string; environmentId: string; replaced?: string[] }> {
   const name = box.info.name;
-  await ready(box);
-  const url = await workerUrl(deps.runner, name);
-  const served = await servedT3(box, T3_ROUTE);
+  await timed("link ready", () => ready(box));
+  const url = await timed("link laptop url", () => workerUrl(deps.runner, name));
+  const served = await timed("link routes", () => servedT3(box, T3_ROUTE));
   const here = address(url);
-  const old = environmentsAt(await deps.t3.environments(), url).filter(e => !e.urls.some(u => address(u) === here));
+  const old = environmentsAt(await timed("link list", () => deps.t3.environments()), url).filter(e => !e.urls.some(u => address(u) === here));
   if (served || old.length > 0) await answering(deps, url);
   const replaced: string[] = [];
   try {
@@ -168,9 +169,9 @@ export async function link(deps: { t3: T3 } & Probe, box: Box): Promise<{ name: 
       }
       replaced.push(was);
     }
-    const code = await mintToken(box, LINK_LABEL);
-    await deps.t3.link(url, code);
-    const at = environmentsAt(await deps.t3.environments(), url);
+    const code = await timed("link mint code", () => mintToken(box, LINK_LABEL));
+    await timed("link call", () => deps.t3.link(url, code));
+    const at = environmentsAt(await timed("link list after", () => deps.t3.environments()), url);
     let best: T3Environment | undefined;
     for (const e of at) if (best === undefined || time(e) > time(best)) best = e;
     if (best === undefined) throw fail(`linked ${url}, but it is not in t3 environment list`);
