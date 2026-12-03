@@ -174,6 +174,13 @@ const time = (e: T3Environment): number => {
 // checks none of it again. The code was minted and the laptop's environments listed beside serve and the probe.
 export interface Prepared { url: string; code: Promise<string>; listed: Promise<T3Environment[]> }
 
+// The id of the link at the URL, the newest when there are several.
+function linkedAt(all: T3Environment[], url: string): string | undefined {
+  let best: T3Environment | undefined;
+  for (const e of environmentsAt(all, url)) if (best === undefined || time(e) > time(best)) best = e;
+  return best?.environmentId;
+}
+
 // Links again even where a link exists: that is how one is renewed. A sandbox linked before http gets the http route
 // first. T3 refuses a second link to one server at another address, so a link of the sandbox at another address (https,
 // or T3's own port) is unlinked first, but only once the http URL answers. `replaced` lists those old addresses. If
@@ -212,10 +219,9 @@ export async function link(deps: { t3: T3 } & Probe, box: Box, made?: Prepared):
     const code = await (made?.code ?? timed("link mint code", () => mintToken(box, LINK_LABEL)));
     const printed = await timed("link call", () => deps.t3.link(url, code));
     const environmentId = printed ?? await timed("link list after", async () => {
-      let best: T3Environment | undefined;
-      for (const e of environmentsAt(await deps.t3.environments(), url)) if (best === undefined || time(e) > time(best)) best = e;
-      if (best === undefined) throw fail(`linked ${url}, but it is not in t3 environment list`);
-      return best.environmentId;
+      const id = linkedAt(await deps.t3.environments(), url);
+      if (id === undefined) throw fail(`linked ${url}, but it is not in t3 environment list`);
+      return id;
     });
     return { name, url, environmentId, ...(replaced.length > 0 ? { replaced } : {}) };
   } catch (e) {

@@ -150,6 +150,15 @@ async function heldOnLaptop(runner: Runner, name: string): Promise<boolean | und
   } catch { return undefined; }
 }
 
+// The T3 project of /home/agent/workspace, as create --t3 added it. None when the sandbox had no checkout.
+export async function projectOf(box: Box): Promise<string | undefined> {
+  try {
+    const file: unknown = JSON.parse(new TextDecoder().decode(await box.files.read(T3_FILE)));
+    const id = typeof file === "object" && file !== null ? (file as Row)["projectId"] : undefined;
+    return typeof id === "string" && ID.test(id) ? id : undefined;
+  } catch { return undefined; }
+}
+
 export function t3Layer(deps: {
   t3: T3; runner: Runner; kits: string[];
   sleep?: (ms: number) => Promise<void>; now?: () => Date;
@@ -160,14 +169,6 @@ export function t3Layer(deps: {
   const now = deps.now ?? (() => new Date());
 
   const probe = { runner: deps.runner, sleep, now };
-
-  async function projectId(box: Box): Promise<string | undefined> {
-    try {
-      const file: unknown = JSON.parse(new TextDecoder().decode(await box.files.read(T3_FILE)));
-      const id = typeof file === "object" && file !== null ? (file as Row)["projectId"] : undefined;
-      return typeof id === "string" && ID.test(id) ? id : undefined;
-    } catch { return undefined; }
-  }
 
   // The last part of the clone's origin, without .git. The sandbox's name when there is none.
   async function title(box: Box): Promise<string> {
@@ -184,7 +185,7 @@ export function t3Layer(deps: {
   async function addProject(box: Box): Promise<void> {
     const name = box.info.name;
     if ((await box.exec(["test", "-e", `${WORKSPACE}/.git`])).exitCode !== 0) return;
-    if (await projectId(box) !== undefined) return;
+    if (await projectOf(box) !== undefined) return;
     const argv = ["t3", "project", "add", "--base-dir", BASE_DIR, "--title", await title(box), WORKSPACE];
     const command = argv.join(" ");
     const r = await box.exec(argv);
@@ -231,7 +232,7 @@ export function t3Layer(deps: {
     }
     let running: boolean | undefined;
     try {
-      const id = await projectId(box);
+      const id = await projectOf(box);
       running = id === undefined ? false : (await threads(box, id)).some(r => r["status"] === "running");
     } catch { running = undefined; }
     if (running !== false) {
@@ -290,7 +291,7 @@ export function t3Layer(deps: {
     try {
       const url = await timed("t3 tailscale serve", () => serve(box, T3_PORT, T3_ROUTE));
       await timed("t3 wait http 200", async () => answering(probe, url, SHORT_PROBE, await at));
-      await timed("t3 link", async () => link({ ...probe, t3: deps.t3 }, box, { url: await laptopUrl, code, listed }));
+      box.t3Environment = (await timed("t3 link", async () => link({ ...probe, t3: deps.t3 }, box, { url: await laptopUrl, code, listed }))).environmentId;
       await timed("t3 project", () => project);
     } catch (e) {
       failed = true;
@@ -352,7 +353,7 @@ export function t3Layer(deps: {
       } catch (e) {
         return [`T3 in ${name} did not come back: ${reason(e)}`];
       }
-      const id = await projectId(box);
+      const id = await projectOf(box);
       if (id === undefined) return warnings;
       let rows: Row[];
       try { rows = await threads(box, id); } catch (e) {
@@ -393,7 +394,7 @@ export function t3Layer(deps: {
 
     async activity(box) {
       if (!(await hasT3(box))) return undefined;
-      const id = await projectId(box);
+      const id = await projectOf(box);
       if (id === undefined) return undefined;
       const rows = await threads(box, id);
       let last: string | undefined;

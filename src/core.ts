@@ -34,11 +34,17 @@ export interface Layer {
   // Stored secrets of the Docker cloud account a cloud create attaches when the account has them. `missing` is the
   // warning when it hasn't. A sandbox made by the API gets only the secrets attached at create.
   secrets?: { name: string; missing: string }[];
-  // The first step of create, right after the sandbox runs and before its workspace: for what needs neither, such as a
-  // daemon. Every chosen layer's begin runs at once, whatever it needs. Its strings are warnings. A throw fails the
-  // create, once every begin has ended, which removes the sandbox.
+  // The first step of create, right after the sandbox runs and beside its workspace: for what needs neither, such as a
+  // daemon. Every chosen layer's begin runs at once, whatever it needs, and the beside layers wait for them. Its strings
+  // are warnings. A throw fails the create, once the begins and the workspace have ended, which removes the sandbox.
   begin?(box: Box): Promise<string[]>;
   created?(box: Box): Promise<string[]>;                        // the last step of create. Its strings are warnings. A throw fails the create, which removes the sandbox.
+  // Its created step needs nothing the workspace steps make (the folder, the clone or upload, the Git identity), so it
+  // runs beside them as soon as the sandbox runs. A layer that needs it, or that isn't beside, runs after both.
+  beside?: boolean;
+  // Work a create needs only the sandbox's name for. It starts once the name is checked, beside the sandbox's create,
+  // and the Ahead's created is then the layer's created step for that create.
+  ahead?(name: string): Ahead;
   moved?(box: Box): Promise<string[]>;                          // on the arrival of a move
   started?(box: Box): Promise<string[]>;                        // after a stopped sandbox was started. The strings are warnings.
   removed?(info: BoxInfo, twin: boolean): Promise<string[]>;    // after a removal. twin: a sandbox of that name may still be on the other side.
@@ -48,6 +54,12 @@ export interface Layer {
   // found and left as it is, for the sweep's warnings.
   upkeep?(box: Box, opts: { now: Date; dryRun: boolean; warn?: (text: string) => void }): Promise<string[]>;
 }
+
+// A layer's early work for one create. drop undoes what is left unused: a create that fails or is interrupted calls it
+// once it was started, whether or not created ran. Its strings are what it left behind. It never rejects.
+// created's signal fires when the create no longer wants it: on an interrupt, or when the workspace steps beside it
+// failed. created should then start no further call.
+export interface Ahead { created(box: Box, signal?: AbortSignal): Promise<string[]>; drop(): Promise<string[]> }
 
 export interface Deps {
   local?: Backend; cloud?: Backend;
@@ -103,12 +115,15 @@ const byName = (a: BoxInfo, b: BoxInfo): number => (a.name < b.name ? -1 : a.nam
 const other = (where: Where): Where => (where === "local" ? "cloud" : "local");
 const UPLOAD = "/tmp/ds9-upload.tgz";
 const CLONE_TIMEOUT_MS = 10 * 60_000;
+// Sets the Git identity only when the sandbox has none. "$1" is the name and "$2" the email, each "" when not known.
+// Exit 0: there was one, or it is set now. NO_IDENTITY: there was none, and none was given.
+const IDENTITY = 'e=$(git config --global user.email) && [ -n "$e" ] && exit 0; [ -n "$2" ] || exit 3; if [ -n "$1" ]; then git config --global user.name "$1" || exit 1; fi; git config --global user.email "$2"';
+const NO_IDENTITY = 3;
 
-// One step in a sandbox that was just made. If it throws or exits non-zero, the sandbox goes with it.
-// `discard` removes the sandbox and says whether it is gone.
-async function setUp(
-  discard: () => Promise<boolean>, name: string, step: string, command: string, action: () => Promise<ExecResult | void>,
-  explain: (why: string) => string = why => why,
+// One step in a sandbox that was just made. It throws when the step throws or exits non-zero, and removes nothing.
+// A Ds9Error the step throws keeps what it left behind.
+async function attempt(
+  step: string, command: string, action: () => Promise<ExecResult | void>, explain: (why: string) => string = why => why,
 ): Promise<void> {
   let failure: string;
   let cause: unknown;
@@ -117,8 +132,26 @@ async function setUp(
     if (r === undefined || r.exitCode === 0) return;
     failure = r.stderr.trim() || r.stdout.trim() || `exit ${r.exitCode}`;
   } catch (e) { failure = reason(e); cause = e; }
-  const leftBehind = (await discard()) ? [] : [name];
-  throw new Ds9Error(step, explain(failure), { command, leftBehind, cause });
+  throw new Ds9Error(step, explain(failure), { command, ...(cause instanceof Ds9Error ? { leftBehind: cause.leftBehind } : {}), cause });
+}
+
+// The same, and if it fails, the sandbox goes with it. `discard` removes the sandbox and says whether it is gone.
+async function setUp(
+  discard: () => Promise<boolean>, name: string, step: string, command: string, action: () => Promise<ExecResult | void>,
+  explain?: (why: string) => string,
+): Promise<void> {
+  try { await attempt(step, command, action, explain); } catch (e) {
+    const failed = e as Ds9Error;
+    if (await discard()) throw failed;
+    throw new Ds9Error(failed.step, failed.message, { command, leftBehind: [...failed.leftBehind, name], cause: failed.cause });
+  }
+}
+
+// Waits for every one to settle. The rejections, in the order they came.
+async function settleAll(work: Promise<unknown>[]): Promise<unknown[]> {
+  const failures: unknown[] = [];
+  await Promise.all(work.map(p => p.catch((e: unknown) => { failures.push(e); })));
+  return failures;
 }
 
 // Removes a sandbox. A removal that fails because the sandbox isn't there counts as done.
@@ -294,6 +327,8 @@ export function makeDs9(deps: Deps): Ds9 {
     // One removal however many paths ask for it: a step's own cleanup and the interrupt's share it.
     let removal: Promise<boolean> | undefined;
     const discard = (): Promise<boolean> => (removal ??= removeSure(() => backend.remove(made!), backend, made!));
+    // The chosen layers' early work, by layer, once started.
+    const aheads = new Map<string, Ahead>();
     try {
       if (options.name !== undefined) validateName(options.name);
       let project: Project | undefined;
@@ -428,6 +463,8 @@ export function makeDs9(deps: Deps): Ds9 {
         ttlMs: parseDuration(options.ttl ?? "8h"), onTimeout: options.onTimeout ?? "stop", arch: options.arch ?? "arm64",
         secrets, network, allow, labels: options.labels ?? {},
       };
+      // Each layer's early work starts now that the name is checked, beside the sandbox's create.
+      for (const [x, layer] of chosen) if (layer.ahead !== undefined) aheads.set(x, layer.ahead(name));
       // Not raced: the removal must not run before the sandbox exists. A create that rejects may still have made one.
       made = name;
       let info: BoxInfo;
@@ -449,46 +486,102 @@ export function makeDs9(deps: Deps): Ds9 {
       }
 
       const sandbox = box(info, warnings);
-      const begins = chosen.filter(([, layer]) => layer.begin !== undefined)
-        .map(([x, layer]) => [x, timed(`${x} begin`, () => layer.begin!.call(layer, sandbox))] as const);
-      const begun = begins.length === 0 ? [] : await step(signal, timed("layers begin", () => Promise.allSettled(begins.map(([, p]) => p))));
-      for (const [i, [x]] of begins.entries()) {
-        const r = begun[i]!;
-        await setUp(discard, name, x, `${x} layer`, async () => { if (r.status === "rejected") throw r.reason; warnings.push(...r.value); });
-      }
-
-      const exec = (stepName: string, argv: string[], opts?: ExecOptions, explain?: (why: string) => string) =>
-        step(signal, timed(`${stepName} ${argv.slice(0, 2).join(" ")}`, () => setUp(discard, name, stepName, argv.join(" "), () => backend.exec(name, argv, opts), explain)));
-      await exec("create", ["mkdir", "-p", WORKDIR], undefined, why => `could not make ${WORKDIR} in ${name}: ${why}`);
-      if (options.repo !== undefined) {
-        const inWorkdir = { cwd: WORKDIR, timeoutMs: CLONE_TIMEOUT_MS };
-        await exec("clone", ["git", "clone", `https://github.com/${options.repo}.git`, "."], inWorkdir);
-        if (options.ref !== undefined) await exec("clone", ["git", "checkout", options.ref], inWorkdir);
-        if (deps.repoProject === undefined && await step(signal, asksForMore(backend, name))) {
-          warnings.push("this repo's .ds9/sandbox.json asks for kits or a restricted network. A clone doesn't apply them yet: pass --kit, --restricted and --allow yourself.");
+      // The workspace steps and the beside layers run as two branches. A failed step removes nothing until both have
+      // settled. Each branch stops before its next step once the signal fires.
+      const go = (): void => { if (aborted(signal)) throw new Stop(); };
+      const exec = async (stepName: string, argv: string[], opts?: ExecOptions, explain?: (why: string) => string): Promise<void> => {
+        go();
+        await timed(`${stepName} ${argv.slice(0, 2).join(" ")}`, () => attempt(stepName, argv.join(" "), () => backend.exec(name, argv, opts), explain));
+      };
+      const workspace = async (): Promise<void> => {
+        await exec("create", ["mkdir", "-p", WORKDIR], undefined, why => `could not make ${WORKDIR} in ${name}: ${why}`);
+        if (options.repo !== undefined) {
+          const inWorkdir = { cwd: WORKDIR, timeoutMs: CLONE_TIMEOUT_MS };
+          await exec("clone", ["git", "clone", `https://github.com/${options.repo}.git`, "."], inWorkdir);
+          if (options.ref !== undefined) await exec("clone", ["git", "checkout", options.ref], inWorkdir);
+          go();
+          if (deps.repoProject === undefined && await asksForMore(backend, name)) {
+            warnings.push("this repo's .ds9/sandbox.json asks for kits or a restricted network. A clone doesn't apply them yet: pass --kit, --restricted and --allow yourself.");
+          }
         }
+        if (archive !== undefined) {
+          go();
+          await timed("upload writeFile", () => attempt("upload", `writeFile ${UPLOAD}`, () => backend.writeFile(name, UPLOAD, archive)));
+          await exec("upload", ["tar", "-xzf", UPLOAD, "-C", WORKDIR]);
+          await exec("upload", ["rm", "-f", UPLOAD]);
+        }
+        go();
+        const identity = await timed("identity", () => giveIdentity(backend, name, options.git));
+        if (identity !== undefined) warnings.push(identity);
+      };
+      // Fires when the beside branch's work is no longer wanted: on an interrupt, or once the workspace branch failed.
+      // An ahead's created gets it, so a branch outlives an interrupt by at most the call it has in flight.
+      const besideStop = new AbortController();
+      const stopBeside = (): void => besideStop.abort();
+      const runLayer = (x: string, layer: Layer, stop?: AbortSignal): (() => Promise<string[]>) | undefined => {
+        const ahead = aheads.get(x);
+        if (ahead !== undefined) return () => ahead.created(sandbox, stop);
+        return layer.created === undefined ? undefined : () => layer.created!(sandbox);
+      };
+      const besideNames = new Set<string>();
+      for (const [x, layer] of chosen) if (layer.beside === true && (layer.needs ?? []).every(n => besideNames.has(n))) besideNames.add(x);
+      // Every chosen layer's begin starts now, before the workspace's first step, and the beside layers wait for them.
+      const begins = chosen.filter(([, layer]) => layer.begin !== undefined)
+        .map(([x, layer]) => [x, timed(`${x} begin`, () => attempt(x, `${x} layer`, async () => { warnings.push(...await layer.begin!.call(layer, sandbox)); }))] as const);
+      const begun = begins.length === 0 ? undefined : timed("layers begin", async () => {
+        const failed = await settleAll(begins.map(([, p]) => p));
+        if (failed.length > 0) throw withLeft(failed[0], failed.slice(1).flatMap(f => (f instanceof Ds9Error ? f.leftBehind : [])));
+      });
+      const beside = async (): Promise<void> => {
+        if (begun !== undefined) await begun;
+        for (const [x, layer] of chosen) {
+          const created = besideNames.has(x) ? runLayer(x, layer, besideStop.signal) : undefined;
+          if (created === undefined) continue;
+          go();
+          await timed(`${x} layer`, () => attempt(x, `${x} layer`, async () => { warnings.push(...await created()); }));
+        }
+      };
+      signal?.addEventListener("abort", stopBeside, { once: true });
+      if (aborted(signal)) stopBeside();
+      let failures: unknown[];
+      try {
+        const workspaceDone = timed("workspace", workspace).catch((e: unknown) => { stopBeside(); throw e; });
+        failures = await step(signal, settleAll([workspaceDone, beside()]));
+      } finally { signal?.removeEventListener("abort", stopBeside); }
+      if (failures.length > 0) {
+        const first = failures[0];
+        const others = failures.slice(1).flatMap(f => (f instanceof Ds9Error ? f.leftBehind : []));
+        const gone = await discard();
+        const left = [...(first instanceof Ds9Error ? first.leftBehind : []), ...(gone ? [] : [name]), ...others];
+        if (!(first instanceof Ds9Error)) throw new Ds9Error("create", reason(first), { leftBehind: left, cause: first });
+        throw new Ds9Error(first.step, first.message, { ...(first.command === undefined ? {} : { command: first.command }), leftBehind: left, cause: first.cause });
       }
-      if (archive !== undefined) {
-        await step(signal, timed("upload writeFile", () => setUp(discard, name, "upload", `writeFile ${UPLOAD}`, () => backend.writeFile(name, UPLOAD, archive))));
-        await exec("upload", ["tar", "-xzf", UPLOAD, "-C", WORKDIR]);
-        await exec("upload", ["rm", "-f", UPLOAD]);
-      }
-      const identity = await step(signal, timed("identity", () => giveIdentity(backend, name, options.git)));
-      if (identity !== undefined) warnings.push(identity);
       for (const [x, layer] of chosen) {
-        if (layer.created === undefined) continue;
-        const created = layer.created.bind(layer);
-        await step(signal, timed(`${x} layer`, () => setUp(discard, name, x, `${x} layer`, async () => { warnings.push(...await created(sandbox)); })));
+        const created = besideNames.has(x) ? undefined : runLayer(x, layer);
+        if (created === undefined) continue;
+        await step(signal, timed(`${x} layer`, () => setUp(discard, name, x, `${x} layer`, async () => { warnings.push(...await created()); })));
       }
       return sandbox;
     } catch (e) {
-      if (!aborted(signal)) throw await withLeft(e, await toldLayers());
-      if (made === undefined) throw e instanceof Ds9Error && e.step === "interrupted" ? e : notMade();
+      // Whatever went wrong, the layers' early work is undone, and what that left is said.
+      let final: unknown;
+      try { final = await failed(e); } catch (thrown) { final = thrown; }
+      throw withLeft(final, await dropAhead());
+    }
+
+    // The error a failed create throws, without the early work's leftovers.
+    async function failed(e: unknown): Promise<unknown> {
+      if (!aborted(signal)) return withLeft(e, await toldLayers());
+      if (made === undefined) return e instanceof Ds9Error && e.step === "interrupted" ? e : notMade();
       if (createFailed) await whoseIsIt(backend, made, options.name !== undefined);
       const gone = keep ? false : await discard();
       const left = await toldLayers();
       const error = interrupted(made, gone);
-      throw left.length === 0 ? error : new Ds9Error(error.step, error.message, { leftBehind: [...error.leftBehind, ...left] });
+      return left.length === 0 ? error : new Ds9Error(error.step, error.message, { leftBehind: [...error.leftBehind, ...left] });
+    }
+
+    async function dropAhead(): Promise<string[]> {
+      return (await Promise.all([...aheads.values()].map(a => a.drop().catch((err: unknown) => [reason(err)])))).flat();
     }
 
     // Once the sandbox was made and has been removed, each chosen layer hears of it, once.
@@ -529,25 +622,20 @@ export function makeDs9(deps: Deps): Ds9 {
     { leftBehind: [name] });
   }
 
-  // Cloud workers have no Git identity. Give one, but never replace one. A failure here keeps the sandbox.
+  // Cloud workers have no Git identity. Give one, but never replace one: one exec checks and writes. A failure here
+  // keeps the sandbox.
   async function giveIdentity(backend: Backend, name: string, given: GitIdentity | undefined): Promise<string | undefined> {
+    let identity = given;
+    if (identity === undefined && deps.gitIdentity !== undefined) {
+      try { identity = await deps.gitIdentity(); } catch { identity = undefined; }
+    }
     try {
-      const probe = await backend.exec(name, ["git", "config", "--global", "user.email"]);
-      if (probe.exitCode === 0 && probe.stdout.trim() !== "") return undefined;
-      let identity = given;
-      if (identity === undefined && deps.gitIdentity !== undefined) {
-        try { identity = await deps.gitIdentity(); } catch { identity = undefined; }
-      }
-      if (identity === undefined) {
+      const r = await backend.exec(name, ["sh", "-c", IDENTITY, "sh", identity?.name ?? "", identity?.email ?? ""]);
+      if (r.exitCode === 0) return undefined;
+      if (r.exitCode === NO_IDENTITY) {
         return `${name} has no Git identity, so commits there will fail. Pass git: { name, email }, or set one on this machine with git config --global.`;
       }
-      const write = async (key: string, value: string): Promise<void> => {
-        const r = await backend.exec(name, ["git", "config", "--global", key, value]);
-        if (r.exitCode !== 0) throw new Error(r.stderr.trim() || r.stdout.trim() || `exit ${r.exitCode}`);
-      };
-      if (identity.name !== undefined) await write("user.name", identity.name);
-      await write("user.email", identity.email);
-      return undefined;
+      throw new Error(r.stderr.trim() || r.stdout.trim() || `exit ${r.exitCode}`);
     } catch (e) {
       return `couldn't set a Git identity in ${name} (${reason(e)})`;
     }

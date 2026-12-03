@@ -1,5 +1,5 @@
 import { ClientKits, pat, Sandboxes, type ClientCreateOptions, type KitLaunchOptions, type Sandbox } from "@docker/sandboxes";
-import { TemplateGone } from "../errors.ts";
+import { SandboxGone, TemplateGone } from "../errors.ts";
 import type { ExecResult } from "../types.ts";
 import type { CloudApi, CloudCreate, CloudSandbox, CloudSecret, OAuthSecretInput } from "./api.ts";
 
@@ -28,6 +28,12 @@ export function asTemplateGone(e: unknown): unknown {
     return new TemplateGone(raw.message, { cause: e });
   }
   return e;
+}
+
+// The SDK's get by id answers 404 (its NotFoundError) when no sandbox has that id: the sandbox is gone, and a name
+// that stood for it must be looked up again. Any other error is returned as it is.
+export function asSandboxGone(e: unknown, id: string): unknown {
+  return (e as { httpStatus?: unknown } | null | undefined)?.httpStatus === 404 ? new SandboxGone(id, { cause: e }) : e;
 }
 
 const errorFull = (e: unknown): string => {
@@ -120,10 +126,12 @@ export async function saveSecretWith(secrets: SecretsClient, input: OAuthSecretI
   return secretRow(await current.update({ serviceType: input.serviceType, oauth: input.oauth }));
 }
 
-export function sdkApi(docker: { username: string; token: string }): CloudApi {
-  const client = new Sandboxes({ auth: pat({ username: docker.username, personalAccessToken: docker.token }) });
+// client: a stand-in for tests. Without it, a client signed in with the Docker username and token.
+export function sdkApi(docker: { username: string; token: string }, client: Sandboxes = new Sandboxes({ auth: pat({ username: docker.username, personalAccessToken: docker.token }) })): CloudApi {
 
-  const handle = (id: string): Promise<Sandbox> => client.get(id);
+  const handle = async (id: string): Promise<Sandbox> => {
+    try { return await client.get(id); } catch (e) { throw asSandboxGone(e, id); }
+  };
 
   const summary = (s: Sandbox): CloudSandbox => {
     const out: CloudSandbox = { id: s.name, displayName: s.displayName ?? "", status: String(s.status) };
@@ -222,12 +230,12 @@ export function sdkApi(docker: { username: string; token: string }): CloudApi {
       }
     },
 
-    async remove(id) {
+    async remove(id, opts) {
       const deadline = Date.now() + 90_000;
       for (;;) {
         try {
           const deleting = await (await handle(id)).delete();
-          if (deleting !== undefined) await deleting.waitUntilDeleted();
+          if (deleting !== undefined && opts?.wait !== false) await deleting.waitUntilDeleted();
           return;
         } catch (e) {
           const text = errorText(e);

@@ -1052,12 +1052,44 @@ policy.
 
 It adds the kit `kits/tailnet`, which runs `tailscaled` and allows
 `tailscale.com`, `*.tailscale.com` and `acme-v02.api.letsencrypt.org`. It
-publishes nothing by itself. The create waits up to 180 seconds for
-`tailscaled`, deletes any old node of that name on the tailnet, makes a
-one-use login key (tagged `tag:sbx`, already approved, good for 10 minutes)
-and passes it to `ds9-tailscale-login` in the sandbox on stdin. If that
-fails, the create fails and removes the sandbox. With no client it fails
-with a message that names the variables and keychain items.
+publishes nothing by itself. Once the name is checked, while the sandbox is
+made, the create makes a one-use login key (tagged `tag:sbx`, already
+approved, good for 10 minutes). As soon as the sandbox runs, the login
+starts, beside the workspace steps (the folder, the clone or upload, and the
+Git identity). It waits up to 180 seconds for `tailscaled`. A sandbox that
+is already on the tailnet keeps its node, and the key is deleted. Otherwise
+the login deletes any old node of that name on the tailnet and passes the
+key to `ds9-tailscale-login` in the sandbox on stdin. A key more than 8
+minutes old by then is deleted and a new one made. That happens when the
+create was slow, such as a kit build inside it or a template built again. If
+the old key can't be deleted, a warning says so. If the login fails, the
+create fails and removes the sandbox. With no client it fails with a
+message that names the variables and keychain items.
+
+When the login and a workspace step run at once and one fails, the create
+waits for the other to end before it removes the sandbox. A failed
+workspace step also tells the login to stop: it makes no further call. The
+error is the one that came first, and its `leftBehind` also names what the
+other left.
+
+An interrupt doesn't wait for either: it removes the sandbox at once. Each
+side stops before its next call, so it can outlive the interrupt by at most
+the one call it has in flight. That call may be a login that ends after the
+removal and leaves a node for the removed sandbox; the next create of that
+name deletes it.
+
+A create that fails or is interrupted deletes a key it didn't use; if that
+deletion fails, `leftBehind` says so, and the key stops working 10 minutes
+after it was made. On a sandbox already on the tailnet the create succeeds,
+so a key that can't be deleted there is a warning, not `leftBehind`.
+
+The old node is deleted only once the sandbox runs and is not on the tailnet
+already. A create that fails before that deletes no node; one that fails
+after has deleted it. That is fine when the name was checked on both sides:
+no sandbox DS9 can see had the name, so that node belonged to a sandbox that
+is gone. When the other side can't be listed, the create warns that the name
+was only checked on one side, and a sandbox of that name there would lose its
+node.
 
 `ds9 serve <box> <port> [--cloud]` serves that port of the sandbox over
 HTTPS on the tailnet (`tailscale serve --bg --https=443
@@ -1077,7 +1109,9 @@ port, such as `https 443 3000`. A route on the same listen port replaces
 the old one, so a later `ds9 serve` takes 443 from the one before. A file
 from before this form holds a bare port, which reads as `https 443 <port>`.
 If the file is there but can't be read, `serve` fails and serves nothing,
-rather than lose the routes in it.
+rather than lose the routes in it. `serve` writes the file whole, through
+the file API. On a sandbox the create has just made, it doesn't read the
+file first: there is none yet.
 
 **On a `--t3` sandbox, 443 is for pairing.** `ds9 pair` serves T3 on 443.
 `ds9 serve <box> <port>` takes 443 for that port and warns: `<box> runs T3,
@@ -1117,9 +1151,9 @@ when Docker builds the kit. Docker keeps a built kit, so a later T3 release
 arrives only when the kit is built again. The server publishes nothing by
 itself. Once the sandbox is on the tailnet, the create:
 
-1. serves port 3773 over plain HTTP on port 80 (`tailscale serve --bg
-   --http=80 http://127.0.0.1:3773`), and saves that route as `ds9 serve`
-   does;
+1. serves port 3773 on port 80 as a plain TCP forward (`tailscale serve
+   --bg --tcp=80 tcp://127.0.0.1:3773`), which the laptop speaks HTTP over,
+   and saves that route as `ds9 serve` does (`http 80 3773`);
 2. waits up to 180 seconds for T3 to answer at
    `http://<name>.<tailnet>.ts.net`, asked from the laptop every half
    second with a 2 second limit. The laptop asks by the sandbox's address
@@ -1151,11 +1185,39 @@ T3: http://ds9-hello-world-k3x9q.tail1234.ts.net
 ```
 
 ```json
-{"name":"ds9-hello-world-k3x9q","where":"local","network":"open","warnings":[],"url":"http://ds9-hello-world-k3x9q.tail1234.ts.net"}
+{"name":"ds9-hello-world-k3x9q","where":"local","network":"open","warnings":[],"url":"http://ds9-hello-world-k3x9q.tail1234.ts.net","environmentId":"<uuid>","projectId":"<uuid>"}
 ```
 
+`environmentId` is the sandbox's link in the laptop's T3, and `projectId` is
+the T3 project of `/home/agent/workspace`. A T3 thread on the laptop starts a
+thread in the sandbox with them: `delegate_task` with `target:
+{environmentId, projectId}`. It needs them from DS9, because the laptop's
+T3 labels a cloud sandbox's link with its `sbx` id, not its name. A sandbox
+with no checkout has no project, so `projectId` is left out. If the create
+can't tell the environment id, it is left out with a warning. The ids are
+only in `--json`. To get both later, for an older sandbox or a lost
+output, run `ds9 link <box> --json`.
+
+From a terminal, the sandbox's own T3 CLI starts a thread, and needs only
+the name:
+
+```fish
+ds9 exec ds9-hello-world-k3x9q -- t3 thread start --title "Fix the tests" --wait --json /home/agent/workspace "Fix the failing tests"
+ds9 exec ds9-hello-world-k3x9q -- t3 thread send --wait --json <threadId> "Now push it"
+```
+
+Without `--wait` it prints the thread id and returns. Such a thread runs in
+full access. A thread on the laptop in auto mode can read it, but can't
+settle it. T3's CLI (0.1.13) has no command to settle a thread either:
+`t3 thread` only lists, starts, sends to and shows. So a thread started
+from a terminal stays, `completed`, until the sandbox is removed. The
+laptop's `t3 thread` can't start a thread in a linked
+sandbox. See `docs/spikes.md`, "A T3 thread in a linked sandbox, and the
+sidebar".
+
 **Why plain HTTP.** An HTTPS link waits about 33 seconds for a Let's
-Encrypt certificate on every create. Inside the tailnet, WireGuard already
+Encrypt certificate on every create, and Let's Encrypt allows 50
+certificates a week for the whole tailnet. Inside the tailnet, WireGuard already
 encrypts the traffic and proves each peer, so the link skips TLS. That holds
 only while the request stays on the tailnet, so every URL DS9 gives out uses
 the sandbox's MagicDNS name, never its `100.x` address: off the tailnet that
@@ -1163,6 +1225,16 @@ name doesn't resolve, but the address could reach someone else in clear.
 Over http, T3's web page has no notifications, its copy buttons fall back to
 ⌘C, and guest sharing doesn't work; the desktop app's link is not affected.
 `ds9 pair` uses HTTPS (see `ds9 pair <box>`).
+
+**Why a TCP forward, not `--http=80`.** Tailscale 1.104 fetches a
+certificate for every web route it serves, plain http ones too (fixed in
+1.106.0). A TCP forward is not a web route, so a create fetches no
+certificate. A sandbox fetches one only when it first serves HTTPS:
+`ds9 pair`, or `ds9 serve`. A TCP forward passes bytes through, so T3 gets
+no `X-Forwarded-*` or `Tailscale-User-*` headers on the http link; nothing in
+DS9 or T3 reads them today. A sandbox made before this change still has a
+web route on port 80; when DS9 serves T3 there again, it takes that route off
+first.
 
 **T3's port is reachable without Serve.** In the sandbox, `tailscaled` hands
 a tailnet connection to the sandbox's address and a port straight to
@@ -1244,9 +1316,11 @@ do loses the token"); a problem there is a warning (`"warnings"` in
 Linked ds9-hello-world-k3x9q to T3 as <environmentId>.
 ```
 
-With `--json`: `{"name":"...","url":"http://...","environmentId":"..."}`,
+With `--json`: `{"name":"...","url":"http://...","environmentId":"...","projectId":"..."}`,
 and `"replaced":["https://..."]` when it unlinked a link of the sandbox at
-another address first (see "A sandbox linked over HTTPS").
+another address first (see "A sandbox linked over HTTPS"). The two ids are
+what a T3 thread names the sandbox by (see `ds9 create --t3`). `projectId`
+is left out when the sandbox has no checkout.
 A stopped sandbox is refused with `<box> is stopped. Start it first: ds9
 start <box> --local` (or `--cloud`). One without T3 is refused with `<box>
 has no T3 server. Make one with ds9 create --t3`.
@@ -1271,7 +1345,12 @@ the first `ds9 pair` of a sandbox serves T3 on 443 (`tailscale serve --bg
 to answer, which takes about 33 seconds for the certificate. The laptop asks
 by the sandbox's address, as a create does. It saves the
 route, so a move serves it again, and later pairs don't wait. Guest sharing
-uses the same route.
+uses the same route. Each sandbox name that serves HTTPS costs one
+certificate, and the tailnet gets 50 a week. Past that, Let's Encrypt
+refuses until a slot frees (about one every 3 hours 22 minutes), and
+`ds9 pair` times out after 180 seconds. The sandbox's `tailscaled` log
+(`/var/log/ds9-tailscaled.log`, as root) then has a `rateLimited` line with
+the time to retry.
 
 **If 443 serves another port** (`ds9 serve <box> <port>`, or a file from
 before this version), `ds9 pair` refuses rather than take it: `443 on <box>
@@ -1305,8 +1384,11 @@ its kits itself. A template carries its size, so each kit set at each size
 is its own template.
 
 The build runs `sbx --cloud create` with a 30-minute limit, reads the
-template, and removes the build sandbox. If that sandbox can't be removed,
-the command warns with the `ds9 rm` command that removes it. A Ctrl-C waits
+template, and removes the build sandbox. It asks the cloud to remove it and
+goes on without waiting for it to be gone. So a second build with the same
+`--name` right after may fail because `<name>-kit` is still being removed:
+wait a few seconds and run it again. If the cloud refuses, the command
+warns with the `ds9 rm` command that removes it. A Ctrl-C waits
 for the build to end and remove its sandbox, as in `ds9 create` (see "Kits in
 the cloud"). It prints the
 template, and warnings go to stderr:
@@ -1467,9 +1549,10 @@ order:
 2. the laptop's `git config --global user.name` and `user.email`.
 
 A sandbox that already has an identity (a clone or an image that sets one)
-keeps it: DS9 never replaces one. If no identity is found anywhere, `create`
-still succeeds, with a warning that commits there will fail. A failure setting
-it is a warning too, and the sandbox stays.
+keeps it: DS9 never replaces one. One command in the sandbox checks for an
+identity and sets it only when there is none. If no identity is found
+anywhere, `create` still succeeds, with a warning that commits there will
+fail. A failure setting it is a warning too, and the sandbox stays.
 
 ## Runs
 
@@ -1788,7 +1871,8 @@ token, so show the person a QR of `url` and keep both out of logs.
 
 `npm test` runs the unit tests with fakes. The live tests are listed as
 skipped. `npm run test:live` runs them for real: it makes sandboxes named
-`ds9-live-<5 characters>` on the laptop and in the cloud, takes a while, and
+`ds9-live-<5 characters>` on the laptop and in the cloud (`DS9_LIVE_PREFIX`,
+such as `ds9-live-ab-`, replaces `ds9-live-`), takes a while, and
 needs `sbx` signed in and the Docker token. The agent tests also need the
 Claude token. The tailnet and T3 tests need the Tailscale client and
 Tailscale running on the laptop. The T3 tests also need the T3 CLI, with

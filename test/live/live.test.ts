@@ -1,5 +1,6 @@
 // The live suite: real sandboxes, real services. It runs only when DS9_LIVE=1 (npm run test:live).
-// Every sandbox is named ds9-live-<5 random> and is removed in a finally.
+// Every sandbox is named ds9-live-<5 random> and is removed in a finally. DS9_LIVE_PREFIX replaces "ds9-live-", so
+// runs side by side can tell their sandboxes apart: it must start with "ds9-" and end in "-".
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -28,7 +29,8 @@ import type { Box } from "../../src/box.ts";
 const live = process.env.DS9_LIVE === "1";
 const MINUTE = 60_000;
 const ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
-const liveName = (): string => "ds9-live-" + Array.from({ length: 5 }, () => ALPHABET[Math.floor(Math.random() * ALPHABET.length)]).join("");
+const LIVE_PREFIX = /^ds9-[a-z0-9-]{0,20}-$/.test(process.env.DS9_LIVE_PREFIX ?? "") ? process.env.DS9_LIVE_PREFIX! : "ds9-live-";
+const liveName = (): string => LIVE_PREFIX + Array.from({ length: 5 }, () => ALPHABET[Math.floor(Math.random() * ALPHABET.length)]).join("");
 const sh = promisify(execFile);
 
 // The same lookups the CLI makes: the environment variables, then the keychain items. None of them is ever printed.
@@ -641,7 +643,7 @@ liveTest("cloud: an agent run with no model names the one it ran on", { cloud: t
   });
 }, 10 * MINUTE);
 
-liveTest("tailnet: a sandbox on the tailnet serves a port to the laptop, and leaves no node", { tailnet: true }, async () => {
+liveTest("tailnet: a sandbox on the tailnet is one node, and leaves no node", { tailnet: true }, async () => {
   const name = liveName();
   const api = new TailscaleApi(async () => tailnet!);
   let removed = false;
@@ -651,20 +653,6 @@ liveTest("tailnet: a sandbox on the tailnet serves a port to the laptop, and lea
     const state = JSON.parse(await out(box, ["tailscale", "status", "--json"])) as { BackendState?: unknown };
     assert.equal(state.BackendState, "Running");
     assert.equal((await api.nodes(name)).length, 1, `${name} is not one node on the tailnet`);
-
-    await box.start(["python3", "-m", "http.server", "3000"]);
-    const served = await ds9cli<{ name: string; port: number; url: string }>(["serve", name, "3000"]);
-    assert.equal(served.port, 3000);
-    let code = 0;
-    for (const until = Date.now() + 90_000; code !== 200 && Date.now() < until;) {
-      try {
-        const res = await fetch(served.url, { signal: AbortSignal.timeout(15_000) });
-        code = res.status;
-        await res.body?.cancel();
-      } catch { code = 0; }
-      if (code !== 200) await sleep(3_000);
-    }
-    assert.equal(code, 200, `${served.url} did not answer 200 from the laptop within 90 seconds`);
 
     const report = await ds9cli<{ removed: boolean; warnings?: string[] }>(["rm", name, "--force"]);
     removed = true;
@@ -742,23 +730,50 @@ function isHttpLink(url: string | undefined): asserts url is string {
   assert.match(url, /^http:\/\/[a-z0-9-]+\.[a-z0-9.-]+\.ts\.net$/, `the T3 url ${url} is not http://<name>.<tailnet>.ts.net`);
 }
 
-liveTest("a sandbox made with --t3 is linked over http, pairs over https, and is unlinked when removed", { tailnet: true, t3: true }, async t => {
+// Links the sandbox over https by hand, as DS9 did before http, after unlinking what is at its host. The pairing code is
+// minted in the sandbox and goes only to the T3 CLI: it is never printed, and no message quotes the output it is in.
+async function linkOverHttps(name: string, url: string): Promise<void> {
+  for (const e of environmentsAt(await t3.environments(), url)) await t3.unlink(e.environmentId);
+  const minted = await ds9cli<{ exitCode: number; stdout: string; stderr?: string }>(["exec", name, "--local", "--", "t3", "pair", "--label", "live-https", "--ttl", "10m"]);
+  const code = /^Token:\s*(\S+)/m.exec(`${minted.stdout}\n${minted.stderr ?? ""}`)?.[1];
+  assert.ok(minted.exitCode === 0 && code !== undefined, "could not mint a pairing code in the sandbox");
+  await t3.link(url.replace(/^http:/, "https:"), code);
+}
+
+// Whether tailscaled in the sandbox has asked Let's Encrypt for a certificate: it logs the fetch, and registers an ACME
+// account the first time (somewhere in its state folder). "fetched" or "none"; anything else, a missing log too, is a
+// failed check. The log and the state folder are never
+// printed.
+async function certificateAsked(name: string): Promise<string> {
+  const r = await ds9cli<{ exitCode: number; stdout: string }>(["exec", name, "--local", "--", "sudo", "-n", "sh", "-c",
+    "test -f /var/log/ds9-tailscaled.log || exit 3; if grep -q 'certificate via ACME' /var/log/ds9-tailscaled.log || find /var/lib/tailscale -name 'acme-account*' | grep -q .; then echo fetched; else echo none; fi"]);
+  return r.exitCode === 0 ? r.stdout.trim() : `exit ${r.exitCode}`;
+}
+
+// Every check that needs HTTPS shares this one sandbox. A certificate is fetched once per new name, and Let's Encrypt
+// allows 50 a week for the whole tailnet, so each https check on a sandbox of its own would cost one more.
+liveTest("a --t3 sandbox is linked over http with no certificate, pairs and serves over https, moves an https link to http, and leaves no link or node (the steps from pair on need a free certificate)",
+  { tailnet: true, t3: true }, async t => {
   const name = liveName();
+  const api = new TailscaleApi(async () => tailnet!);
   let url: string | undefined;
   let removed = false;
   try {
     const made0 = Date.now();
-    const made = await ds9cli<{ url?: string }>(["create", "--name", name, "--t3", "--repo", "dgoings/ds9"], { timeoutMs: 20 * MINUTE });
+    const made = await ds9cli<{ url?: string }>(["create", "--name", name, "--t3", "--repo", "octocat/Hello-World"], { timeoutMs: 20 * MINUTE });
     t.diagnostic(`create --t3: ${Math.round((Date.now() - made0) / 1000)}s`);
     url = made.url;
     isHttpLink(url);
     const linked = environmentsAt(await t3.environments(), url);
     assert.equal(linked.length, 1, `t3 environment list has ${linked.length} environments at the sandbox's host, not one`);
     assert.ok(linked[0]!.urls.some(u => u.startsWith("http://")), "the T3 link is not over http");
+    assert.equal((await api.nodes(name)).length, 1, `${name} is not one node on the tailnet`);
 
     const again = await ds9cli<{ name: string; url: string; environmentId: string }>(["link", name]);
     assert.equal(again.environmentId, linked[0]!.environmentId, "link returned another environment");
     assert.equal(again.url, url, "link used another URL than create");
+    // The create and the link serve only http, so tailscaled has not asked for a certificate.
+    assert.equal(await certificateAsked(name), "none", "tailscaled asked for a certificate though only http is served");
 
     // The first pair serves https on 443 and waits for its certificate. The token is never printed or kept: only the
     // start of the URL is checked.
@@ -771,56 +786,37 @@ liveTest("a sandbox made with --t3 is linked over http, pairs over https, and is
     await ds9cli<{ url: string }>(["pair", name]);
     t.diagnostic(`second pair: ${Math.round((Date.now() - pair1) / 1000)}s`);
 
-    await ds9cli(["rm", name, "--force"]);
-    removed = true;
-    assert.deepEqual(environmentsAt(await t3.environments(), url), [], "t3 environment list still has the sandbox's URL after rm");
-  } finally {
-    if (!removed) await removeEverywhere(name);
-    await unlinkAt(url);
-  }
-}, 20 * MINUTE);
-
-// Links the sandbox over https by hand, as DS9 did before http, after unlinking what is at its host. The pairing code is
-// minted in the sandbox and goes only to the T3 CLI: it is never printed, and no message quotes the output it is in.
-async function linkOverHttps(name: string, url: string): Promise<void> {
-  for (const e of environmentsAt(await t3.environments(), url)) await t3.unlink(e.environmentId);
-  const minted = await ds9cli<{ exitCode: number; stdout: string; stderr?: string }>(["exec", name, "--local", "--", "t3", "pair", "--label", "live-https", "--ttl", "10m"]);
-  const code = /^Token:\s*(\S+)/m.exec(`${minted.stdout}\n${minted.stderr ?? ""}`)?.[1];
-  assert.ok(minted.exitCode === 0 && code !== undefined, "could not mint a pairing code in the sandbox");
-  await t3.link(url.replace(/^http:/, "https:"), code);
-}
-
-liveTest("a sandbox linked over https moves to http on ds9 link, and rm finds an https link", { tailnet: true, t3: true }, async () => {
-  const name = liveName();
-  let url: string | undefined;
-  let removed = false;
-  try {
-    const made = await ds9cli<{ url?: string }>(["create", "--name", name, "--t3"], { timeoutMs: 20 * MINUTE });
-    url = made.url;
-    isHttpLink(url);
-    const first = environmentsAt(await t3.environments(), url);
-    // The first pair serves https on 443, which the old link needs.
-    await ds9cli(["pair", name]);
-
+    // A link made over https, as DS9 did before http. T3 refuses a second link to one server at another address, so ds9
+    // link unlinks the https one first.
     await linkOverHttps(name, url);
     const old = environmentsAt(await t3.environments(), url);
     assert.equal(old.length, 1, `t3 environment list has ${old.length} environments at the sandbox's host, not one`);
     assert.ok(old[0]!.urls.every(u => u.startsWith("https://")), "the hand-made link is not over https");
-
-    // T3 refuses a second link to one server at another address, so ds9 link unlinks the https one first.
     const moved = await ds9cli<{ url: string; environmentId: string; replaced?: string[] }>(["link", name]);
     assert.equal(moved.url, url, "ds9 link did not link the http URL");
     assert.deepEqual(moved.replaced, [url.replace(/^http:/, "https:")], "ds9 link did not report the https link it replaced");
     const now = environmentsAt(await t3.environments(), url);
     assert.equal(now.length, 1, `t3 environment list has ${now.length} environments at the sandbox's host after ds9 link, not one`);
     assert.ok(now[0]!.urls.some(u => u.startsWith("http://")) && !now[0]!.urls.some(u => u.startsWith("https://")), "the link is not over http only");
-    assert.equal(now[0]!.environmentId, first[0]!.environmentId, "the environment changed");
+    assert.equal(now[0]!.environmentId, linked[0]!.environmentId, "the environment changed");
 
-    // rm finds a link made over https.
+    // ds9 serve takes 443 for a port of the user's, on the certificate pair fetched.
+    const box = await full().get(name, "local");
+    await box.start(["python3", "-m", "http.server", "3000"]);
+    const served = await ds9cli<{ name: string; port: number; url: string }>(["serve", name, "3000"]);
+    assert.equal(served.port, 3000);
+    assert.equal(served.url, url.replace(/^http:/, "https:"), "ds9 serve did not give the https URL");
+    assert.equal(await answers(served.url, 90_000), 200, `${served.url} did not answer 200 from the laptop within 90 seconds`);
+
+    // 443 goes back to T3, and rm finds a link made over https.
+    await ds9cli(["serve", name, "3773"]);
     await linkOverHttps(name, url);
-    await ds9cli(["rm", name, "--force"]);
+    const report = await ds9cli<{ removed: boolean; warnings?: string[] }>(["rm", name, "--force"]);
     removed = true;
+    assert.equal(report.removed, true);
+    assert.deepEqual(report.warnings ?? [], [], "ds9 rm warned");
     assert.deepEqual(environmentsAt(await t3.environments(), url), [], "t3 environment list still has a link at the sandbox's host after rm");
+    assert.deepEqual(await api.nodes(name), [], `the tailnet still has a node for ${name}`);
   } finally {
     if (!removed) await removeEverywhere(name);
     await unlinkAt(url);

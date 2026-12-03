@@ -33,7 +33,8 @@ test("a build creates with sbx in the cloud on the claude agent with each kit, r
     "--ttl", "30m", "--on-timeout", "delete", "claude", "--kit", "/k/base", "--kit", "/k/t3"]);
   assert.deepEqual(call.opts, { env: { BUILDX_BUILDER: "ds9-builder" }, input: "", timeoutMs: 1_800_000 });
   assert.equal(BUILD_LIMIT_MS, 1_800_000);
-  assert.deepEqual(removes(api), [["remove", "sandboxes/s1"]]);
+  // A good build asks for the removal and doesn't wait for the sandbox to be gone.
+  assert.deepEqual(removes(api), [["remove", "sandboxes/s1", { wait: false }]]);
 });
 
 test("a build asked for 4 CPUs and 8 GB passes --cpus 4 --memory 8g", async () => {
@@ -250,7 +251,7 @@ test("a row that was there before the build is never removed, when the build fai
 test("a row that was there before the build is never removed, when the build succeeds", async () => {
   const { api, deps } = renamedDuringBuild(0, true);
   assert.deepEqual(await buildKitSet(deps, ["/k/base"], { name: "ds9-a" }), { template: "images/tmpl_abc", warnings: [] });
-  assert.deepEqual(removes(api), [["remove", "sandboxes/s1"]]);
+  assert.deepEqual(removes(api), [["remove", "sandboxes/s1", { wait: false }]]);
   assert.equal(api.calls.some(c => c[0] === "image" && c[1] === "sandboxes/users-own"), false);
   const none = renamedDuringBuild(0, false);
   await assert.rejects(buildKitSet(none.deps, ["/k/base"], { name: "ds9-a" }), /made no sandbox named ds9-a-kit/);

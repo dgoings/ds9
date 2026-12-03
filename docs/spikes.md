@@ -2414,6 +2414,12 @@ Ranked by gain for the work:
    cloud `--t3` create that saves 19 listings (2.7–3.2 s) and 17 gets
    (2.2–2.5 s): about 5 s, and 0.15–0.3 s off every cloud exec elsewhere
    (`exec`, `agent`, `runs`).
+   **Built 2026-12-03** as a name-to-id cache in the cloud backend: a cloud
+   `--t3` create now lists the account once instead of 27 times, about
+   1.7 s faster (29.6 s to 28.0 s, other agents loading the account). The
+   SDK still gets the sandbox by id on every call (about 25 per create,
+   2.2–2.5 s): left for the story "Cache the SDK's cloud sandbox object per
+   id".
 4. **Log into the tailnet next to the workspace steps.** Start the tailnet
    layer's work as soon as the sandbox runs, and the mkdir, clone or upload
    and Git identity beside it. `t3 project add` still waits for the clone.
@@ -3150,6 +3156,161 @@ and `ds9-spike-ce2`. `ds9 ls` showed none of them after. No link was made
 by hand; `ds9 rm` unlinked the rest, and the laptop's T3 had no link after.
 No template was built or removed.
 
+## HTTPS on a new sandbox (2026-12-03)
+
+For the story "HTTPS on a new sandbox stopped working: find out why, and
+stop fetching a certificate on every create". Branch `ds9/https-cert`, from
+main 932866e. `sbx` 0.54.1, Tailscale 1.104.4 in the sandbox and 1.104.2 on
+the laptop, T3 0.1.13. Sandboxes were named `ds9-spike-hc…`; the live tests
+name theirs `ds9-live-…`.
+
+### The error: Let's Encrypt's weekly limit for the tailnet
+
+A plain `--tailnet` sandbox, then `tailscale serve --bg --http=80` in it.
+The `tailscaled` log, names replaced:
+
+```
+17:16:22 serve: creating a new proxy handler for http://127.0.0.1:3000
+17:16:22 health(warnable=tls-cert-pending): error: Fetching TLS certificate via ACME for: <name>.<tailnet>.ts.net
+17:16:22 cert("<name>.<tailnet>.ts.net"): registered ACME account.
+17:16:22 cert("<name>.<tailnet>.ts.net"): acme: using dns-01: Funnel is not enabled for <name>.<tailnet>.ts.net:443
+17:18:22 cert("<name>.<tailnet>.ts.net"): getCertPEM: 429 urn:ietf:params:acme:error:rateLimited: too many certificates (50) already issued for "<tailnet>.ts.net" in the last 168h0m0s, retry after 2026-12-03 18:25:14 UTC: see https://letsencrypt.org/docs/rate-limits/#new-certificates-per-registered-domain
+17:18:22 cert refresh: <name>.<tailnet>.ts.net: 429 urn:ietf:params:acme:error:rateLimited: …
+```
+
+- **It is the 50 certificates a week for one registered domain.** The
+  error names `<tailnet>.ts.net` as that domain: `ts.net` is on the public
+  suffix list, so each tailnet counts as its own. Not the limit on accounts per
+  IP: the account registered at once.
+- **It clears one certificate at a time.** Let's Encrypt's docs say this
+  limit refills one certificate every 202 minutes (3 h 22 min), not all at
+  once a week on. So after 18:25 UTC there is one, then one about every
+  3 h 22 min, until fewer than 50 were issued in the last 7 days. That is
+  from their docs; only the first retry time was seen here.
+- **Why `pair` waited 180 s and said nothing.** The ACME client retries a
+  429 until its context ends. The refresh loop gives it 2 minutes, then logs
+  the error. `ds9 pair` only probes the URL, so it times out at 180 s.
+- **Where the 50 went.** Every `--t3` create fetched one (below): each
+  new sandbox name is a new certificate. A move keeps the name, and Let's
+  Encrypt counts a renewal of the exact same name under its own limit (5 a
+  week for one set of names), not the 50, so moves likely used up none;
+  that is from Let's Encrypt's rules, not checked here. Asks refused with a
+  429 issue nothing, so they use up none either. The spikes this week made
+  dozens of `--t3` creates, and a full live run makes several more new
+  names.
+
+### Why a create fetched one with only http served
+
+**A bug in Tailscale 1.104's certificate refresh loop.** Read in the
+source of v1.104.4, `feature/acme/refresh.go`: the loop runs while the node
+is Running and `serveConfigUsesACMECerts` is true. That function returns
+true for any web entry, and the loop asks for a certificate for every web
+entry's host. `tailscale serve --http=80` makes a web entry, so the loop
+fetches a certificate for the node's name at once, and tries again every
+hour until it has one. The node's MagicDNS and the tailnet's HTTPS setting
+only make the name eligible; the serve entry is the trigger.
+
+- A plain `--tailnet` sandbox with nothing served fetched nothing, and had
+  no ACME account, in 40 s.
+- Tailscale fixed it upstream on 2026-10-10 ("feature/acme: only refresh
+  certs for HTTPS serve entries", #21736): the loop now skips a web entry
+  whose port isn't HTTPS. The fix is in 1.106.0 and later. It is not in any
+  1.104 release (1.104.7 is the last). 1.106.3 came out 2026-12-02.
+
+### The change: the http link is a TCP forward
+
+`serve()` runs `tailscale serve --bg --tcp=<listen> tcp://127.0.0.1:<port>`
+for an http route, in place of `--http=<listen> http://…`. A TCP forward is
+not a web entry, so the refresh loop doesn't start. The client still speaks
+plain HTTP to it; it is what T3's bare port did in the cert spike, where the
+link worked. HTTPS routes are unchanged: `ds9 pair` and `ds9 serve` still
+run `--https=443`, and that is now the only thing that fetches a
+certificate.
+
+- **The saved route is unchanged,** `http 80 3773`, so a move or an older
+  file serves the TCP form.
+- **Checked live.** The serve status was `{"TCP":{"80":{"TCPForward":
+  "127.0.0.1:3773"}}}` and no web entry. 2.5 minutes after a `--t3` create,
+  the log had no certificate line and the state folder had no ACME account.
+  The create took 17.2 s, about as before (16–18 s).
+- **A node that already has an http web entry on 80** refuses the TCP form:
+  `cannot serve TCP; already serving web on 80`. DS9 serves the http route
+  only on a new node (a create, or the arrival of a move), so it doesn't
+  meet this. A sandbox made before this change keeps its web entry, and its
+  refresh loop, until it is removed.
+- **Not taken: Tailscale 1.106.** It would fix the loop and keep
+  `--http=80`, but it is one day old and would change more than this. The
+  TCP form works with either version.
+
+### The live suite
+
+Every check that needs HTTPS now shares one `--t3` sandbox: the http link,
+that the create asked for no certificate (the log and the ACME account,
+read as root; only a word is printed), the first and second `pair`,
+an https link moved to http by `ds9 link`, `ds9 serve` of another port on
+443 answering the laptop, 443 given back to T3, `rm` finding an https link,
+and no link or node after. The plain `--tailnet` test no longer serves. A
+full live run then fetches one certificate, not one for each `--t3`
+sandbox it makes.
+
+### Live results
+
+- **Unit suite:** 898 pass, 0 fail, 30 skipped. Typecheck clean.
+- **Passed, with the TCP route:** "tailnet: a sandbox on the tailnet is one
+  node" (14 s), "an http-linked T3 sandbox keeps its link across a move to
+  the cloud and back" (260 s) and "cloud: a T3 sandbox made in the cloud
+  moves to the laptop and keeps its link" (132 s). So the TCP form links,
+  and a move serves it again on both sides.
+- **The https test, while the limit held (17:33 UTC):** the create (22 s),
+  the http link, `ds9 link` and "no certificate asked" passed. The first
+  `pair` timed out after 180 s, as expected: no certificate could be issued
+  before 18:25 UTC.
+- **The https test again, just after the slot freed (18:25:44 UTC):** the
+  create (19 s) and every step before `pair` passed again. `pair` timed out
+  again. A plain `--tailnet` sandbox serving `--https=443` at 18:31 got the
+  answer: still `rateLimited`, now `retry after 2026-12-03 21:48:40 UTC`.
+  So the one certificate freed at 18:25 went to another sandbox. Other
+  worktrees were running `--t3` creates and live suites on main at the
+  time, and each still fetches one. 21:48:40 is 202 minutes after 18:25:14,
+  which matches the refill in Let's Encrypt's docs.
+- **Not checked live: `pair` and `ds9 serve` over HTTPS,** and the rest of
+  the https test after `pair`. They need one free certificate that nothing
+  else takes first.
+
+### When pair and serve work again
+
+The limit frees one certificate every 202 minutes: the next at
+21:48:40 UTC, then about every 3 h 22 min. Whoever asks first gets it. On
+main, every `--t3` create, every move of a `--t3` sandbox, and every hour of
+a running `--t3` sandbox without a certificate asks for one. Only a new
+name uses up one of the 50, but any of them can take a freed slot first. So
+until this branch is on main and those sandboxes are gone, `pair` can keep
+losing the race. After that, only `ds9 pair` and `ds9 serve` ask. The limit is fully
+clear once fewer than 50 certificates were issued in the last 7 days; when
+that is depends on when this week's were issued, which wasn't looked up (a
+certificate-transparency search would send the tailnet's name out).
+
+### What to do
+
+1. **Merge this change,** so a create and a move fetch nothing.
+2. **Remove `--t3` sandboxes made before it.** Their http web entry keeps
+   the refresh loop asking every hour.
+3. **Run the https live test once a slot is free,** with nothing else
+   making sandboxes: `DS9_LIVE=1 node --test --test-name-pattern="pairs
+   and serves over https" test/live/live.test.ts`. One run costs one
+   certificate.
+4. **Later, Tailscale 1.106 in the kit** (once it has been out a few weeks):
+   upstream's fix, and a second guard if a later change brings `--http`
+   back.
+
+### Cleanup
+
+Sandboxes made and removed by name with `ds9 rm --force`: `ds9-spike-hca`,
+`ds9-spike-hct` and `ds9-spike-hcb`. The live tests made and removed theirs
+(`ds9-live-…`, five in all). `ds9 ls` showed none of mine after. No link
+was made by hand; the laptop's T3 had no link to a sandbox of mine after.
+Certificates issued to sandboxes of mine: none (every request was refused).
+
 ## An exec counts as use, and the stored sign-in's time stays put (2026-12-03)
 
 Two small measurements for the review of the T3 sign-in story.
@@ -3174,6 +3335,185 @@ hours in between, so use doesn't change it. The record keeps it, to notice a
 store from another laptop.
 
 Removed: `ds9-live-clock`, by name. `ds9 ls` showed no `ds9-live-` sandbox.
+
+## A T3 thread in a linked sandbox, and the sidebar (2026-12-03)
+
+Workbook task: "Spike: start a T3 thread in a linked sandbox and see it in
+the T3 sidebar". The first pass (12-02) stopped because threads in a sandbox
+couldn't sign in to Claude. With the sign-in merged, both sides now offer
+Claude to `delegate_task` (`canRunChildTask` true).
+
+### Setup
+
+- The caller was a T3 thread on the laptop, in auto mode, T3 0.1.13 on both
+  sides.
+- `ds9-spike-sbloc`: `ds9 create --t3 --repo octocat/Hello-World` on the
+  laptop, 21 s.
+- `ds9-spike-sbcld`: the same with `--cloud`, 37 s, with the stored
+  `ds9-claude` sign-in.
+- Every thread got "Reply with the single word: pong", then "Reply with:
+  pong again", on Claude Haiku 5.5 at low effort.
+- "The sidebar" here is what the laptop's T3 server reports: its thread
+  list and search, which the sidebar renders. Nobody looked at the window.
+
+### 1. Does the thread show in the laptop's sidebar?
+
+**The laptop's T3 server doesn't list them. Whether the app's sidebar does
+is not known until the check below.** The sidebar is drawn by the desktop
+app, which already handles linked environments (the card's link names one),
+and nobody looked at the window. What the server reports:
+
+- `t3_thread_list` on the laptop, all projects with subagents, didn't list
+  it while it ran or after. `t3_thread_search` for its title found nothing.
+- The sandbox's own list had it, with `delegatedFrom` naming the laptop
+  thread that started it. A delegated thread arrives settled there.
+- The calling thread on the laptop got a **subagent item** in its timeline,
+  titled as the delegation, with the status and the reply ("pong"), and a
+  `t3-thread://v2/<sandbox environment>/<thread>` link. The follow-up got a
+  second such item. So the server shows the work as a sub-agent card inside
+  the calling thread.
+- The laptop's server doesn't list a thread started with the sandbox's CLI.
+  Only a read of that environment finds it.
+
+Laptop and cloud behaved the same. Live status: `delegate_task` returned
+`running`, and the item turned `completed` with the reply. A pong takes 2 s,
+so a read in between never caught it running.
+
+Whether the app itself shows linked environments' threads, or opens the
+card's link, can only be seen in the window. See "A check for Dylan".
+
+### 2. Which ways start a thread?
+
+| Way | From | Worked |
+| --- | --- | --- |
+| `delegate_task`, `target: {environmentId, projectId}` | a laptop T3 thread | yes, laptop and cloud, about 2 s |
+| `ds9 exec <box> -- t3 thread start [--title T] [--provider claudeAgent --model M] [--wait --json] /home/agent/workspace "<message>"` | a plain terminal | yes, laptop and cloud, 2.7 s with `--wait` |
+| the laptop's `t3 thread start` | a plain terminal | no: it has no environment flag, so it only reaches the laptop's own T3 |
+
+The sandbox's CLI needs no `--base-dir`, and takes the project as its path.
+Without `--wait` it prints the thread id and returns.
+
+### 3. What does the caller need?
+
+- **From a terminal: only the sandbox's name.** The project is
+  `/home/agent/workspace`.
+- **From a T3 thread: the environment id and the project id.** The laptop's
+  `t3_environment_links` shows a laptop sandbox's link by its name, but a
+  cloud sandbox's by its `sbx` id (`sbx-001m…`). So a thread can't find a
+  cloud sandbox by name. `t3_project_list` on the environment gives the
+  project, but needs the environment first.
+
+So `ds9 create --t3 --json` now prints `environmentId` and `projectId` (this
+branch). The environment id is the one the create's link found, by the
+sandbox's URL in `t3 environment list --json`, so there is no second list.
+If it is missing, the create warns. The project comes from
+`/home/agent/.ds9/t3.json`. `ds9 link --json` gives both too, for a sandbox
+made before this or a lost output. A sandbox with no checkout has no project, as
+the first pass found, so `projectId` is left out. Checked live on two laptop
+sandboxes, with and without a checkout: the ids matched the laptop's links
+and the sandbox's project list.
+
+An unlink (`t3 environment unlink`) and a new `ds9 link` kept the
+environment id: it is the sandbox server's own id.
+
+### 4. With the laptop closed
+
+Not tested with the laptop closed. What was tested:
+
+- A thread started in the cloud sandbox with the CLI, without `--wait`,
+  so nothing watched it. It finished in 1.5 s, and the laptop read it back
+  later.
+- The laptop's link to the cloud sandbox was removed (`t3 environment
+  unlink`). A thread started in the sandbox then still ran and replied.
+  After `ds9 link`, 5 s, the laptop listed it under the same environment id.
+
+So a cloud thread of a few seconds doesn't need the laptop's T3: the server
+is in the sandbox, and Claude signs in through Docker's proxy. The laptop's
+T3 kept running in these tests; an unlink is not the laptop being away. Not
+tested: the laptop asleep or closed; a thread of several minutes; whether
+the cloud sandbox's time limit or idle stop ends a thread while no laptop
+renews it; whether the calling thread gets its completion when the child
+ends while the laptop is away; whether the sidebar catches up.
+
+### 5. Results and follow-ups
+
+Yes, from both sides:
+
+- The result came back as a completion notification ("pong"), and
+  `task_status` gave it as `summary`.
+- `t3_thread_send` to the finished thread ran a second turn in the same
+  thread ("pong again"). Unlike 2026-11-01, it now returns a task id and
+  sends a completion notification.
+- From a terminal, `t3 thread send --wait --json` gives the reply.
+
+One limit: a thread the CLI starts runs in full access. The laptop thread,
+in auto mode, could read it but not settle it
+(`runtime_mode_escalation_denied`). Sending to it was not tried.
+
+### A check for Dylan (2 minutes)
+
+1. `ds9 create --t3 --repo octocat/Hello-World --json`. Keep the name,
+   `environmentId` and `projectId`.
+2. In a T3 thread on the laptop: "Delegate 'Reply with the single word:
+   pong' to environment `<environmentId>`, project `<projectId>`."
+3. Look at the sidebar. Is there a new thread, under any project or
+   environment? Then look in the calling thread: is there a sub-agent card,
+   and does a click open the sandbox's thread, with its messages?
+4. In a terminal: `ds9 exec <name> -- t3 thread start --title "terminal
+   pong" /home/agent/workspace "Reply with the single word: pong"`. Does it
+   show anywhere in the app?
+5. `ds9 rm --force <name>`.
+
+If a new thread shows in the sidebar, nothing is blocked. If not, but the
+card opens the thread, the app reaches linked environments, and the gap is
+only the sidebar. If nothing opens it, the app shows these threads nowhere.
+
+### Decision
+
+- **A thread is started with `delegate_task`, `target: {environmentId,
+  projectId}`,** from a T3 thread. From a terminal it is `ds9 exec <box> --
+  t3 thread start … /home/agent/workspace "<message>"`, and `t3 thread
+  send` for a follow-up.
+- **`ds9 create --t3 --json` prints `environmentId` and `projectId`**
+  (done on this branch). The terminal route needs only the name.
+- **The laptop's T3 server doesn't list these threads. Whether the app's
+  sidebar does is not known until the check above.** The server shows a
+  delegated thread only as a sub-agent card in the thread that started it,
+  and doesn't list a terminal-started one. If the check finds no thread in
+  the sidebar, that blocks "watch sandbox work in the sidebar" as asked. Per
+  the story, stop here and ask Dylan before building the other stories in
+  this group.
+- **Other ways into the sidebar, for Dylan to choose from.** None was tried.
+  - A wrapper thread on the laptop (not tried). An ordinary laptop T3 thread
+    whose only job is `delegate_task` to the sandbox. That thread is in the
+    sidebar today, with its title and status, and holds the sub-agent card
+    that links to the sandbox's thread. It needs no new T3 feature, so it is
+    the obvious stopgap. `ds9` itself could start it.
+  - Adding the sandbox to the desktop app over plain HTTP (not tried).
+    `docs/usage.md` says plain HTTP doesn't affect the desktop app's link,
+    so the app can likely reach the sandbox's tailnet URL directly. Then the
+    HTTPS timeout on new sandboxes doesn't block this route, as it does
+    `ds9 pair`.
+  - A laptop project that runs in a linked environment (not tried). Check
+    whether T3 supports one. If it does, its threads are laptop sidebar
+    threads.
+  - Asking T3 upstream (not tried) for a sidebar that merges the threads of
+    linked environments. `delegatedFrom` and the v2 thread links already
+    exist.
+- Not covered: Dylan's 12-02 comment, how a phone's T3 app (not its
+  browser) pairs from a link sent in a chat.
+
+### Cleanup
+
+Removed by name: `ds9-spike-sbloc`, `ds9-spike-sbcld`, and two sandboxes
+made to check the ids, `ds9-spike-sbids` and `ds9-spike-sbnorepo`. `ds9 rm`
+unlinked them. The one link removed by hand (the cloud sandbox's, for the
+test above) was linked again by `ds9 link`, then removed by `ds9 rm`. `ds9
+ls` and the laptop's links showed none of them after. The delegated threads
+settled themselves. The four CLI-started threads ended `completed` and went
+with their sandboxes, unsettled. That departs from the brief, which said to
+settle every thread. The laptop's thread was refused, and T3's CLI (0.1.13)
+has no command to settle a thread, so the sandbox's CLI couldn't either.
 
 ## The early return from the login, measured (2026-12-03)
 

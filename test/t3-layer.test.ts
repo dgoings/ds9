@@ -30,7 +30,6 @@ const CURL = ["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "--max-time
 // A create asks the URL by the sandbox's address, from the sandbox's own tailscale status.
 const CURL_BY_IP = ["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", "2", "--resolve", "ds9-a.tail1.ts.net:80:100.101.102.103", `${URL_A}/`];
 const ROUTES = "/home/agent/.ds9/tailnet-serve";
-const SAVE_ROUTES = ["sh", "-c", `mkdir -p /home/agent/.ds9 && cat > ${ROUTES}.tmp && mv ${ROUTES}.tmp ${ROUTES}`];
 const ANSWERS = ["curl", "-s", "-o", "/dev/null", "--max-time", "3", "http://127.0.0.1:3773/"];
 const THREADS = ["t3", "thread", "list", "--project", ID, "--json"];
 const fixture = JSON.parse(readFileSync(new URL("./fixtures/t3_thread_list.json", import.meta.url), "utf8"))[0];
@@ -77,14 +76,13 @@ const withProject = () => backend.files.set(T3_FILE, new TextEncoder().encode(JS
 // ---- created. The mint and the laptop's list run beside serve and the probe, so the sandbox's commands are answered
 // by what they are, not by their order.
 
-type Kind = "hasT3" | "serve" | "saveRoutes" | "status" | "answers" | "mint" | "isRepo" | "origin" | "add" | "saveProject"
+type Kind = "hasT3" | "serve" | "status" | "answers" | "mint" | "isRepo" | "origin" | "add" | "saveProject"
   | "settings" | "has" | "stop" | "other";
 function kind(argv: string[]): Kind {
   const line = argv.join(" ");
   if (line === "sh -c command -v t3") return "hasT3";
   if (argv[0] === "tailscale" && argv[1] === "serve") return "serve";
   if (argv[0] === "tailscale" && argv[1] === "status") return "status";
-  if (line === SAVE_ROUTES.join(" ")) return "saveRoutes";
   if (line === ANSWERS.join(" ")) return "answers";
   if (argv[0] === "t3" && argv[1] === "pair") return "mint";
   if (argv[0] === "test" && argv[2] === "/home/agent/workspace/.git") return "isRepo";
@@ -98,7 +96,7 @@ function kind(argv: string[]): Kind {
 }
 type Answer = ExecResult | Error;
 const CREATE: Partial<Record<Kind, Answer>> = {
-  hasT3: ok(), serve: ok(), saveRoutes: ok(), status: SELF, answers: ok(), mint: MINTED,
+  hasT3: ok(), serve: ok(), status: SELF, answers: ok(), mint: MINTED,
   isRepo: ok(), origin: ok("git@github.com:o/my-repo.git\n"), add: ADDED, saveProject: ok(), settings: ok(),
 };
 // Each kind answers with its next answer, and keeps the last. The sandbox's and the laptop's commands go in `order`.
@@ -125,17 +123,19 @@ test("created serves the port on http 80, waits for 200, links, and adds the pro
   respond();
   assert.deepEqual(await layer.created!(box), []);
   const kinds = argvs().map(kind);
-  for (const k of ["serve", "saveRoutes", "answers", "mint", "isRepo", "origin", "add", "saveProject"] as const) {
+  for (const k of ["serve", "answers", "mint", "isRepo", "origin", "add", "saveProject"] as const) {
     assert.equal(kinds.filter(x => x === k).length, 1, k);
   }
   // serve's status, and the one that gives the probe the sandbox's address.
   assert.equal(kinds.filter(x => x === "status").length, 2);
-  assert.equal(kinds.length, 10);
-  assert.deepEqual(argvs().find(a => kind(a) === "serve"), ["tailscale", "serve", "--bg", "--http=80", "http://127.0.0.1:3773"]);
+  assert.equal(kinds.length, 9);
+  assert.deepEqual(argvs().find(a => kind(a) === "serve"), ["tailscale", "serve", "--bg", "--tcp=80", "tcp://127.0.0.1:3773"]);
   assert.deepEqual(argvs().find(a => kind(a) === "mint"), ["t3", "pair", "--label", "hub-link", "--ttl", "10m"]);
   assert.deepEqual(argvs().find(a => kind(a) === "add"), ["t3", "project", "add", "--base-dir", "/home/agent/.t3", "--title", "my-repo", "/home/agent/workspace"]);
   const write = execs().find(c => kind(c[2] as string[]) === "saveProject")![3] as ExecOptions;
   assert.deepEqual(JSON.parse(write.input as string), { projectId: ID });
+  // The caller names the sandbox by the link's id: it is kept on the box, so the caller lists no environments again.
+  assert.equal(box.t3Environment, "e1");
   // One list, before the link: the id is read from the link's own output.
   assert.deepEqual(runner.calls.map(c => c.argv.slice(0, 3)).sort(), [
     CURL.slice(0, 3), ["tailscale", "status", "--json"], [CLI, "environment", "link"], [CLI, "environment", "list"],
@@ -370,10 +370,10 @@ test("moved messages only fresh, unarchived threads", async () => {
 test("moved serves T3 on http 80 when only the old https route is saved, then waits for the http URL", async () => {
   backend.files.set(ROUTES, new TextEncoder().encode("3773\n"));
   const { runner, layer } = setup([[["tailscale"], SUFFIX], [["curl"], { stdout: "200" }]]);
-  backend.execAnswers = [ok(), ok(), ok(), ok(), SELF];
+  backend.execAnswers = [ok(), ok(), ok(), SELF];
   assert.deepEqual(await layer.moved!(box), []);
-  assert.deepEqual(argvs().slice(0, 5), [["sh", "-c", "command -v t3"], ANSWERS, ["tailscale", "serve", "--bg", "--http=80", "http://127.0.0.1:3773"], SAVE_ROUTES, ["tailscale", "status", "--json"]]);
-  assert.equal((execs()[3]![3] as ExecOptions).input, "https 443 3773\nhttp 80 3773\n");
+  assert.deepEqual(argvs().slice(0, 4), [["sh", "-c", "command -v t3"], ANSWERS, ["tailscale", "serve", "--bg", "--tcp=80", "tcp://127.0.0.1:3773"], ["tailscale", "status", "--json"]]);
+  assert.equal(new TextDecoder().decode(backend.files.get(ROUTES)), "https 443 3773\nhttp 80 3773\n");
   assert.deepEqual(runner.calls.map(c => c.argv), [["tailscale", "status", "--json"], CURL]);
 });
 

@@ -97,22 +97,27 @@ class FakeDs9 {
   moved: MoveReport = { name: "ds9-x", from: "local", to: "cloud", backedUp: [], skipped: [], interrupted: [], warnings: [] };
   moves: MoveOptions[] = [];
   moveFails: Error | undefined;
+  // The id the t3 layer's link gave the sandbox, as a real create sets it on the box.
+  t3Environment: string | undefined;
   swept: SweepResult = { actions: [], warnings: [] };
   sweeps: ({ dryRun?: boolean } | undefined)[] = [];
   // Files in the sandbox. T3's two routes are saved, so link and pair serve nothing.
+  reads: string[] = [];
   files: Map<string, string> = new Map([["/home/agent/.ds9/tailnet-serve", "http 80 3773\nhttps 443 3773\n"]]);
 
   private box(info: BoxInfo): Box {
     const self = this;
     return {
-      info, warnings: this.warnings,
+      info, warnings: this.warnings, ...(this.t3Environment === undefined ? {} : { t3Environment: this.t3Environment }),
       exec: async (argv: string[], opts: ExecOptions = {}) => { self.execed.push([argv, opts]); return self.execResults.shift() ?? self.execResult; },
       files: {
         read: async (path: string) => {
+          self.reads.push(path);
           const text = self.files.get(path);
           if (text === undefined) throw new Error(`no such file: ${path}`);
           return new TextEncoder().encode(text);
         },
+        write: async (path: string, data: string | Uint8Array) => { self.files.set(path, typeof data === "string" ? data : new TextDecoder().decode(data)); },
       },
       network: {
         reached: async () => self.reachedAnswer,
@@ -364,7 +369,7 @@ test("rm --force --local asks for the laptop copy", async () => {
 });
 test("--local names the laptop copy in every command that picks a sandbox", async () => {
   withToken();
-  t.ds9.execResults = [t.ds9.execResult, t.ds9.execResult, { exitCode: 0, stdout: '{"Self":{"DNSName":"ds9-a.t.ts.net."}}', stderr: "" }];
+  t.ds9.execResults = [t.ds9.execResult, { exitCode: 0, stdout: '{"Self":{"DNSName":"ds9-a.t.ts.net."}}', stderr: "" }];
   const lines = [
     ["serve", "ds9-a", "3000", "--local"], ["exec", "ds9-a", "--local", "--", "ls"], ["stop", "ds9-a", "--local"], ["start", "ds9-a", "--local"], ["rm", "ds9-a", "--local"],
     ["net", "ds9-a", "--local"], ["net", "allow", "ds9-a", "x.io", "--local"], ["net", "save", "ds9-a", "--local"],
@@ -944,14 +949,14 @@ test("create --tailnet asks for the layer, and serve prints the URL", async () =
 
   const dns = { exitCode: 0, stdout: '{"Self":{"DNSName":"ds9-a.tail1234.ts.net."}}', stderr: "" };
   const noT3 = { exitCode: 1, stdout: "", stderr: "" };
-  t.ds9.execResults = [t.ds9.execResult, t.ds9.execResult, dns, noT3];
+  t.ds9.execResults = [t.ds9.execResult, dns, noT3];
   t.out = "";
   assert.equal(await main(["serve", "ds9-a", "3000", "--cloud"], t), 0);
   assert.deepEqual(t.ds9.got.at(-1), ["ds9-a", "cloud"]);
   assert.deepEqual(t.ds9.execed[0]![0], ["tailscale", "serve", "--bg", "--https=443", "http://127.0.0.1:3000"]);
   assert.equal(t.out, "https://ds9-a.tail1234.ts.net\n");
 
-  t.ds9.execResults = [t.ds9.execResult, t.ds9.execResult, dns, noT3];
+  t.ds9.execResults = [t.ds9.execResult, dns, noT3];
   t.out = "";
   assert.equal(await main(["serve", "ds9-a", "3000", "--json"], t), 0);
   assert.deepEqual(JSON.parse(t.out), { name: "ds9-a", port: 3000, url: "https://ds9-a.tail1234.ts.net" });
@@ -962,19 +967,19 @@ test("create --tailnet asks for the layer, and serve prints the URL", async () =
 test("serve on a T3 sandbox warns that ds9 pair needs 443, unless it serves T3's own port", async () => {
   const dns = { exitCode: 0, stdout: '{"Self":{"DNSName":"ds9-a.tail1234.ts.net."}}', stderr: "" };
   const WARNING = "ds9-a runs T3, and ds9 pair needs 443 for it: pair refuses while 443 serves port 3000. Give 443 back to T3 with: ds9 serve ds9-a 3773";
-  t.ds9.execResults = [OK, OK, dns, OK];
+  t.ds9.execResults = [OK, dns, OK];
   assert.equal(await main(["serve", "ds9-a", "3000"], t), 0);
-  assert.deepEqual(t.ds9.execed[3]![0], ["sh", "-c", "command -v t3"]);
+  assert.deepEqual(t.ds9.execed[2]![0], ["sh", "-c", "command -v t3"]);
   assert.equal(t.err, `ds9: warning: ${WARNING}\n`);
   t.out = ""; t.err = "";
-  t.ds9.execResults = [OK, OK, dns, OK];
+  t.ds9.execResults = [OK, dns, OK];
   assert.equal(await main(["serve", "ds9-a", "3000", "--json"], t), 0);
   assert.deepEqual(JSON.parse(t.out), { name: "ds9-a", port: 3000, url: "https://ds9-a.tail1234.ts.net", warnings: [WARNING] });
   t.out = ""; t.err = ""; t.ds9.execed = [];
-  t.ds9.execResults = [OK, OK, dns];
+  t.ds9.execResults = [OK, dns];
   assert.equal(await main(["serve", "ds9-a", "3773"], t), 0);
   assert.equal(t.err, "");
-  assert.equal(t.ds9.execed.length, 3);
+  assert.equal(t.ds9.execed.length, 2);
 });
 test("serve takes a box and a port from 1 to 65535, and checks them before anything is called", async () => {
   for (const args of [["ds9-a"], ["ds9-a", "0"], ["ds9-a", "65536"], ["ds9-a", "1.5"], ["ds9-a", "http"], ["ds9-a", "80", "x"]]) {
@@ -1145,9 +1150,44 @@ test("create --t3 asks for the t3 layer and prints the URL", async () => {
   assert.equal(t.out, `ds9-a  local  open\nT3: ${URL_A}\n`);
   t.out = "";
   t3Io();
+  t.ds9.t3Environment = "env-1";
   assert.equal(await main(["create", "--name", "ds9-a", "--t3", "--json"], t), 0);
-  assert.deepEqual(JSON.parse(t.out), { name: "ds9-a", where: "local", network: "open", warnings: [], url: URL_A });
+  assert.deepEqual(JSON.parse(t.out), { name: "ds9-a", where: "local", network: "open", warnings: [], url: URL_A, environmentId: "env-1" });
   assert.equal(t.out.trim().includes("\n"), false);
+});
+// A T3 thread that starts a thread in the sandbox (delegate_task) names it by these two ids. A cloud sandbox's link is
+// labelled with its sbx id, not its name, so the caller can't find the environment by name.
+const PROJECT = "34f105b4-6926-46fb-bc3c-53c983899923";
+test("create --t3 --json gives the T3 environment id from the layer's link, and the project id", async () => {
+  const { runner } = t3Io();
+  t.ds9.t3Environment = "env-1";
+  t.ds9.files.set("/home/agent/.ds9/t3.json", JSON.stringify({ projectId: PROJECT }) + "\n");
+  assert.equal(await main(["create", "--cloud", "--name", "ds9-a", "--t3", "--json"], t), 0);
+  assert.deepEqual(JSON.parse(t.out), { name: "ds9-a", where: "cloud", network: "open", warnings: [], url: URL_A, environmentId: "env-1", projectId: PROJECT });
+  // The layer's link already found the id: no second list.
+  assert.equal(runner.calls.some(c => c.argv[1] === "environment"), false);
+});
+test("create --t3 --json warns when the environment id is missing, and still gives the project id", async () => {
+  t3Io();
+  t.ds9.files.set("/home/agent/.ds9/t3.json", JSON.stringify({ projectId: PROJECT }) + "\n");
+  assert.equal(await main(["create", "--name", "ds9-a", "--t3", "--json"], t), 0);
+  const o = JSON.parse(t.out);
+  assert.equal(o.projectId, PROJECT);
+  assert.equal("environmentId" in o, false);
+  assert.match(o.warnings[0], /T3 environment id of ds9-a is not known.*ds9 link ds9-a --json/);
+});
+test("create --t3 --json leaves out the project id of a sandbox with no checkout, with no warning", async () => {
+  t3Io();
+  t.ds9.t3Environment = "env-1";
+  assert.equal(await main(["create", "--name", "ds9-a", "--t3", "--json"], t), 0);
+  assert.deepEqual(JSON.parse(t.out), { name: "ds9-a", where: "local", network: "open", warnings: [], url: URL_A, environmentId: "env-1" });
+});
+test("create --t3 without --json looks up no ids and warns of none", async () => {
+  t3Io();
+  assert.equal(await main(["create", "--name", "ds9-a", "--t3"], t), 0);
+  assert.equal(t.out, `ds9-a  local  open\nT3: ${URL_A}\n`);
+  assert.equal(t.err, "");
+  assert.deepEqual(t.ds9.reads, []);
 });
 test("create --cloud --t3 --json carries the warning that threads can't sign in, on its one line", async () => {
   t3Io();
@@ -1181,6 +1221,13 @@ test("link prints the environment", async () => {
   assert.deepEqual(JSON.parse(t.out), { name: "ds9-a", url: URL_A, environmentId: "env-1" });
   assert.equal(t.out.trim().includes("\n"), false);
   assert.deepEqual(t.ds9.got[1], ["ds9-a", "cloud"]);
+});
+test("link --json gives the project id too, so a caller can find both ids after create", async () => {
+  t3Io();
+  t.ds9.execResults = [OK, MINT];
+  t.ds9.files.set("/home/agent/.ds9/t3.json", JSON.stringify({ projectId: PROJECT }) + "\n");
+  assert.equal(await main(["link", "ds9-a", "--cloud", "--json"], t), 0);
+  assert.deepEqual(JSON.parse(t.out), { name: "ds9-a", url: URL_A, environmentId: "env-1", projectId: PROJECT });
 });
 // A laptop T3 server can lose the token in a restart DS9 didn't do: link gives it back, pair only says so.
 test("link gives a laptop T3 server without the Claude token the token, and pair only warns", async () => {
