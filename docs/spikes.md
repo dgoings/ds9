@@ -3779,7 +3779,7 @@ Story DS9-01M8YH9M2954AYGH7R6D8DQ103. T3 0.1.13 on the laptop, branch
 | one or two that answer, also while a `create --t3` links beside it (120 lists) | 0.23–0.38 s |
 | one to a stopped laptop sandbox (`ds9 stop`) | 10.75–10.77 s, every time (10 lists) |
 | three to stopped laptop sandboxes | printed at 3.23–3.24 s, exit at 10.75–10.77 s (3 lists) |
-| one to a sandbox removed with `sbx rm`, outside DS9 | printed at 3.22–3.23 s, exit at 10.74–10.76 s (6 lists) |
+| one to a sandbox removed with `sbx rm`, outside DS9 | printed at 3.22–3.23 s, exit at 10.74–10.76 s (3 lists) |
 
 - **T3 prints the list after 3.2 s and exits at 10.76 s.** T3's list asks
   each link whether it answers, and gives that 3 s (`LIST_PROBE_TIMEOUT`
