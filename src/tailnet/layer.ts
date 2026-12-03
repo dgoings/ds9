@@ -169,8 +169,8 @@ export function tailnetLayer(deps: { api: () => Promise<TailscaleApi | undefined
 
 // Keeps a daemon of the sandbox going as a run. `running` exits 0 when it is already there. True when a run was started.
 export async function ensureService(box: Box, name: string, argv: string[], running: string[], env?: Record<string, string>): Promise<boolean> {
-  if ((await box.exec(running)).exitCode === 0) return false;
-  await box.start(argv, { label: SERVICE + name, ...(env === undefined ? {} : { env }) });
+  if ((await timed(`${name} check running`, () => box.exec(running))).exitCode === 0) return false;
+  await timed(`${name} start run`, () => box.start(argv, { label: SERVICE + name, ...(env === undefined ? {} : { env }) }));
   return true;
 }
 
@@ -194,12 +194,12 @@ export async function serve(box: Box, port: number, on: { scheme: Scheme; listen
   };
   // Read, then written whole: two serves at once can lose one's line. That risk is accepted: T3's routes come back
   // through servedT3 at the next link, pair or move, and a user's `ds9 serve` is one command they can run again.
-  const saved = await routesToKeep(box);
-  await run(["tailscale", "serve", "--bg", `--${route.scheme}=${route.listen}`, `http://127.0.0.1:${port}`], "tailscale serve");
+  const saved = await timed("serve read routes", () => routesToKeep(box));
+  await timed("serve call", () => run(["tailscale", "serve", "--bg", `--${route.scheme}=${route.listen}`, `http://127.0.0.1:${port}`], "tailscale serve"));
   const at = saved.findIndex(r => r.listen === route.listen);
   if (at < 0) saved.push(route); else saved[at] = route;
-  await run(["sh", "-c", SAVE_ROUTES], `saving the route to ${SERVE_FILE}`, saved.map(r => line(r) + "\n").join(""));
-  const status = parse((await run(["tailscale", "status", "--json"], "tailscale status")).stdout);
+  await timed("serve save routes", () => run(["sh", "-c", SAVE_ROUTES], `saving the route to ${SERVE_FILE}`, saved.map(r => line(r) + "\n").join("")));
+  const status = parse((await timed("serve status", () => run(["tailscale", "status", "--json"], "tailscale status"))).stdout);
   const self = status?.["Self"];
   const dns = typeof self === "object" && self !== null ? (self as Record<string, unknown>)["DNSName"] : undefined;
   if (typeof dns !== "string" || dns === "") throw new Ds9Error("serve", `${name} has no name on the tailnet yet`);

@@ -2,7 +2,12 @@ import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { makeDs9 } from "../src/core.ts";
 import { timed } from "../src/timing.ts";
-import { FakeBackend } from "./fakes.ts";
+import { Box } from "../src/box.ts";
+import { ensureService, serve } from "../src/tailnet/layer.ts";
+import { link } from "../src/t3/link.ts";
+import type { T3, T3Environment } from "../src/t3/t3.ts";
+import type { BoxInfo, ExecResult } from "../src/types.ts";
+import { FakeBackend, FakeRunner } from "./fakes.ts";
 
 // What the call writes to stderr, with DS9_TIMING set to `value` (undefined: unset) while it runs.
 async function stderrOf(t: TestContext, value: string | undefined, fn: () => Promise<unknown>): Promise<string> {
@@ -41,4 +46,43 @@ test("with DS9_TIMING=1 a create writes one line per step, the whole create last
 test("a timed step that fails still writes its line, and rethrows", async t => {
   const text = await stderrOf(t, "1", () => assert.rejects(timed("boom", async () => { throw new Error("no"); }), /no/));
   assert.match(text, /^ds9 timing: boom \d+ms\n$/);
+});
+
+// The finer marks inside serve, a service's start, and the T3 link, for telling their parts apart.
+const steps = (text: string): string[] => lines(text).map(l => { assert.match(l, /^ds9 timing: .+ \d+ms$/); return l.replace(/^ds9 timing: /, "").replace(/ \d+ms$/, ""); });
+const okExec = (stdout = ""): ExecResult => ({ exitCode: 0, stdout, stderr: "" });
+const ROUTES_FILE = "/home/agent/.ds9/tailnet-serve";
+
+function boxWith(routes: string): { backend: FakeBackend; box: Box } {
+  const backend = new FakeBackend("local");
+  const info: BoxInfo = { name: "ds9-a", where: "local", id: "ds9-a", status: "running" };
+  backend.boxes = [info];
+  backend.files.set(ROUTES_FILE, new TextEncoder().encode(routes));
+  return { backend, box: new Box(info, backend, undefined) };
+}
+
+test("with DS9_TIMING=1 serve writes a line for each of its parts", async t => {
+  const { backend, box } = boxWith("");
+  backend.execAnswers = [okExec(), okExec(), okExec('{"Self":{"DNSName":"ds9-a.tailxxxxxx.ts.net."}}')];
+  const text = await stderrOf(t, "1", () => serve(box, 3773, { scheme: "http", listen: 80 }));
+  assert.deepEqual(steps(text), ["serve read routes", "serve call", "serve save routes", "serve status"]);
+});
+
+test("with DS9_TIMING=1 a service writes its check, and its start only when it starts one", async t => {
+  const { backend, box } = boxWith("");
+  backend.execAnswers = [okExec()];
+  assert.deepEqual(steps(await stderrOf(t, "1", () => ensureService(box, "t3", ["serve"], ["pgrep", "x"]))), ["t3 check running"]);
+  backend.execAnswers = [{ exitCode: 1, stdout: "", stderr: "" }];
+  const text = await stderrOf(t, "1", () => ensureService(box, "t3", ["serve"], ["pgrep", "x"]).catch(() => undefined));
+  assert.deepEqual(steps(text), ["t3 check running", "t3 start run"]);
+});
+
+test("with DS9_TIMING=1 the T3 link writes a line for each of its parts, in order", async t => {
+  const { backend, box } = boxWith("http 80 3773\n");
+  backend.execAnswers = [okExec(), okExec("Token: tok123\n")];
+  const runner = new FakeRunner([[["tailscale"], { stdout: JSON.stringify({ MagicDNSSuffix: "tailxxxxxx.ts.net", Self: { DNSName: "lap.tailxxxxxx.ts.net." } }) }]]);
+  const env: T3Environment = { environmentId: "e1", urls: ["http://ds9-a.tailxxxxxx.ts.net"], expiresAt: "2027-01-01T00:00:00Z" };
+  const t3 = { cli: "/h/.t3/bin/t3", environments: async () => [env], link: async () => {}, unlink: async () => {} } as unknown as T3;
+  const text = await stderrOf(t, "1", () => link({ t3, runner: runner.run }, box));
+  assert.deepEqual(steps(text), ["link ready", "link laptop url", "link routes", "link list", "link mint code", "link call", "link list after"]);
 });
