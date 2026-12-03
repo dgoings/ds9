@@ -83,7 +83,7 @@ test("created serves the port on http 80, waits for 200, links, and adds the pro
   // The caller names the sandbox by the link's id: it is kept on the box, so the caller lists no environments again.
   assert.equal(box.t3Environment, "e1");
   assert.deepEqual(argvs(), [
-    ["tailscale", "serve", "--bg", "--http=80", "http://127.0.0.1:3773"],
+    ["tailscale", "serve", "--bg", "--tcp=80", "tcp://127.0.0.1:3773"],
     ["tailscale", "status", "--json"],
     ["sh", "-c", "command -v t3"],
     ["t3", "pair", "--label", "hub-link", "--ttl", "10m"],
@@ -211,7 +211,7 @@ test("moved serves T3 on http 80 when only the old https route is saved, then wa
   const { runner, layer } = setup([[["tailscale"], SUFFIX], [["curl"], { stdout: "200" }]]);
   backend.execAnswers = [ok(), ok(), ok(), SELF];
   assert.deepEqual(await layer.moved!(box), []);
-  assert.deepEqual(argvs().slice(0, 4), [["sh", "-c", "command -v t3"], ANSWERS, ["tailscale", "serve", "--bg", "--http=80", "http://127.0.0.1:3773"], ["tailscale", "status", "--json"]]);
+  assert.deepEqual(argvs().slice(0, 4), [["sh", "-c", "command -v t3"], ANSWERS, ["tailscale", "serve", "--bg", "--tcp=80", "tcp://127.0.0.1:3773"], ["tailscale", "status", "--json"]]);
   assert.equal(new TextDecoder().decode(backend.files.get(ROUTES)), "https 443 3773\nhttp 80 3773\n");
   assert.deepEqual(runner.calls.map(c => c.argv), [["tailscale", "status", "--json"], CURL]);
 });

@@ -1151,9 +1151,9 @@ when Docker builds the kit. Docker keeps a built kit, so a later T3 release
 arrives only when the kit is built again. The server publishes nothing by
 itself. Once the sandbox is on the tailnet, the create:
 
-1. serves port 3773 over plain HTTP on port 80 (`tailscale serve --bg
-   --http=80 http://127.0.0.1:3773`), and saves that route as `ds9 serve`
-   does;
+1. serves port 3773 on port 80 as a plain TCP forward (`tailscale serve
+   --bg --tcp=80 tcp://127.0.0.1:3773`), which the laptop speaks HTTP over,
+   and saves that route as `ds9 serve` does (`http 80 3773`);
 2. waits up to 180 seconds for T3 to answer at
    `http://<name>.<tailnet>.ts.net`, asked from the laptop every half
    second with a 2 second limit;
@@ -1202,7 +1202,8 @@ sandbox. See `docs/spikes.md`, "A T3 thread in a linked sandbox, and the
 sidebar".
 
 **Why plain HTTP.** An HTTPS link waits about 33 seconds for a Let's
-Encrypt certificate on every create. Inside the tailnet, WireGuard already
+Encrypt certificate on every create, and Let's Encrypt allows 50
+certificates a week for the whole tailnet. Inside the tailnet, WireGuard already
 encrypts the traffic and proves each peer, so the link skips TLS. That holds
 only while the request stays on the tailnet, so every URL DS9 gives out uses
 the sandbox's MagicDNS name, never its `100.x` address: off the tailnet that
@@ -1210,6 +1211,16 @@ name doesn't resolve, but the address could reach someone else in clear.
 Over http, T3's web page has no notifications, its copy buttons fall back to
 ⌘C, and guest sharing doesn't work; the desktop app's link is not affected.
 `ds9 pair` uses HTTPS (see `ds9 pair <box>`).
+
+**Why a TCP forward, not `--http=80`.** Tailscale 1.104 fetches a
+certificate for every web route it serves, plain http ones too (fixed in
+1.106.0). A TCP forward is not a web route, so a create fetches no
+certificate. A sandbox fetches one only when it first serves HTTPS:
+`ds9 pair`, or `ds9 serve`. A TCP forward passes bytes through, so T3 gets
+no `X-Forwarded-*` or `Tailscale-User-*` headers on the http link; nothing in
+DS9 or T3 reads them today. A sandbox made before this change still has a
+web route on port 80; when DS9 serves T3 there again, it takes that route off
+first.
 
 **T3's port is reachable without Serve.** In the sandbox, `tailscaled` hands
 a tailnet connection to the sandbox's address and a port straight to
@@ -1314,7 +1325,12 @@ the first `ds9 pair` of a sandbox serves T3 on 443 (`tailscale serve --bg
 --https=443 http://127.0.0.1:3773`) and waits up to 180 seconds for that URL
 to answer, which takes about 33 seconds for the certificate. It saves the
 route, so a move serves it again, and later pairs don't wait. Guest sharing
-uses the same route.
+uses the same route. Each sandbox name that serves HTTPS costs one
+certificate, and the tailnet gets 50 a week. Past that, Let's Encrypt
+refuses until a slot frees (about one every 3 hours 22 minutes), and
+`ds9 pair` times out after 180 seconds. The sandbox's `tailscaled` log
+(`/var/log/ds9-tailscaled.log`, as root) then has a `rateLimited` line with
+the time to retry.
 
 **If 443 serves another port** (`ds9 serve <box> <port>`, or a file from
 before this version), `ds9 pair` refuses rather than take it: `443 on <box>

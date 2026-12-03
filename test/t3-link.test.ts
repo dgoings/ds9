@@ -235,7 +235,7 @@ test("link serves T3 on http 80 first when the route isn't saved, and waits for 
   const d = deps([env("e", "2026-12-30T00:00:00Z")]);
   const got = await link({ t3: d.t3, runner: runner.run, sleep: async () => {} }, box);
   assert.equal(got.environmentId, "e");
-  assert.deepEqual(argvs()[1], ["tailscale", "serve", "--bg", "--http=80", "http://127.0.0.1:3773"]);
+  assert.deepEqual(argvs()[1], ["tailscale", "serve", "--bg", "--tcp=80", "tcp://127.0.0.1:3773"]);
   assert.deepEqual(runner.calls.map(c => c.argv[0]), ["tailscale", "curl"]);
   assert.equal(runner.calls[1]!.argv.at(-1), "http://ds9-a.tail1.ts.net/");
   assert.equal(runner.calls.filter(c => c.argv[0] === "curl").length, 1);
