@@ -219,8 +219,12 @@ thing: your devices, the laptop included, must reach `tag:sbx` on 80 and
 443.
 
 A policy that lets your devices reach `tag:sbx` on 443 only (the rule
-before this version) breaks `--t3`: a `--t3` create waits 180 seconds for T3
-at its http URL and fails. `ds9 pair` and `ds9 serve` still work on 443.
+before this version) breaks `--t3`. A `--t3` create waits 180 seconds for T3
+at its http URL and fails, and removes the sandbox. A `--t3` sandbox made
+before this version can't renew its link, which moves it to http: each
+hourly sweep tries and fails, and the link expires within 30 days, until
+the policy allows 80. On those existing sandboxes, `ds9 pair` and
+`ds9 serve` still work on 443.
 
 Check: the policy saves in the admin console without errors.
 

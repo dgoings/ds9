@@ -2760,6 +2760,12 @@ changes:
   the sweep find links made before the change. After a renewal under the
   new scheme, upkeep unlinks the old-scheme link of the same sandbox, so
   two links don't sit side by side until the old one expires.
+
+  **Note (2026-12-02, the story):** that order can't work. T3 refuses a
+  second link to one environment ("already linked at another address"),
+  so the two links can't sit side by side. `link()`, used by `ds9 link`
+  and by upkeep, unlinks the old link first, once the http URL answers,
+  then links over http. If that link fails, it links the old URL back.
 - **Tests the story adds:** a live test that moves an http-linked
   sandbox to the cloud and back, and checks the link is the same
   environment and answers (not tested in this spike). Unit tests for the

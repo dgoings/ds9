@@ -937,6 +937,16 @@ one route a line: the scheme, the port it listens on, and the sandbox's
 port, such as `https 443 3000`. A route on the same listen port replaces
 the old one, so a later `ds9 serve` takes 443 from the one before. A file
 from before this form holds a bare port, which reads as `https 443 <port>`.
+If the file is there but can't be read, `serve` fails and serves nothing,
+rather than lose the routes in it.
+
+**On a `--t3` sandbox, 443 is for pairing.** `ds9 pair` serves T3 on 443.
+`ds9 serve <box> <port>` takes 443 for that port and warns: `<box> runs T3,
+and ds9 pair needs 443 for it: pair refuses while 443 serves port <port>.
+Give 443 back to T3 with: ds9 serve <box> 3773`. Until then `ds9 pair`
+refuses with a message that names the port. `ds9 serve <box> 3773` gives
+443 back to T3 and stops serving the other port. With `--json` the warning
+is in `warnings`.
 After a move
 the arrival starts `tailscaled` where it is not running, and logs in again
 when it is not on the tailnet. A failure there is a warning, since the move
@@ -1003,9 +1013,10 @@ Over http, T3's web page has no notifications, its copy buttons fall back to
 
 **T3's port is reachable without Serve.** In the sandbox, `tailscaled` hands
 a tailnet connection to the sandbox's address and a port straight to
-`127.0.0.1` on that port. So any peer the tailnet policy lets in reaches
-T3 on `<name>.<tailnet>.ts.net:3773`, and any other server that listens on
-`127.0.0.1`. T3 still asks for pairing. Moving T3 to `127.0.0.2` would close
+`127.0.0.1` on that port. So a peer the policy lets reach other ports (an
+allow-all rule does) reaches T3 on `<name>.<tailnet>.ts.net:3773`, and any
+other server that listens on `127.0.0.1`. The rule in setup.md, ports 80
+and 443 only, doesn't let it. T3 still asks for pairing. Moving T3 to `127.0.0.2` would close
 this for T3's port, but the T3 CLI in the sandbox then fails: its requests to
 `127.0.0.2` go to the egress proxy, since `NO_PROXY` covers only
 `127.0.0.1`. So T3 stays on `127.0.0.1`, and the bypass is kept for its
@@ -1036,7 +1047,11 @@ one sandbox at another address ("already linked at another address"), so
 only once the http URL answers, and then link over http. The environment
 keeps its id. The sweep reports `unlinked the old T3 link of <box> at
 https://…`. If the http URL never answers (a policy without port 80), the
-renewal fails and the https link is kept.
+renewal fails, and the https link is kept until it expires; each sweep
+tries again, and waits 180 seconds for the http URL each time. If the http
+link fails after the https one was unlinked, DS9 links the https URL back
+once. If that fails too, the error says the sandbox has no T3 link: run
+`ds9 link <box>`.
 
 **After a move** the T3 server is started where it is not running, the
 arrival waits for T3 at its http URL with the short probe, and each
@@ -1095,6 +1110,12 @@ the first `ds9 pair` of a sandbox serves T3 on 443 (`tailscale serve --bg
 to answer, which takes about 33 seconds for the certificate. It saves the
 route, so a move serves it again, and later pairs don't wait. Guest sharing
 uses the same route.
+
+**If 443 serves another port** (`ds9 serve <box> <port>`, or a file from
+before this version), `ds9 pair` refuses rather than take it: `443 on <box>
+serves port <port> (ds9 serve), and ds9 pair needs it for T3. Give it back
+to T3, which stops serving port <port>: ds9 serve <box> 3773`. It refuses
+because taking 443 would stop serving that port with no word to anyone.
 
 **Give the person the QR.** They scan it with the phone. The app link does
 not open the app from a phone. The URL and the app link hold the pairing
