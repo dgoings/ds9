@@ -3588,7 +3588,9 @@ For ordinary HTTP clients, tailscaled can be a proxy itself:
 Short names resolve there, though the node runs with `--accept-dns=false`.
 DS9's `ds9-tailscaled` now starts tailscaled with both flags, on loopback
 only, and the kit's agent context says how to use it. A sandbox made before
-this change gets the flags once its tailscaled starts again.
+this change keeps the old script, which the kit image copied in when it was
+built: a restart runs it again, and a move runs the sandbox from a template
+of its own files. Such a sandbox has no node proxy until it is made again.
 
 ### 4. A cloud sandbox
 
@@ -3597,6 +3599,36 @@ agent's permission check, so this needs a person or a run with that
 permission. Expected: Docker's cloud proxy can't resolve a `ts.net` name,
 which only MagicDNS answers, nor route to 100.64.0.0/10. The cloud side is
 unchanged until that is checked.
+
+### Review fixes
+
+- **Old sandboxes.** `ds9 start` on the laptop and the hourly sweep read
+  `sbx policy ls` once and add the deny to each DS9 laptop sandbox whose
+  own rules lack any of it.
+- **A move to the laptop** adds the deny as soon as the arrival is listed,
+  before it starts or anything runs in it, and again when its rules are put
+  back.
+- **A deny that is already there.** sbx 0.54.1 answers
+  `Already covered in policy local (scope: sandbox:<name>): **.ts.net
+  [tcp,udp] (by rule "…")` for each entry and exits 0. A second deny is
+  harmless, so DS9 needs no special case.
+- **IPv4-mapped IPv6 and numeric forms.** `sbx policy deny` of
+  `::ffff:100.64.0.0/106` answers "Already covered … 100.64.0.0/10": sbx
+  folds the mapped range into the IPv4 one, so DS9 doesn't add it. From a
+  laptop sandbox with the deny, the laptop's tailnet address on 3773 as
+  `[::ffff:100.x.y.z]`, as one decimal number and as hex: 403 through
+  Docker's proxy ("Denied by local rule"), nothing past it. curl turns the
+  decimal and hex forms into the dotted address before the proxy sees them.
+- **Subnet routes.** The deny also holds every subnet a peer advertises
+  (`PrimaryRoutes` in the laptop's `tailscale status --json`), without a
+  default route, which is an exit node's. This tailnet has no subnet routes
+  and the laptop doesn't accept routes, so this part is checked only by the
+  unit tests. An exit node only changes where a sandbox's internet traffic
+  leaves: through the exit node, as the laptop.
+- **The live test** now also checks B's IPv6 tailnet address, and the
+  laptop as a mapped and as a decimal address, all refused. Through A's own
+  node it checks a CONNECT tunnel and SOCKS5 to B's 443, which is the path
+  an `https://` URL takes.
 
 ### The live test
 

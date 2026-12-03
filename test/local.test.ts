@@ -26,21 +26,21 @@ beforeEach(() => setup());
 
 test("create runs sbx create with the built-in name, closes the tailnet, and opens the network", async () => {
   await new SbxBackend(fake.run).create(spec({}));
-  assert.deepEqual(argvs(fake), ["sbx create --name ds9-a --cpus 4 --memory 8g claude", "sbx policy deny network --sandbox ds9-a **.ts.net,100.64.0.0/10,fd7a:115c:a1e0::/48", "sbx policy allow network --sandbox ds9-a **", "sbx policy deny network --sandbox ds9-a localhost,host.docker.internal"]);
+  assert.deepEqual(argvs(fake), ["sbx create --name ds9-a --cpus 4 --memory 8g claude", "tailscale status --json", "sbx policy deny network --sandbox ds9-a **.ts.net,100.64.0.0/10,fd7a:115c:a1e0::/48", "sbx policy allow network --sandbox ds9-a **", "sbx policy deny network --sandbox ds9-a localhost,host.docker.internal"]);
   assert.equal(fake.calls[0].opts!.env!.BUILDX_BUILDER, "ds9-builder");
 });
 test("a restricted create closes the tailnet and adds only its hosts", async () => {
   await backend.create(spec({ network: "restricted", allow: ["example.org:443", "pypi.org:443"] }));
-  assert.deepEqual(argvs(fake).slice(1), ["sbx policy deny network --sandbox ds9-a **.ts.net,100.64.0.0/10,fd7a:115c:a1e0::/48", "sbx policy allow network --sandbox ds9-a example.org:443,pypi.org:443"]);
+  assert.deepEqual(argvs(fake).slice(2), ["sbx policy deny network --sandbox ds9-a **.ts.net,100.64.0.0/10,fd7a:115c:a1e0::/48", "sbx policy allow network --sandbox ds9-a example.org:443,pypi.org:443"]);
 });
 test("a restricted create with no hosts only closes the tailnet", async () => {
   await backend.create(spec({ network: "restricted" }));
-  assert.deepEqual(argvs(fake).slice(1), ["sbx policy deny network --sandbox ds9-a **.ts.net,100.64.0.0/10,fd7a:115c:a1e0::/48"]);
+  assert.deepEqual(argvs(fake).slice(2), ["sbx policy deny network --sandbox ds9-a **.ts.net,100.64.0.0/10,fd7a:115c:a1e0::/48"]);
 });
 test("when closing the tailnet fails, the new sandbox is removed and nothing is opened", async () => {
   setup([[["sbx", "policy", "deny", "network", "--sandbox", "ds9-a", "**.ts.net,100.64.0.0/10,fd7a:115c:a1e0::/48"], { code: 1, stderr: "no" }]]);
   await assert.rejects(backend.create(spec({})), (e: Ds9Error) => e.step === "network" && e.leftBehind.length === 0);
-  assert.deepEqual(argvs(fake).slice(2), ["sbx rm --force ds9-a"]);
+  assert.deepEqual(argvs(fake).slice(3), ["sbx rm --force ds9-a"]);
 });
 test("kits make the builder first", async () => {
   setup([[["docker", "buildx", "inspect"], { code: 1 }]]);
@@ -128,7 +128,7 @@ test("writeFile sends the bytes on stdin and readFile decodes base64", async () 
 });
 test("start waits while the sandbox is stopping", async () => {
   const row = (status: string) => JSON.stringify([{ name: "ds9-a", id: "i", status }]);
-  setup([[["sbx", "ls"], { stdout: row("stopping") }], [["sbx", "ls"], { stdout: row("stopped") }]]);
+  setup([listed(fullDeny("ds9-a")), [["sbx", "ls"], { stdout: row("stopping") }], [["sbx", "ls"], { stdout: row("stopped") }]]);
   await backend.start("ds9-a");
   assert.equal(sleeps, 1);
   assert.equal(argvs(fake).at(-1), "sbx exec ds9-a -- true");
@@ -180,15 +180,15 @@ test("a policy listing that fails rejects, and is never read as no rules", async
 });
 test("restore on the laptop closes the tailnet, opens with the two rules create uses, then allows the hosts in one argument", async () => {
   await backend.restore("ds9-a", { open: true, hosts: ["a.io:443", "b.io:443"] });
-  assert.deepEqual(fake.calls.map(c => c.argv.slice(2)), [["deny", "network", "--sandbox", "ds9-a", "**.ts.net,100.64.0.0/10,fd7a:115c:a1e0::/48"], ["allow", "network", "--sandbox", "ds9-a", "**"], ["deny", "network", "--sandbox", "ds9-a", "localhost,host.docker.internal"], ["allow", "network", "--sandbox", "ds9-a", "a.io:443,b.io:443"]]);
+  assert.deepEqual(fake.calls.filter(c => c.argv[0] === "sbx").map(c => c.argv.slice(2)), [["deny", "network", "--sandbox", "ds9-a", "**.ts.net,100.64.0.0/10,fd7a:115c:a1e0::/48"], ["allow", "network", "--sandbox", "ds9-a", "**"], ["deny", "network", "--sandbox", "ds9-a", "localhost,host.docker.internal"], ["allow", "network", "--sandbox", "ds9-a", "a.io:443,b.io:443"]]);
 });
 test("restore of a restricted sandbox with no hosts only closes the tailnet", async () => {
   await backend.restore("ds9-a", { open: false, hosts: [] });
-  assert.deepEqual(argvs(fake), ["sbx policy deny network --sandbox ds9-a **.ts.net,100.64.0.0/10,fd7a:115c:a1e0::/48"]);
+  assert.deepEqual(argvs(fake), ["tailscale status --json", "sbx policy deny network --sandbox ds9-a **.ts.net,100.64.0.0/10,fd7a:115c:a1e0::/48"]);
 });
 test("restore of a restricted sandbox closes the tailnet and allows its hosts only", async () => {
   await backend.restore("ds9-a", { open: false, hosts: ["a.io:443"] });
-  assert.deepEqual(argvs(fake), ["sbx policy deny network --sandbox ds9-a **.ts.net,100.64.0.0/10,fd7a:115c:a1e0::/48", "sbx policy allow network --sandbox ds9-a a.io:443"]);
+  assert.deepEqual(argvs(fake), ["tailscale status --json", "sbx policy deny network --sandbox ds9-a **.ts.net,100.64.0.0/10,fd7a:115c:a1e0::/48", "sbx policy allow network --sandbox ds9-a a.io:443"]);
 });
 test("restore fails with step restore", async () => {
   setup([[["sbx", "policy", "allow"], { code: 1, stderr: "no" }]]);
@@ -198,4 +198,83 @@ test("the cloud listing of sbx is read as rules", () => {
   assert.deepEqual(parseCloudRules(fixture("sbx-cloud-policy-ls.json")), { open: false, hosts: ["api.anthropic.com:443", "example.org:443", "registry.npmjs.org:443"] });
   assert.deepEqual(parseCloudRules('{"mode":"allow-all","allow_networks":["**","a.io:443","a.io:443"],"deny_networks":[]}'), { open: true, hosts: ["a.io:443"] });
   assert.throws(() => parseCloudRules("nope"), (e: Ds9Error) => e.step === "rules");
+});
+
+// The tailnet deny: Tailscale's ranges, and the subnets other devices route into the tailnet.
+const DENY = "**.ts.net,100.64.0.0/10,fd7a:115c:a1e0::/48";
+const STATUS = ["tailscale", "status", "--json"];
+const routed = (...routes: (string[] | null)[]): [string[], FakeAnswer] =>
+  [STATUS, { stdout: JSON.stringify({ Self: { PrimaryRoutes: ["198.51.100.0/24"] }, Peer: Object.fromEntries(routes.map((r, i) => [`k${i}`, r === null ? {} : { PrimaryRoutes: r }])) }) }];
+// sbx policy ls: each deny entry is its own row.
+const listed = (rows: [name: string, decision: string, resource: string][]): [string[], FakeAnswer] =>
+  [["sbx", "policy", "ls"], { stdout: JSON.stringify({ rules: rows.map(([n, d, r]) => ({ applies_to: `sandbox:${n}`, decision: d, resources: [r] })) }) }];
+const fullDeny = (name: string): [string, string, string][] => DENY.split(",").map(r => [name, "deny", r]);
+
+test("create also denies the subnets other devices route into the tailnet, but never a default route", async () => {
+  setup([routed(["192.0.2.0/24", "0.0.0.0/0", "::/0"], null, ["192.0.2.0/24", "2001:db8::/32"])]);
+  await backend.create(spec({}));
+  assert.deepEqual(argvs(fake).slice(1, 3), ["tailscale status --json", `sbx policy deny network --sandbox ds9-a ${DENY},192.0.2.0/24,2001:db8::/32`]);
+});
+test("a tailscale that can't be read adds no routes, and the ranges are still denied", async () => {
+  setup([[STATUS, { code: 1, stderr: "not running" }]]);
+  await backend.restore("ds9-a", { open: false, hosts: [] });
+  assert.deepEqual(argvs(fake), ["tailscale status --json", `sbx policy deny network --sandbox ds9-a ${DENY}`]);
+  const b = new SbxBackend(async argv => { if (argv[0] === "tailscale") throw new Error("ENOENT"); return { code: 0, stdout: "", stderr: "" }; });
+  await b.restore("ds9-a", { open: false, hosts: [] });
+});
+test("restore fails with step restore when the deny fails, and allows nothing", async () => {
+  setup([[["sbx", "policy", "deny"], { code: 1, stderr: "no" }]]);
+  await assert.rejects(backend.restore("ds9-a", { open: true, hosts: ["a.io:443"] }), (e: Ds9Error) => e.step === "restore");
+  assert.equal(argvs(fake).some(a => a.startsWith("sbx policy allow")), false);
+});
+test("closeTailnet reads the rules once and denies only what each sandbox lacks", async () => {
+  setup([routed(["192.0.2.0/24"]), listed([...fullDeny("ds9-a"), ["ds9-a", "deny", "192.0.2.0/24"], ["ds9-b", "allow", "**"], ["ds9-c", "deny", "**.ts.net"], ["ds9-c", "deny", "100.64.0.0/10"]])]);
+  const r = await backend.closeTailnet(["ds9-a", "ds9-b", "ds9-c"]);
+  assert.deepEqual(r, { closed: ["ds9-b", "ds9-c"], failed: [] });
+  assert.deepEqual(argvs(fake), [
+    "tailscale status --json", "sbx policy ls --format json",
+    `sbx policy deny network --sandbox ds9-b ${DENY},192.0.2.0/24`,
+    "sbx policy deny network --sandbox ds9-c fd7a:115c:a1e0::/48,192.0.2.0/24",
+  ]);
+});
+test("a dry closeTailnet says which sandboxes lack the deny and changes nothing", async () => {
+  setup([listed(fullDeny("ds9-a"))]);
+  assert.deepEqual(await backend.closeTailnet(["ds9-a", "ds9-b"], { dryRun: true }), { closed: ["ds9-b"], failed: [] });
+  assert.equal(argvs(fake).some(a => a.startsWith("sbx policy deny")), false);
+});
+test("a deny that fails is one sandbox's failure, and the rest are still closed", async () => {
+  setup([listed([]), [["sbx", "policy", "deny", "network", "--sandbox", "ds9-a"], { code: 1, stderr: "no such sandbox" }]]);
+  const r = await backend.closeTailnet(["ds9-a", "ds9-b"]);
+  assert.deepEqual(r.closed, ["ds9-b"]);
+  assert.equal(r.failed.length, 1);
+  assert.equal(r.failed[0]![0], "ds9-a");
+  assert.match(r.failed[0]![1], /no such sandbox/);
+});
+test("closeTailnet rejects when the rules can't be read, and never reads that as no deny", async () => {
+  setup([[["sbx", "policy", "ls"], { code: 1, stderr: "daemon down" }]]);
+  await assert.rejects(backend.closeTailnet(["ds9-a"]), (e: Ds9Error) => e.step === "tailnet");
+  setup([[["sbx", "policy", "ls"], { stdout: "not json" }]]);
+  await assert.rejects(backend.closeTailnet(["ds9-a"]), (e: Ds9Error) => e.step === "tailnet");
+  assert.equal(argvs(fake).some(a => a.startsWith("sbx policy deny")), false);
+});
+test("start denies the tailnet to a sandbox that lacks it, before starting it", async () => {
+  setup([listed([])]);
+  await backend.start("ds9-a");
+  const a = argvs(fake);
+  assert.ok(a.indexOf(`sbx policy deny network --sandbox ds9-a ${DENY}`) >= 0);
+  assert.ok(a.indexOf(`sbx policy deny network --sandbox ds9-a ${DENY}`) < a.indexOf("sbx exec ds9-a -- true"));
+});
+test("start adds nothing to a sandbox that has the deny", async () => {
+  setup([listed(fullDeny("ds9-a"))]);
+  await backend.start("ds9-a");
+  assert.equal(argvs(fake).some(a => a.startsWith("sbx policy deny")), false);
+  assert.equal(argvs(fake).at(-1), "sbx exec ds9-a -- true");
+});
+test("start does not start a sandbox whose tailnet it could not close", async () => {
+  setup([listed([]), [["sbx", "policy", "deny"], { code: 1, stderr: "no" }]]);
+  await assert.rejects(backend.start("ds9-a"), (e: Ds9Error) => e.step === "start" && e.message.includes("ds9-a"));
+  assert.equal(argvs(fake).includes("sbx exec ds9-a -- true"), false);
+  setup([[["sbx", "policy", "ls"], { code: 1, stderr: "daemon down" }]]);
+  await assert.rejects(backend.start("ds9-a"), (e: Ds9Error) => e.step === "start");
+  assert.equal(argvs(fake).includes("sbx exec ds9-a -- true"), false);
 });

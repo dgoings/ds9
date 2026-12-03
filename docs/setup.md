@@ -238,13 +238,31 @@ What this allows and what it doesn't:
 - **A sandbox on the laptop reaches the tailnet only through its own
   node.** Docker's proxy runs on the laptop, so anything sent through it
   would arrive as the laptop and reach every device. DS9 denies the
-  tailnet through that proxy for every laptop sandbox it makes:
-  `**.ts.net`, `100.64.0.0/10` and `fd7a:115c:a1e0::/48`. A sandbox on the
-  tailnet goes there through its own node instead, which these rules
-  govern: `curl --proxy http://127.0.0.1:1055 http://<sandbox>/`. A laptop
-  sandbox made before this change has no deny. Add it: `sbx policy deny
-  network --sandbox <name> '**.ts.net,100.64.0.0/10,fd7a:115c:a1e0::/48'`.
-  Whether a cloud sandbox's proxy can reach the tailnet is not checked yet.
+  tailnet through that proxy for every laptop sandbox: `**.ts.net`,
+  `100.64.0.0/10`, `fd7a:115c:a1e0::/48`, and any subnet another device
+  routes into the tailnet (read from `tailscale status --json` on the
+  laptop). A sandbox on the tailnet goes there through its own node
+  instead, which these rules govern:
+  `curl --proxy http://127.0.0.1:1055 http://<sandbox>/`.
+- **When DS9 adds the deny.** At create, on a move to the laptop (before
+  the sandbox starts), on `ds9 start`, and in the hourly sweep. The start
+  and the sweep add it to any DS9 laptop sandbox that lacks it, so a
+  sandbox made with a DS9 from before 2026-12-03 gets it too. To check one
+  by hand: `sbx policy ls` shows a `**.ts.net` deny row for it. A sandbox
+  made before then has no node proxy on 1055, so once it has the deny it
+  can't reach other sandboxes at all. A restart doesn't add the proxy, and
+  neither does a move: both run the kit's old script. Make a new sandbox
+  to get it.
+- **Subnet routes and exit nodes.** If another device advertises a subnet
+  (a home or office network) and the laptop accepts routes, Docker's proxy
+  reaches that subnet as the laptop. DS9 denies the routes it sees when it
+  makes, moves, starts or sweeps a sandbox. A route added later is denied
+  at the next sweep. If `tailscale` isn't on the laptop's `PATH`, only the
+  Tailscale ranges are denied. An exit node's default route is left out:
+  with the laptop on an exit node, a sandbox's internet traffic leaves
+  through that node, as the laptop, as it already does without one.
+- **The cloud.** Whether a cloud sandbox's proxy can reach the tailnet is
+  not checked yet.
 - **Teammates.** With only your devices on the tailnet, members means you.
   When others join, every member reaches every sandbox. Per-person tags
   would fix that; DS9 doesn't do it yet.

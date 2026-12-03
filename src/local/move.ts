@@ -174,7 +174,7 @@ export function makeMover(deps: {
     };
     const listed = async (): Promise<BoxInfo | undefined> => (await there.list()).find(b => b.name === name);
 
-    // 11. Find it, and start it if it is not running. Not found, there is nothing to stop, and DS9 has not seen a copy to remove.
+    // 11. Find it, close the tailnet to it on the laptop, and start it if it is not running. Not found, there is nothing to stop, and DS9 has not seen a copy to remove.
     let found: BoxInfo;
     try {
       for (let waited = 0; ; waited += FIND_EVERY_MS) {
@@ -186,6 +186,15 @@ export function makeMover(deps: {
     } catch (e) {
       throw fail(`${name} may now be ${at(to)}, but finding it failed: ${trim(reason(e))}. The copy ${at(from)} was not removed. Check: ds9 ls`,
         { leftBehind: both, cause: e });
+    }
+    // On the laptop the tailnet is closed before the arrival starts or anything runs in it: Docker's proxy would reach the
+    // tailnet as the laptop. Restore (step 13) denies it again.
+    if (to === "local" && there.closeTailnet !== undefined) {
+      const close = there.closeTailnet.bind(there);
+      await after("closing the tailnet to it", async () => {
+        const { failed } = await close([name]);
+        if (failed.length > 0) throw new Error(failed[0]![1]);
+      });
     }
     if (found.status !== "running") {
       await after("starting it", () => there.start(name));

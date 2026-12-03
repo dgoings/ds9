@@ -1127,12 +1127,17 @@ liveTest("tailnet: a laptop sandbox reaches another sandbox only on 80 and 443, 
     // only, for the life of the test.
     const server = createServer((_q, res) => res.end("laptop\n"));
     await new Promise<void>((done, fail) => { server.once("error", fail); server.listen(0, laptopIp, done); });
-    const laptopUrl = `http://${laptopIp}:${(server.address() as { port: number }).port}/`;
+    const port = (server.address() as { port: number }).port;
+    const laptopUrl = `http://${laptopIp}:${port}/`;
+    // The same address as an IPv4-mapped IPv6 literal and as one decimal number: no name to resolve, so only the range catches them.
+    const decimal = laptopIp.split(".").reduce((n, part) => n * 256 + Number(part), 0);
     const a = liveName(), b = liveName();
     try {
       const own = await fetch(laptopUrl);
       assert.equal(own.status, 200, "the laptop doesn't reach its own listener");
-      await Promise.all([a, b].map(n => ds9cli(["create", "--name", n, "--tailnet"], { timeoutMs: 15 * MINUTE })));
+      // Both creates end before anything else, so the finally never removes a sandbox still being made.
+      const made = await Promise.allSettled([a, b].map(n => ds9cli(["create", "--name", n, "--tailnet"], { timeoutMs: 15 * MINUTE })));
+      for (const m of made) if (m.status === "rejected") throw m.reason;
       const [boxA, boxB] = await Promise.all([full().get(a, "local"), full().get(b, "local")]);
 
       // In B, 3773 and 3000 answer on loopback; the tailnet forwards 80 to 3773 and 443 to 3000, as plain TCP so no
@@ -1145,7 +1150,9 @@ liveTest("tailnet: a laptop sandbox reaches another sandbox only on 80 and 443, 
       await out(boxB, ["tailscale", "serve", "--bg", "--tcp=443", "tcp://127.0.0.1:3000"]);
       const self = (JSON.parse(await out(boxB, ["tailscale", "status", "--json"])) as { Self: { DNSName: string; TailscaleIPs: string[] } }).Self;
       const fqdn = self.DNSName.replace(/\.$/, "");
-      const bIp = self.TailscaleIPs[0]!;
+      const bIp = self.TailscaleIPs.find(ip => !ip.includes(":"))!;
+      const bIp6 = self.TailscaleIPs.find(ip => ip.includes(":"));
+      assert.ok(bIp6 !== undefined, "B has no IPv6 tailnet address");
 
       // Through A's own node, which the policy governs: B's 80 and 443 answer. A new node may take a little while to see
       // the other, so this waits up to two minutes for the first.
@@ -1155,6 +1162,9 @@ liveTest("tailnet: a laptop sandbox reaches another sandbox only on 80 and 443, 
       assert.equal(first, "200", "A can't reach B's port 80 through its own node");
       assert.equal(await codeIn(boxA, `http://${fqdn}:443/`, node), "200", "A can't reach B's port 443 through its own node");
       assert.equal(await codeIn(boxA, `http://${bIp}/`, node), "200", "A can't reach B's address on 80 through its own node");
+      // The path an https:// URL takes: a CONNECT tunnel, and SOCKS5.
+      assert.equal(await codeIn(boxA, `http://${fqdn}:443/`, [...node, "--proxytunnel"]), "200", "A can't tunnel to B's 443 through its own node");
+      assert.equal(await codeIn(boxA, `http://${fqdn}:443/`, ["--proxy", "socks5h://127.0.0.1:1055"]), "200", "A can't reach B's 443 over SOCKS5 through its own node");
       // ...and nothing else: not B's other ports, not the laptop.
       for (const [what, url] of [["B's 3773", `http://${fqdn}:3773/`], ["B's 3000", `http://${fqdn}:3000/`], ["the laptop", laptopUrl]] as const) {
         assert.equal(await codeIn(boxA, url, node), "000", `A reaches ${what} through its own node`);
@@ -1164,13 +1174,15 @@ liveTest("tailnet: a laptop sandbox reaches another sandbox only on 80 and 443, 
       // MagicDNS name too. Skipping the proxy reaches nothing either.
       const proxied: [string, string][] = [
         ["B's 80", `http://${fqdn}/`], ["B's 443", `http://${fqdn}:443/`], ["B's 3773", `http://${fqdn}:3773/`], ["B's 3000", `http://${fqdn}:3000/`],
-        ["B's address on 3773", `http://${bIp}:3773/`], ["B's short name on 3773", `http://${b}:3773/`], ["the laptop", laptopUrl],
+        ["B's address on 3773", `http://${bIp}:3773/`], ["B's IPv6 address on 3773", `http://[${bIp6}]:3773/`],
+        ["B's short name on 3773", `http://${b}:3773/`], ["the laptop", laptopUrl],
+        ["the laptop as a mapped IPv6 address", `http://[::ffff:${laptopIp}]:${port}/`], ["the laptop as a decimal address", `http://${decimal}:${port}/`],
       ];
       for (const [what, url] of proxied) assert.equal(await codeIn(boxA, url), "403", `Docker's proxy doesn't refuse ${what}`);
-      for (const [what, url] of [["B's address on 3773", `http://${bIp}:3773/`], ["the laptop", laptopUrl]] as const) {
+      for (const [what, url] of [["B's address on 3773", `http://${bIp}:3773/`], ["B's IPv6 address on 3773", `http://[${bIp6}]:3773/`], ["the laptop", laptopUrl]] as const) {
         assert.equal(await codeIn(boxA, url, ["--noproxy", "*"]), "000", `A reaches ${what} past the proxy`);
       }
-      t.diagnostic("checked: node path 80, 443 open and 3773, 3000, laptop closed; Docker's proxy and the direct path closed");
+      t.diagnostic("checked: node path 80, 443 open and 3773, 3000, laptop closed; Docker's proxy (IPv4, IPv6, mapped, decimal) and the direct path closed");
     } finally {
       server.close();
       for (const n of [a, b]) await ds9cli(["rm", n, "--force", "--local"]).catch(e => console.error(`could not remove ${n}: ${(e as Error).message}`));

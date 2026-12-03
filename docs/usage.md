@@ -1103,10 +1103,19 @@ curl --proxy http://127.0.0.1:1055 http://<other-sandbox>/
 What goes through it is the sandbox's `tag:sbx` node, so the tailnet
 policy decides. With the policy in `docs/setup.md` step 7, that is another
 sandbox's 80 and 443, and nothing else: not its other ports, and not your
-devices. A program that reads `HTTP_PROXY` can be pointed there for one
-command: `HTTP_PROXY=http://127.0.0.1:1055 <cmd>`. `tailscale nc <host> 80`
-works too, but it closes the connection when its input ends, so keep the
-input open until the reply comes.
+devices. An `https://` URL goes the same way, through a tunnel:
+
+```
+curl --proxy socks5h://127.0.0.1:1055 https://<other-sandbox>.<tailnet>.ts.net/
+```
+
+The sandbox sets both `http_proxy` and `HTTP_PROXY` (and the https ones) to
+Docker's proxy, and curl reads the lowercase ones, so to point a program at
+the node for one command, set all four:
+`http_proxy=http://127.0.0.1:1055 https_proxy=http://127.0.0.1:1055 HTTP_PROXY=http://127.0.0.1:1055 HTTPS_PROXY=http://127.0.0.1:1055 <cmd>`.
+That sends all of its traffic through the node, so it reaches only the
+tailnet. `tailscale nc <host> 80` works too, but it closes the connection
+when its input ends, so keep the input open until the reply comes.
 
 `ds9 serve <box> <port> [--cloud]` serves that port of the sandbox over
 HTTPS on the tailnet (`tailscale serve --bg --https=443
