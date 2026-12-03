@@ -34,4 +34,5 @@ export interface CloudApi {
   removeSecret(id: string): Promise<void>;
   sandboxPolicy(id: string): Promise<{ policyId: string; hosts: string[] } | undefined>;
   setPolicyHosts(policyId: string, hosts: string[]): Promise<void>;
+  forget(id: string): void; // drops what this process keeps of the sandbox; the next call gets it afresh
 }

@@ -133,8 +133,11 @@ export class CloudBackend implements Backend {
     for (const s of all) if (seen.get(s.displayName) === 1) this.ids.set(s.displayName, s.id);
   }
 
-  // Drops what this backend knows of a name's id. A move calls it: sbx moves a sandbox without this backend.
+  // Drops what this backend knows of a name's id, and what the API keeps of that sandbox. A move calls it: sbx moves
+  // a sandbox without this backend.
   forget(name: string): void {
+    const id = this.ids.get(name);
+    if (id !== undefined) this.api.forget(id);
     this.ids.delete(name);
   }
 

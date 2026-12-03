@@ -445,6 +445,11 @@ test("forget drops a name's id, and a name never seen is no error", async () => 
   assert.equal(lists(), 2);
 });
 
+test("forget also drops what the API keeps of the sandbox, by its id", async () => {
+  await backend.exec("ds9-a", ["true"]); backend.forget("ds9-a"); backend.forget("ds9-zzz");
+  assert.deepEqual(api.forgotten, ["sandboxes/ds9-a"]);
+});
+
 test("an id that is gone is forgotten and the name looked up once more", async () => {
   await backend.exec("ds9-a", ["true"]);
   api.gone.add("sandboxes/ds9-a"); api.sandboxes = [{ ...sb("ds9-a", "running"), id: "sandboxes/new" }];

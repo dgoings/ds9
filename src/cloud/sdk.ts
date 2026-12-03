@@ -1,5 +1,5 @@
 import { ClientKits, pat, Sandboxes, type ClientCreateOptions, type KitLaunchOptions, type Sandbox } from "@docker/sandboxes";
-import { SandboxGone, TemplateGone } from "../errors.ts";
+import { isSandboxGone, SandboxGone, TemplateGone } from "../errors.ts";
 import type { ExecResult } from "../types.ts";
 import type { CloudApi, CloudCreate, CloudSandbox, CloudSecret, OAuthSecretInput } from "./api.ts";
 
@@ -127,10 +127,43 @@ export async function saveSecretWith(secrets: SecretsClient, input: OAuthSecretI
 }
 
 export function sdkApi(docker: { username: string; token: string }): CloudApi {
-  const client = new Sandboxes({ auth: pat({ username: docker.username, personalAccessToken: docker.token }) });
+  return sdkApiOn(new Sandboxes({ auth: pat({ username: docker.username, personalAccessToken: docker.token }) }));
+}
 
-  const handle = async (id: string): Promise<Sandbox> => {
-    try { return await client.get(id); } catch (e) { throw asSandboxGone(e, id); }
+const GONE_OR_REFUSED = new Set([403, 404]);
+
+export function sdkApiOn(client: Sandboxes): CloudApi {
+  // Each sandbox's SDK object by id, for this process only: a get by id costs about 0.1 s, and a cloud --t3 create
+  // made about 25 of them. An object stays good for exec, files, network rules and renew across a stop and a start;
+  // stop, start and delete send its etag, which any change makes stale, so they always get the sandbox afresh
+  // (docs/spikes.md, "The SDK's sandbox object across a stop and a start").
+  const kept = new Map<string, Sandbox>();
+
+  const fresh = async (id: string): Promise<Sandbox> => {
+    try { return await client.get(id); } catch (e) {
+      kept.delete(id);
+      throw asSandboxGone(e, id);
+    }
+  };
+
+  // Runs fn on the sandbox's object: the one kept, else a new get, which is then kept. A kept object outlives its
+  // sandbox: the endpoint then refuses a credential (403) and other calls answer 404. So on a 403 or a 404 the object
+  // is dropped and the sandbox got again: a 404 there is SandboxGone, else the first error stands. fn is never run twice.
+  const using = async <T>(id: string, fn: (s: Sandbox) => Promise<T>): Promise<T> => {
+    const known = kept.get(id);
+    if (known === undefined) {
+      const s = await fresh(id);
+      kept.set(id, s);
+      return fn(s);
+    }
+    try { return await fn(known); } catch (e) {
+      if (!GONE_OR_REFUSED.has((e as { httpStatus?: unknown } | null | undefined)?.httpStatus as number)) throw e;
+      kept.delete(id);
+      let again: Sandbox;
+      try { again = await fresh(id); } catch (g) { throw isSandboxGone(g) ? g : e; }
+      kept.set(id, again);
+      throw e;
+    }
   };
 
   const summary = (s: Sandbox): CloudSandbox => {
@@ -150,15 +183,24 @@ export function sdkApi(docker: { username: string; token: string }): CloudApi {
           ? await client.kits.launch(input.kit, launchOptions(input))
           : await client.create(createInput(input));
       } catch (e) { throw asTemplateGone(e); }
+      kept.set(sandbox.name, sandbox);
       return summary(sandbox);
     },
 
     async image(id: string): Promise<string | undefined> {
-      return (await client.get(id)).core?.image;
+      return using(id, async s => s.core?.image);
     },
 
     async waitRunning(id: string): Promise<CloudSandbox> {
-      return summary(running(await (await handle(id)).waitUntilRunning()));
+      // The object create kept is the one waited on, and the running sandbox it gives is kept.
+      const s = kept.get(id) ?? await fresh(id);
+      let up: Sandbox;
+      try { up = running(await s.waitUntilRunning()); } catch (e) {
+        kept.delete(id);
+        throw e;
+      }
+      kept.set(id, up);
+      return summary(up);
     },
 
     async list(): Promise<CloudSandbox[]> {
@@ -173,29 +215,27 @@ export function sdkApi(docker: { username: string; token: string }): CloudApi {
     },
 
     async run(id, argv, opts): Promise<ExecResult> {
-      const sandbox = await handle(id);
-      const r = await sandbox.processes.run(
+      const r = await using(id, sandbox => sandbox.processes.run(
         { args: argv, ...(opts.env === undefined ? {} : { env: opts.env }), ...(opts.cwd === undefined ? {} : { workingDir: opts.cwd }) },
         { ...(opts.timeoutMs === undefined ? {} : { timeoutMs: opts.timeoutMs }), maxOutputBytes: 16 * MIB },
-      );
+      ));
       const out: ExecResult = { exitCode: r.exitCode, stdout: r.stdout, stderr: r.stderr };
       if (r.incomplete) out.truncated = true;
       return out;
     },
 
     async spawn(id, argv, opts) {
-      const sandbox = await handle(id);
-      await sandbox.processes.start({
+      await using(id, sandbox => sandbox.processes.start({
         args: argv,
         ...(opts.env === undefined ? {} : { env: opts.env }),
         ...(opts.cwd === undefined ? {} : { workingDir: opts.cwd }),
         ...(opts.label === undefined ? {} : { label: opts.label }), // a label is single-use per sandbox, so each run brings its own
-      });
+      }));
     },
 
     async allowed(id) {
       let policies;
-      try { policies = await (await handle(id)).networkPolicies.get(); } catch (e) {
+      try { policies = await using(id, s => s.networkPolicies.get()); } catch (e) {
         if (PRECONDITION.test(errorFull(e))) return undefined; // the SDK's RequestError carries code "failedPrecondition" (HTTP 412)
         throw e;
       }
@@ -205,36 +245,38 @@ export function sdkApi(docker: { username: string; token: string }): CloudApi {
     },
 
     async read(id, path) {
-      return (await handle(id)).files.read(path, { maxBytes: 256 * MIB });
+      return using(id, s => s.files.read(path, { maxBytes: 256 * MIB }));
     },
 
     async write(id, path, data) {
-      await (await handle(id)).files.write(path, data);
+      await using(id, s => s.files.write(path, data));
     },
 
+    // A stopped sandbox's kept object would still exec, and an exec wakes the sandbox: so none is kept after a stop.
     async stop(id) {
-      const sandbox = await handle(id);
-      await sandbox.stop();
-      await (await handle(id)).waitUntilStopped();
+      kept.delete(id);
+      await (await fresh(id)).stop();
+      await (await fresh(id)).waitUntilStopped();
     },
 
     async start(id) {
-      const sandbox = await handle(id);
-      await sandbox.start();
-      running(await (await handle(id)).waitUntilRunning());
+      kept.delete(id);
+      await (await fresh(id)).start();
+      kept.set(id, running(await (await fresh(id)).waitUntilRunning()));
     },
 
     async renew(id, timeoutMs) {
-      try { await (await handle(id)).renewTimeout({ timeoutMs }); } catch (e) {
+      try { await using(id, s => s.renewTimeout({ timeoutMs })); } catch (e) {
         throw new Error(serverMessage(e), { cause: e });
       }
     },
 
     async remove(id) {
+      kept.delete(id);
       const deadline = Date.now() + 90_000;
       for (;;) {
         try {
-          const deleting = await (await handle(id)).delete();
+          const deleting = await (await fresh(id)).delete();
           if (deleting !== undefined) await deleting.waitUntilDeleted();
           return;
         } catch (e) {
@@ -247,12 +289,17 @@ export function sdkApi(docker: { username: string; token: string }): CloudApi {
     },
 
     async networkMode(id) {
-      return effectiveMode((await (await handle(id)).networkPolicies.get()).effective);
+      return effectiveMode((await using(id, s => s.networkPolicies.get())).effective);
     },
 
     async policyLog(id) {
       const out: { resource: string; decision: string; count: number; reason?: string }[] = [];
-      for await (const e of (await handle(id)).networkPolicies.logs.all()) {
+      const logs = await using(id, async s => {
+        const rows = [];
+        for await (const e of s.networkPolicies.logs.all()) rows.push(e);
+        return rows;
+      });
+      for (const e of logs) {
         const row: { resource: string; decision: string; count: number; reason?: string } = {
           resource: String(e.resource), decision: String(e.decision), count: Number(e.count ?? 0),
         };
@@ -269,6 +316,10 @@ export function sdkApi(docker: { username: string; token: string }): CloudApi {
     },
 
     saveSecret: (input, id) => saveSecretWith(client.secrets, input, id),
+
+    forget(id) {
+      kept.delete(id);
+    },
 
     async removeSecret(id) {
       await (await client.secrets.get(id)).delete();

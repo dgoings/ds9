@@ -94,6 +94,8 @@ export class FakeCloudApi implements CloudApi {
   async removeSecret(id: string): Promise<void> { this.note("removeSecret", id); this.secretList = this.secretList.filter(s => s.id !== id); }
   async sandboxPolicy(id: string): Promise<{ policyId: string; hosts: string[] } | undefined> { this.note("sandboxPolicy", id); return this.policy; }
   async setPolicyHosts(policyId: string, hosts: string[]): Promise<void> { this.note("setPolicyHosts", policyId, hosts); }
+  forgotten: string[] = []; // ids forget was called with: kept apart from calls, which is what a test did
+  forget(id: string): void { this.forgotten.push(id); }
 
   private setStatus(id: string, status: string): void {
     for (const s of this.sandboxes) if (s.id === id) s.status = status;
