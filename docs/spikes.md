@@ -3157,6 +3157,161 @@ and `ds9-spike-ce2`. `ds9 ls` showed none of them after. No link was made
 by hand; `ds9 rm` unlinked the rest, and the laptop's T3 had no link after.
 No template was built or removed.
 
+## HTTPS on a new sandbox (2026-12-03)
+
+For the story "HTTPS on a new sandbox stopped working: find out why, and
+stop fetching a certificate on every create". Branch `ds9/https-cert`, from
+main 932866e. `sbx` 0.54.1, Tailscale 1.104.4 in the sandbox and 1.104.2 on
+the laptop, T3 0.1.13. Sandboxes were named `ds9-spike-hc…`; the live tests
+name theirs `ds9-live-…`.
+
+### The error: Let's Encrypt's weekly limit for the tailnet
+
+A plain `--tailnet` sandbox, then `tailscale serve --bg --http=80` in it.
+The `tailscaled` log, names replaced:
+
+```
+17:16:22 serve: creating a new proxy handler for http://127.0.0.1:3000
+17:16:22 health(warnable=tls-cert-pending): error: Fetching TLS certificate via ACME for: <name>.<tailnet>.ts.net
+17:16:22 cert("<name>.<tailnet>.ts.net"): registered ACME account.
+17:16:22 cert("<name>.<tailnet>.ts.net"): acme: using dns-01: Funnel is not enabled for <name>.<tailnet>.ts.net:443
+17:18:22 cert("<name>.<tailnet>.ts.net"): getCertPEM: 429 urn:ietf:params:acme:error:rateLimited: too many certificates (50) already issued for "<tailnet>.ts.net" in the last 168h0m0s, retry after 2026-12-03 18:25:14 UTC: see https://letsencrypt.org/docs/rate-limits/#new-certificates-per-registered-domain
+17:18:22 cert refresh: <name>.<tailnet>.ts.net: 429 urn:ietf:params:acme:error:rateLimited: …
+```
+
+- **It is the 50 certificates a week for one registered domain.** The
+  error names `<tailnet>.ts.net` as that domain: `ts.net` is on the public
+  suffix list, so each tailnet counts as its own. Not the limit on accounts per
+  IP: the account registered at once.
+- **It clears one certificate at a time.** Let's Encrypt's docs say this
+  limit refills one certificate every 202 minutes (3 h 22 min), not all at
+  once a week on. So after 18:25 UTC there is one, then one about every
+  3 h 22 min, until fewer than 50 were issued in the last 7 days. That is
+  from their docs; only the first retry time was seen here.
+- **Why `pair` waited 180 s and said nothing.** The ACME client retries a
+  429 until its context ends. The refresh loop gives it 2 minutes, then logs
+  the error. `ds9 pair` only probes the URL, so it times out at 180 s.
+- **Where the 50 went.** Every `--t3` create fetched one (below): each
+  new sandbox name is a new certificate. A move keeps the name, and Let's
+  Encrypt counts a renewal of the exact same name under its own limit (5 a
+  week for one set of names), not the 50, so moves likely used up none;
+  that is from Let's Encrypt's rules, not checked here. Asks refused with a
+  429 issue nothing, so they use up none either. The spikes this week made
+  dozens of `--t3` creates, and a full live run makes several more new
+  names.
+
+### Why a create fetched one with only http served
+
+**A bug in Tailscale 1.104's certificate refresh loop.** Read in the
+source of v1.104.4, `feature/acme/refresh.go`: the loop runs while the node
+is Running and `serveConfigUsesACMECerts` is true. That function returns
+true for any web entry, and the loop asks for a certificate for every web
+entry's host. `tailscale serve --http=80` makes a web entry, so the loop
+fetches a certificate for the node's name at once, and tries again every
+hour until it has one. The node's MagicDNS and the tailnet's HTTPS setting
+only make the name eligible; the serve entry is the trigger.
+
+- A plain `--tailnet` sandbox with nothing served fetched nothing, and had
+  no ACME account, in 40 s.
+- Tailscale fixed it upstream on 2026-10-10 ("feature/acme: only refresh
+  certs for HTTPS serve entries", #21736): the loop now skips a web entry
+  whose port isn't HTTPS. The fix is in 1.106.0 and later. It is not in any
+  1.104 release (1.104.7 is the last). 1.106.3 came out 2026-12-02.
+
+### The change: the http link is a TCP forward
+
+`serve()` runs `tailscale serve --bg --tcp=<listen> tcp://127.0.0.1:<port>`
+for an http route, in place of `--http=<listen> http://…`. A TCP forward is
+not a web entry, so the refresh loop doesn't start. The client still speaks
+plain HTTP to it; it is what T3's bare port did in the cert spike, where the
+link worked. HTTPS routes are unchanged: `ds9 pair` and `ds9 serve` still
+run `--https=443`, and that is now the only thing that fetches a
+certificate.
+
+- **The saved route is unchanged,** `http 80 3773`, so a move or an older
+  file serves the TCP form.
+- **Checked live.** The serve status was `{"TCP":{"80":{"TCPForward":
+  "127.0.0.1:3773"}}}` and no web entry. 2.5 minutes after a `--t3` create,
+  the log had no certificate line and the state folder had no ACME account.
+  The create took 17.2 s, about as before (16–18 s).
+- **A node that already has an http web entry on 80** refuses the TCP form:
+  `cannot serve TCP; already serving web on 80`. DS9 serves the http route
+  only on a new node (a create, or the arrival of a move), so it doesn't
+  meet this. A sandbox made before this change keeps its web entry, and its
+  refresh loop, until it is removed.
+- **Not taken: Tailscale 1.106.** It would fix the loop and keep
+  `--http=80`, but it is one day old and would change more than this. The
+  TCP form works with either version.
+
+### The live suite
+
+Every check that needs HTTPS now shares one `--t3` sandbox: the http link,
+that the create asked for no certificate (the log and the ACME account,
+read as root; only a word is printed), the first and second `pair`,
+an https link moved to http by `ds9 link`, `ds9 serve` of another port on
+443 answering the laptop, 443 given back to T3, `rm` finding an https link,
+and no link or node after. The plain `--tailnet` test no longer serves. A
+full live run then fetches one certificate, not one for each `--t3`
+sandbox it makes.
+
+### Live results
+
+- **Unit suite:** 898 pass, 0 fail, 30 skipped. Typecheck clean.
+- **Passed, with the TCP route:** "tailnet: a sandbox on the tailnet is one
+  node" (14 s), "an http-linked T3 sandbox keeps its link across a move to
+  the cloud and back" (260 s) and "cloud: a T3 sandbox made in the cloud
+  moves to the laptop and keeps its link" (132 s). So the TCP form links,
+  and a move serves it again on both sides.
+- **The https test, while the limit held (17:33 UTC):** the create (22 s),
+  the http link, `ds9 link` and "no certificate asked" passed. The first
+  `pair` timed out after 180 s, as expected: no certificate could be issued
+  before 18:25 UTC.
+- **The https test again, just after the slot freed (18:25:44 UTC):** the
+  create (19 s) and every step before `pair` passed again. `pair` timed out
+  again. A plain `--tailnet` sandbox serving `--https=443` at 18:31 got the
+  answer: still `rateLimited`, now `retry after 2026-12-03 21:48:40 UTC`.
+  So the one certificate freed at 18:25 went to another sandbox. Other
+  worktrees were running `--t3` creates and live suites on main at the
+  time, and each still fetches one. 21:48:40 is 202 minutes after 18:25:14,
+  which matches the refill in Let's Encrypt's docs.
+- **Not checked live: `pair` and `ds9 serve` over HTTPS,** and the rest of
+  the https test after `pair`. They need one free certificate that nothing
+  else takes first.
+
+### When pair and serve work again
+
+The limit frees one certificate every 202 minutes: the next at
+21:48:40 UTC, then about every 3 h 22 min. Whoever asks first gets it. On
+main, every `--t3` create, every move of a `--t3` sandbox, and every hour of
+a running `--t3` sandbox without a certificate asks for one. Only a new
+name uses up one of the 50, but any of them can take a freed slot first. So
+until this branch is on main and those sandboxes are gone, `pair` can keep
+losing the race. After that, only `ds9 pair` and `ds9 serve` ask. The limit is fully
+clear once fewer than 50 certificates were issued in the last 7 days; when
+that is depends on when this week's were issued, which wasn't looked up (a
+certificate-transparency search would send the tailnet's name out).
+
+### What to do
+
+1. **Merge this change,** so a create and a move fetch nothing.
+2. **Remove `--t3` sandboxes made before it.** Their http web entry keeps
+   the refresh loop asking every hour.
+3. **Run the https live test once a slot is free,** with nothing else
+   making sandboxes: `DS9_LIVE=1 node --test --test-name-pattern="pairs
+   and serves over https" test/live/live.test.ts`. One run costs one
+   certificate.
+4. **Later, Tailscale 1.106 in the kit** (once it has been out a few weeks):
+   upstream's fix, and a second guard if a later change brings `--http`
+   back.
+
+### Cleanup
+
+Sandboxes made and removed by name with `ds9 rm --force`: `ds9-spike-hca`,
+`ds9-spike-hct` and `ds9-spike-hcb`. The live tests made and removed theirs
+(`ds9-live-…`, five in all). `ds9 ls` showed none of mine after. No link
+was made by hand; the laptop's T3 had no link to a sandbox of mine after.
+Certificates issued to sandboxes of mine: none (every request was refused).
+
 ## An exec counts as use, and the stored sign-in's time stays put (2026-12-03)
 
 Two small measurements for the review of the T3 sign-in story.

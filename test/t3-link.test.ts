@@ -230,12 +230,12 @@ test("link reports a link that is not listed", async () => {
 
 test("link serves T3 on http 80 first when the route isn't saved, and waits for it", async () => {
   routes("3773\n");
-  backend.execAnswers = [ok(), ok(), ok(), ok(JSON.stringify({ Self: { DNSName: "ds9-a.tail1.ts.net." } })), minted];
+  backend.execAnswers = [ok(), ok(), ok(JSON.stringify({ Self: { DNSName: "ds9-a.tail1.ts.net." } })), minted];
   const runner = new FakeRunner([[["tailscale"], SUFFIX], [["curl"], { stdout: "200" }]]);
   const d = deps([env("e", "2026-12-30T00:00:00Z")]);
   const got = await link({ t3: d.t3, runner: runner.run, sleep: async () => {} }, box);
   assert.equal(got.environmentId, "e");
-  assert.deepEqual(argvs()[1], ["tailscale", "serve", "--bg", "--http=80", "http://127.0.0.1:3773"]);
+  assert.deepEqual(argvs()[1], ["tailscale", "serve", "--bg", "--tcp=80", "tcp://127.0.0.1:3773"]);
   assert.deepEqual(runner.calls.map(c => c.argv[0]), ["tailscale", "curl"]);
   assert.equal(runner.calls[1]!.argv.at(-1), "http://ds9-a.tail1.ts.net/");
   assert.equal(runner.calls.filter(c => c.argv[0] === "curl").length, 1);
@@ -280,7 +280,7 @@ test("pair returns the https URL and the encoded app link", async () => {
 test("pair serves 443 once, then waits for the certificate with today's probe before it mints", async () => {
   routes("http 80 3773\n");
   const SELF = ok(JSON.stringify({ Self: { DNSName: "ds9-a.tail1.ts.net." } }));
-  backend.execAnswers = [ok(), ok(), ok(), SELF, minted];
+  backend.execAnswers = [ok(), ok(), SELF, minted];
   const slept: number[] = [];
   const r = new FakeRunner([[["tailscale"], SUFFIX], [["curl"], { stdout: "000", code: 28 }], [["curl"], { stdout: "502" }], [["curl"], { stdout: "200" }]]);
   const got = await pair({ runner: r.run, sleep: async ms => { slept.push(ms); } }, box, "p");
@@ -288,12 +288,10 @@ test("pair serves 443 once, then waits for the certificate with today's probe be
   assert.deepEqual(argvs(), [
     ["sh", "-c", "command -v t3"],
     ["tailscale", "serve", "--bg", "--https=443", "http://127.0.0.1:3773"],
-    ["sh", "-c", "mkdir -p /home/agent/.ds9 && cat > /home/agent/.ds9/tailnet-serve.tmp && mv /home/agent/.ds9/tailnet-serve.tmp /home/agent/.ds9/tailnet-serve"],
     ["tailscale", "status", "--json"],
     ["t3", "pair", "--label", "p", "--ttl", "10m"],
   ]);
-  const saved = backend.calls.filter(c => c[0] === "exec")[2]![3] as { input?: string };
-  assert.equal(saved.input, "http 80 3773\nhttps 443 3773\n");
+  assert.equal(new TextDecoder().decode(backend.files.get(ROUTES)), "http 80 3773\nhttps 443 3773\n");
   assert.equal(r.calls.filter(c => c.argv[0] === "curl").length, 3);
   assert.deepEqual(slept, [3000, 3000]);
   // The mint comes after the wait: a token is never made for a URL that doesn't answer.

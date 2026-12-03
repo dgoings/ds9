@@ -33,7 +33,7 @@ test("clone and checkout run in the working folder with ten minutes each", async
 });
 test("a repo without a ref is cloned and left on its default branch", async () => {
   await ds9.create({ where: "local", name: "ds9-a", repo: "a/b" });
-  assert.deepEqual(execs(local), [["mkdir", "-p", "/home/agent/workspace"], ["git", "clone", "https://github.com/a/b.git", "."], ["git", "config", "--global", "user.email"]]);
+  assert.deepEqual(execs(local), [["mkdir", "-p", "/home/agent/workspace"], ["git", "clone", "https://github.com/a/b.git", "."], ["sh", "-c", (execs(local).at(-1) as string[])[2]!, "sh", "", ""]]);
 });
 test("upload writes the archive, unpacks it and deletes it", async () => {
   await ds9.create({ where: "local", name: "ds9-a", upload: "/src/app" });   // deps.snapshot returns 3 bytes

@@ -126,8 +126,9 @@ export async function saveSecretWith(secrets: SecretsClient, input: OAuthSecretI
   return secretRow(await current.update({ serviceType: input.serviceType, oauth: input.oauth }));
 }
 
-export function sdkApi(docker: { username: string; token: string }): CloudApi {
-  return sdkApiOn(new Sandboxes({ auth: pat({ username: docker.username, personalAccessToken: docker.token }) }));
+// client: a stand-in for tests. Without it, a client signed in with the Docker username and token.
+export function sdkApi(docker: { username: string; token: string }, client: Sandboxes = new Sandboxes({ auth: pat({ username: docker.username, personalAccessToken: docker.token }) })): CloudApi {
+  return sdkApiOn(client);
 }
 
 const GONE_OR_REFUSED = new Set([403, 404]);
@@ -271,13 +272,13 @@ export function sdkApiOn(client: Sandboxes): CloudApi {
       }
     },
 
-    async remove(id) {
+    async remove(id, opts) {
       kept.delete(id);
       const deadline = Date.now() + 90_000;
       for (;;) {
         try {
           const deleting = await (await fresh(id)).delete();
-          if (deleting !== undefined) await deleting.waitUntilDeleted();
+          if (deleting !== undefined && opts?.wait !== false) await deleting.waitUntilDeleted();
           return;
         } catch (e) {
           const text = errorText(e);

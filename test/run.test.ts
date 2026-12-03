@@ -38,7 +38,7 @@ test("cwd and timeout reach the command, and truncated is passed through", async
   assert.deepEqual(local.calls.filter(c => c[0] === "exec")[2]!.slice(2), [["ls"], { cwd: "/tmp", timeoutMs: 5000 }]);
 });
 test("the create's warnings are carried into the outcome", async () => {
-  local.execAnswers = [ok, { exitCode: 1, stdout: "", stderr: "" }];   // mkdir, then a probe that finds no identity
+  local.execAnswers = [ok, { exitCode: 3, stdout: "", stderr: "" }];   // mkdir, then the identity, which finds none and has none to give
   const out = await ds9.run({ where: "local", name: "ds9-a", command: ["true"] });
   assert.equal(out.warnings.length, 1);
   assert.match(out.warnings[0]!, /ds9-a has no Git identity/);
