@@ -2515,17 +2515,35 @@ the laptop at once:
 
 - **T3's own port, with nothing served.** In userspace mode, `tailscaled`
   hands a tailnet connection to the node's IP and port straight to
-  `127.0.0.1:<port>` (see "Serve can be bypassed on 127.0.0.1"). So
-  `http://<name>.<tailnet>.ts.net:3773` answers as soon as the node is on
-  the tailnet. This is true today for every `--t3` sandbox.
+  `127.0.0.1:<port>`. This is the exposure in "Serve can be bypassed on
+  127.0.0.1": any peer the policy lets in, other sandboxes included,
+  reaches every loopback port of every tailnet sandbox, dev servers too.
+  It is true today for every `--t3` sandbox: `http://<name>.<tailnet>.ts.net:3773`
+  answers as soon as the node is on the tailnet. T3 still asks for
+  pairing; other servers may not.
 - **`tailscale serve --bg --http=80 http://127.0.0.1:3773`.** The laptop
-  got 200 from `http://<name>.<tailnet>.ts.net` 1.0 s after the `serve`. A
-  link to that URL, with no port, worked too.
+  got 200 from `http://<name>.<tailnet>.ts.net` 1.0 s after the `serve`,
+  on a sandbox that was already up. A link to that URL, with no port,
+  worked too.
 - **`tailscale serve --bg --tcp=9090 tcp://127.0.0.1:3773`.** Also 200.
 
-All need a tailnet policy that lets the laptop reach that port. The policy
-in `docs/setup.md` allows only `tag:sbx:443`; this tailnet's policy allows
-more, so the tests passed here.
+**The tailnet policy decides which of these work.** This tailnet has an
+allow-all rule, so the tests passed. A tailnet with only the rule in
+`docs/setup.md` (`tag:sbx:443`) would refuse both the spike switch (port
+3773) and the recommendation (port 80): the create would wait 180 s and
+fail.
+
+**Why plain HTTP is acceptable here.** Inside the tailnet, WireGuard
+encrypts the traffic and proves each peer by its node key. Without TLS,
+that is the only check on the server: nothing else proves who answers. So
+it holds only while the request stays on the tailnet. A `ts.net` name
+resolves only through MagicDNS, so with Tailscale off it fails to
+resolve, which is safe. A `100.x` address does not: it is in the shared
+100.64.0.0/10 range that carriers also use, so off the tailnet (on
+cellular, say) a request to it goes in clear to whatever answers, with
+the pairing token and the session cookie (not `Secure` over http). So
+every URL DS9 gives a client (link, pair) must use the MagicDNS name,
+never the IP.
 
 **End to end from the laptop over HTTP: yes.** Read through the laptop's
 T3 (its agent tools, given the link's environment id): the sandbox's
@@ -2546,8 +2564,11 @@ served headers:
 - Notifications: off. T3 says "Notifications need a supported browser over
   HTTPS, or the desktop app. Sound only is still available."
 - Copy buttons: fall back to "Press ⌘C to copy".
-- Guest sharing: broken. Its cookie is always `Secure`, so a browser
-  won't keep it over http.
+- Guest sharing: broken over http. Its cookie is always `Secure`, so a
+  browser won't keep it from an http page. The kit turns guest sharing on
+  (`T3_SETTINGS`). Not tested: whether a guest link made in a page loaded
+  over http carries the http address. Either way, guest sharing needs the
+  HTTPS route on 443.
 - Sign-in: works. The session cookie is `Secure` only on https requests.
 - Web locks: T3 falls back when it isn't a secure context.
 - No service worker, no HSTS header. WebSockets are plain `ws://`, which an
@@ -2557,13 +2578,15 @@ served headers:
 
 ### Timings
 
-`DS9_TIMING=1`, the create step's own line. The http runs used the
-spike switch below. The cloud runs had the template in the record.
+`DS9_TIMING=1`, the create step's own line. The HTTP runs used the spike
+switch below, which goes to **T3's bare port with no `serve`**. The
+recommended `serve --http=80` was not timed in a create. The cloud runs
+had the template in the record.
 
-| Create | Today (HTTPS) | Plain HTTP |
+| Create | Today (HTTPS) | Plain HTTP, bare port |
 |---|---|---|
-| `--t3`, laptop | 46.8 s, 47.3 s | 22.8 s, 17.7 s |
-| `--cloud --t3` | 59.8 s | 27.7 s, 27.2 s |
+| `--t3`, laptop | 46.8 s, 47.3 s | 22.8 s (today's probe), 17.7 s (short probe) |
+| `--cloud --t3` | 59.8 s (n=1) | 27.7 s, 27.2 s |
 
 | Step | Laptop, HTTPS | Laptop, HTTP | Cloud, HTTPS | Cloud, HTTP |
 |---|---|---|---|---|
@@ -2571,25 +2594,37 @@ spike switch below. The cloud runs had the template in the record.
 | wait for 200 | 33.7–33.8 s | 8.2 s, 5.3 s | 33.1 s | 2.6 s, 2.4 s |
 | link | 1.8–1.9 s | 1.6 s | 3.9 s | 3.2–3.4 s |
 
-The first laptop HTTP run used today's probe (5 s limit, 3 s sleep). The
-others used a 2 s limit and a 0.5 s sleep. So a plain HTTP `--t3` create
-takes about 18–23 s on the laptop and 27 s in the cloud, against 47 s and
-60 s. That is about 25–32 s saved on every create.
+Today's probe has a 5 s limit and a 3 s sleep. The short probe, used in
+all runs but the first laptop one, has a 2 s limit and a 0.5 s sleep. So
+the laptop with the short probe is n=1. The one cloud HTTPS baseline sits
+inside the earlier spike's 55–75 s.
+
+Measured, the bare port saved 24–30 s on the laptop and 32 s in the
+cloud: 24–32 s in all. With the recommended `serve --http=80`, add the
+serve step (0.4–0.5 s laptop, 1.6 s cloud). Expected, not measured: about
+18–24 s on the laptop and 29–30 s in the cloud, against 47 s and 55–75 s.
 
 **The spike switch.** `DS9_SPIKE_T3_HTTP=1` makes `workerUrl` give
 `http://<name>.<tailnet>.ts.net:3773`, and a `--t3` create skip `serve`
-and wait for that URL with the shorter probe. It is committed and off by
-default, so the phone check below can use it. `ds9 rm` and `ds9 pair`
-need the switch set too: `rm` finds the link by its exact URL, so without
-the switch it would leave an http link behind. The story has to match a
-sandbox's link by either scheme.
+and wait for that URL with the short probe. It is on the branch
+`ds9/cert-spike` only, for the phone check, and does not go to main. It is
+read from `process.env` at every call, and nothing records it. So every
+command that touches the sandbox needs it set: `rm` and upkeep match the
+link by its exact URL, and without the switch `rm` leaves the http link
+behind and upkeep never renews it. Unit tests fail with it set.
 
 ### The phone: a check for Dylan
 
-Not tested: the iPhone could not be used here. iOS blocks plain HTTP in an
-app unless the app allows it, so this is the open question. On the laptop,
-in the worktree, with Node 26 on the PATH:
+Not tested: the iPhone could not be used here. iOS's App Transport
+Security blocks plain HTTP in an app unless the app allows it, and its
+local-network exemption does not cover `.ts.net` names. So the phone
+needs its own check, even though Tailscale encrypts the traffic.
 
+From a checkout of the branch `ds9/cert-spike` (the cert-spike worktree),
+with Node 26 on the PATH:
+
+0. Make sure the tailnet policy lets the phone and the laptop reach
+   `tag:sbx` on port 3773 (an allow-all rule does).
 1. `DS9_SPIKE_T3_HTTP=1 ./bin/ds9 create --t3 --name ds9-spike-phone`.
 2. Make sure the phone's Tailscale is connected.
 3. `DS9_SPIKE_T3_HTTP=1 ./bin/ds9 pair ds9-spike-phone --device iphone`.
@@ -2608,8 +2643,7 @@ in the worktree, with Node 26 on the PATH:
    lets `rm` find the http link).
 
 If the app refuses http, the laptop can still link over HTTP, and the
-phone keeps today's HTTPS route (`ds9 serve` on 443, the first request
-waits for the certificate once).
+phone keeps the HTTPS route on 443.
 
 ### DS9's own certificate authority
 
@@ -2636,9 +2670,10 @@ the sandbox forwarded to T3.
   constraint only, it got 200. So a DS9 CA can constrain names, not IPs.
 - **The link failed behind the `socat` proxy:** "This server only issues
   tokens for http://<name>…/mcp". T3 learns that a request came over
-  HTTPS only from `X-Forwarded-Proto: https`. `tailscale serve --https`
-  must send it, since links work through it today. A raw TLS proxy
-  doesn't, so the proxy has to speak HTTP (and pass WebSockets) to add it.
+  HTTPS only from `X-Forwarded-Proto: https` (read in its code). Inferred,
+  not checked with a header echo: `tailscale serve --https` sends it,
+  since links work through it today. A raw TLS proxy doesn't, so the proxy
+  has to speak HTTP (and pass WebSockets) to add it.
 - The T3 CLI with `NODE_EXTRA_CA_CERTS` did reach the sandbox over TLS.
   But the desktop app's own server, which probes links and makes the agent
   calls, runs without that variable. Not tried further: giving it the CA
@@ -2677,24 +2712,64 @@ Not tried. `tailscaled` keeps the certificate and its key in
 `/var/lib/tailscale/certs/` (`<name>.<tailnet>.ts.net.crt` and `.key`),
 on the state volume that a move to the cloud doesn't carry. Carrying that
 folder (or the whole state) should keep the certificate, since a move
-keeps the name. Over plain HTTP the question goes away for the link.
+keeps the name. A guess: `tailscaled` may fetch the certificate again if
+the node key changes, which a fresh login does. Not checked. Over plain
+HTTP the question goes away for the link.
 
 ### Recommendation
 
-**Link T3 over plain HTTP on the tailnet.** Serve T3 with `tailscale serve
---bg --http=80 http://127.0.0.1:3773` and link the laptop to
-`http://<name>.<tailnet>.ts.net`. Use `serve`, not T3's bare port: the
-bare port works only through the userspace forward to 127.0.0.1, which an
-earlier spike found to be a way round `serve` and may be closed, and the
-port `serve` saves lets a move serve it again (over http, after the
-change). Probe with a 2 s limit and a 0.5 s sleep, by the node's IP if
-the name lookup gives trouble. `docs/setup.md` adds `tag:sbx:80` to the
-policy rule. `rm`, upkeep and the link lookup match a sandbox's link
-under either scheme, so links made before the change are still found.
-`ds9 pair` keeps HTTPS on 443 until Dylan's phone check shows the app
-pairs over http; until then the phone waits for the certificate once,
-when it first pairs, and no create waits. This takes a `--t3` create from
-about 47 s to 18–23 s on the laptop and from 60 s to 27 s in the cloud.
+**Link T3 over plain HTTP on the tailnet.** At a `--t3` create, serve T3
+with `tailscale serve --bg --http=80` and link the laptop to
+`http://<name>.<tailnet>.ts.net`, with no wait for a certificate. Expected
+to take a `--t3` create from about 47 s to 18–24 s on the laptop, and
+from 55–75 s to 29–30 s in the cloud (see "Timings"). What the story
+changes:
+
+- **T3 off 127.0.0.1.** Run T3 on `127.0.0.2:3773` and serve
+  `http://127.0.0.2:3773`, which the earlier spike found closes the
+  bypass for T3's port: `tailscaled` forwards a direct connection only to
+  127.0.0.1. The story checks first that the T3 CLI in the sandbox (`t3
+  pair`, `t3 project add`, `t3 thread …`) still finds the server, and
+  that DS9's own checks (`ds9-t3-serve`'s port test, the `curl` that
+  tests the port) use 127.0.0.2 with `--noproxy`, since `NO_PROXY` covers
+  only 127.0.0.1. If the CLI can't find it, T3 stays on 127.0.0.1 and the
+  docs say the bypass is kept for T3's port. Other loopback servers stay
+  exposed either way; that is a separate story.
+- **`serve()` takes a scheme and a port.** Today it runs `--https=443`
+  and saves one port in `/home/agent/.ds9/tailnet-serve`. It gains the
+  listen scheme and port (`http` 80 or `https` 443). The file saves one
+  line per served route, such as `http 80 3773`. A file with a bare port
+  (the old form) reads as `https 443 <port>`.
+- **`moved()` serves again every saved route,** each with its own
+  scheme, then waits for T3's URL as today.
+- **`ds9 serve <box> <port>` stays HTTPS on 443,** unchanged: it is for
+  ports a person opens in a browser.
+- **`ds9 pair` serves 443 on demand.** Create no longer runs `serve
+  --https=443`. `pair` runs it (once; it is saved, so a move keeps it),
+  then waits for `https://<name>.<tailnet>.ts.net` with today's 180 s
+  probe before it prints the QR. The first `pair` of a sandbox waits for
+  the certificate (about 33 s); later ones don't. Guest sharing uses the
+  same route. When the phone check shows the app pairs over http, `pair`
+  can switch to `http://<name>.<tailnet>.ts.net` and skip this.
+- **URLs always use the MagicDNS name.** Link, pair and the probe never
+  hand out the `100.x` address. The probe uses the short timing (2 s
+  limit, 0.5 s sleep).
+- **Link matching by host.** `environmentsAt` (used by `link`, `removed`
+  and upkeep) matches a link whose host is `<name>.<suffix>`, with scheme
+  http or https and port default or 3773, not the exact URL. So `rm` and
+  the sweep find links made before the change. After a renewal under the
+  new scheme, upkeep unlinks the old-scheme link of the same sandbox, so
+  two links don't sit side by side until the old one expires.
+- **Tests the story adds:** a live test that moves an http-linked
+  sandbox to the cloud and back, and checks the link is the same
+  environment and answers (not tested in this spike). Unit tests for the
+  saved-file forms, the host matching, and the old link's unlink after a
+  renewal.
+- **`docs/setup.md`, the policy.** Add 80 alongside 443 in both forms:
+  `tag:sbx:80,443` in the `acls` rule, and `"ip": ["80", "443"]` in the
+  grants form. The "If you narrow it" sentence says devices must reach
+  `tag:sbx` on 80 and 443. Say what happens without the update: a `--t3`
+  create waits 180 s for T3 and fails, and `ds9 pair` still works on 443.
 
 ### Cleanup
 
