@@ -3844,3 +3844,25 @@ Cleanup: every sandbox was named `ds9-live-sl-…` or `ds9-spike-sl-…` and
 removed by name with `ds9 rm --force`, which unlinked it. The one removed
 with `sbx rm` was unlinked by its id, and its node removed by a DS9 create
 and `rm` of the same name.
+
+## The Android T3 app over plain HTTP (2026-12-03)
+
+**Question:** does the T3 app on an Android phone pair with a sandbox's T3 over
+plain HTTP on the tailnet, as the laptop's link does since the TCP forward?
+Android blocks cleartext HTTP in apps unless the app allows it, so this needed
+a phone.
+
+**Check:** a cloud `--t3` sandbox (`ds9-spike-phone2`, removed after). In the
+sandbox, `t3 pair --label phone-android --ttl 10m`; the pairing URL
+`http://<name>.<tailnet>.ts.net/pair#token=…` was shown to Dylan as a QR and
+never printed. Tailscale on, on the phone; the T3 app's **Scan QR code**.
+
+**Result: it works.** The Android T3 app paired over plain HTTP and worked
+with the sandbox. Scanning the same QR with the phone's camera app opens the
+pairing page in the browser instead, which is not the app's flow; use the
+app's scanner.
+
+**What this means:** on Android, pairing needs no HTTPS, so no certificate
+and no Let's Encrypt limit. iOS is still unchecked (App Transport Security
+blocks plain HTTP in apps unless allowed, and its local-network exemption
+doesn't cover `.ts.net` names); `ds9 pair` stays on HTTPS until it is.
