@@ -1247,14 +1247,28 @@ itself. Once the sandbox is on the tailnet, the create:
    and saves that route as `ds9 serve` does (`http 80 3773`);
 2. waits up to 180 seconds for T3 to answer at
    `http://<name>.<tailnet>.ts.net`, asked from the laptop every half
-   second with a 2 second limit;
+   second with a 2 second limit. The laptop asks by the sandbox's address
+   on the tailnet, from the sandbox's own `tailscale status` (`curl
+   --resolve <name>.<tailnet>.ts.net:80:<address>`), so it never looks the
+   name up before MagicDNS has it: one early lookup can break the laptop's
+   name lookups for about a minute. The URL itself stays the name;
 3. links it to the laptop's T3 Code at that URL: a pairing code made in the
    sandbox goes to `t3 environment link`, with full access;
 4. adds `/home/agent/workspace` as a T3 project, when it is a checkout, and
    keeps the project id in `/home/agent/.ds9/t3.json`.
 
+Only step 3 needs steps 1 and 2. Beside them, on the laptop, the T3 server is
+started again with the Claude token (see "Claude in T3 threads"); once the
+server answers, the pairing code is made and then the project added (step
+4); and the laptop's links are listed. The link's id is read
+from what `t3 environment link` prints; when it can't be, the links are
+listed again. `ds9 link` and the sweep's renewal check that the sandbox has
+T3 and that its route is served first; a create has just done both.
+
 If a step fails, the create fails and removes the sandbox, as any failed
-create does. It prints the sandbox and its T3 address:
+create does. A pairing code made for a link that didn't happen goes with
+the sandbox; if the removal fails too, the code expires after 10 minutes.
+It prints the sandbox and its T3 address:
 
 ```
 ds9-hello-world-k3x9q  local  open
@@ -1329,7 +1343,12 @@ port.
 **In the cloud.** `ds9 create --cloud --t3 --secret github --repo
 <owner/name>` works. The kits are built into a cloud template on this
 laptop, the sandbox is made from it, and the create links it to the laptop's
-T3 Code as it does for a laptop sandbox. The first build of that kit set
+T3 Code as it does for a laptop sandbox. A cloud sandbox made from a
+template runs no kit command and has no kit files, so right after it runs,
+DS9 writes T3's settings file and starts the T3 server as a service run,
+beside the start of `tailscaled` and the workspace steps, before the tailnet
+login. Nothing runs yet in a new sandbox, so neither start checks first.
+The first build of that kit set
 takes about 90 seconds (see "Kits in the cloud"). The create attaches the
 Claude sign-in `ds9 claude store` stored, or warns that there is none (see
 "Claude in T3 threads").
@@ -1416,7 +1435,8 @@ code of the URL. The link works once and expires in 10 minutes.
 since the phone app may refuse plain HTTP. A create doesn't serve HTTPS, so
 the first `ds9 pair` of a sandbox serves T3 on 443 (`tailscale serve --bg
 --https=443 http://127.0.0.1:3773`) and waits up to 180 seconds for that URL
-to answer, which takes about 33 seconds for the certificate. It saves the
+to answer, which takes about 33 seconds for the certificate. The laptop asks
+by the sandbox's address, as a create does. It saves the
 route, so a move serves it again, and later pairs don't wait. Guest sharing
 uses the same route. Each sandbox name that serves HTTPS costs one
 certificate, and the tailnet gets 50 a week. Past that, Let's Encrypt
@@ -1733,7 +1753,8 @@ labelled `ds9 service: <layer>`: `tailscaled` for the tailnet layer, the T3
 server for the T3 layer. It starts one when a sandbox is started or arrives
 from a move, and only where the daemon is not already running. This is
 needed because a sandbox moved to the laptop runs none of its kits' startup
-commands. `ds9 runs` shows service runs. A move does not list them under
+commands. A new cloud sandbox runs none either, so its create starts both
+daemons right after the sandbox runs, without that check: nothing runs yet. `ds9 runs` shows service runs. A move does not list them under
 `interrupted`, and the sweep does not count them as a run going. A run's
 record travels with a move but its process does not, so a new run of a
 service removes the records of its runs that were lost. Its runs that exited

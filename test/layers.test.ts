@@ -171,6 +171,77 @@ test("a layer's needs are set up first, once", async () => {
   }
 });
 
+// A layer's begin starts what needs neither the workspace nor another layer, such as a daemon, right after the sandbox
+// runs. The chosen layers' begins run at once, whatever they need, and beside the workspace.
+test("each layer's begin runs right after the sandbox is made, all at once, before the workspace's first step and every created", async () => {
+  const steps: string[] = [];
+  const l = new FakeBackend("local");
+  let release!: () => void;
+  const gate = new Promise<void>(r => { release = r; });
+  const made = makeDs9({ local: l, layers: {
+    b: { begin: async box => { steps.push(`begin b ${box.info.name} after ${l.calls.at(-1)![0]}`); await gate; steps.push("begin b done"); return ["b began"]; },
+      created: async () => { steps.push("created b"); return []; } },
+    a: { needs: ["b"], begin: async () => { steps.push("begin a"); release(); return []; }, created: async () => { steps.push("created a"); return []; } },
+    c: { created: async () => { steps.push("created c"); return []; } },
+  } });
+  const box = await made.create({ where: "local", name: "ds9-a", layers: ["a", "c"] });
+  // b's begin waits on a's: they run at once. Nothing runs in the sandbox before them.
+  assert.deepEqual(steps, ["begin b ds9-a after create", "begin a", "begin b done", "created b", "created a", "created c"]);
+  assert.ok(box.warnings.includes("b began"));
+  const firstExec = l.calls.findIndex(c => c[0] === "exec");
+  assert.ok(firstExec > l.calls.findIndex(c => c[0] === "create"));
+});
+
+test("the workspace runs while a begin is under way, and a beside layer waits for every begin", async () => {
+  const l = new FakeBackend("local");
+  const steps: string[] = [];
+  let release!: () => void;
+  const gate = new Promise<void>(r => { release = r; });
+  const held = l.hold("exec", args => (args[1] as string[])[0] === "mkdir");
+  const made = makeDs9({ local: l, layers: {
+    slow: { begin: async () => { await gate; steps.push("slow begun"); return []; } },
+    net: { beside: true, begin: async () => { steps.push("net begun"); return []; }, created: async () => { steps.push("net created"); return []; } },
+  } });
+  const done = made.create({ where: "local", name: "ds9-a", layers: ["slow", "net"] });
+  await held.reached;
+  for (let i = 0; i < 5; i++) await new Promise<void>(r => setImmediate(r));
+  // mkdir is in flight while the slow begin waits, and the beside layer hasn't run.
+  assert.deepEqual(steps, ["net begun"]);
+  release();
+  for (let i = 0; i < 5; i++) await new Promise<void>(r => setImmediate(r));
+  assert.deepEqual(steps, ["net begun", "slow begun", "net created"]);
+  held.release();
+  await done;
+});
+
+test("a failed begin removes the sandbox once every begin and the workspace have ended, and names the layer", async () => {
+  const l = new FakeBackend("local");
+  const ended: string[] = [];
+  let release!: () => void;
+  const gate = new Promise<void>(r => { release = r; });
+  const made = makeDs9({ local: l, layers: {
+    slow: { begin: async () => { await gate; ended.push(`slow ended, removed: ${l.calls.some(c => c[0] === "remove")}`); return []; } },
+    bad: { begin: async () => { setImmediate(release); throw new Error("daemon broke"); }, created: async () => { ended.push("created"); return []; } },
+  } });
+  await assert.rejects(made.create({ where: "local", name: "ds9-a", layers: ["slow", "bad"] }), (e: Ds9Error) =>
+    e.step === "bad" && /daemon broke/.test(e.message) && e.leftBehind.length === 0);
+  assert.deepEqual(ended, ["slow ended, removed: false"]);
+  assert.deepEqual(l.calls.filter(c => c[0] === "remove"), [["remove", "ds9-a"]]);
+  // The workspace ran beside the begins, and ended before the removal.
+  const lastExec = l.calls.findLastIndex(c => c[0] === "exec");
+  assert.ok(lastExec >= 0 && lastExec < l.calls.findIndex(c => c[0] === "remove"));
+});
+
+test("two failed begins: the first is thrown, with what the other left behind", async () => {
+  const l = new FakeBackend("local");
+  const made = makeDs9({ local: l, layers: {
+    one: { begin: async () => { throw new Ds9Error("one", "one broke", { leftBehind: ["a key"] }); } },
+    two: { begin: async () => { await new Promise<void>(r => setImmediate(r)); throw new Ds9Error("two", "two broke", { leftBehind: ["a file"] }); } },
+  } });
+  await assert.rejects(made.create({ where: "local", name: "ds9-a", layers: ["one", "two"] }), (e: Ds9Error) =>
+    e.step === "one" && /one broke/.test(e.message) && e.leftBehind.includes("a key") && e.leftBehind.includes("a file"));
+});
+
 test("a needed layer that isn't registered refuses the create", async () => {
   const d = makeDs9({ local, layers: { t3: { needs: ["tailnet"] } } });
   await assert.rejects(d.create({ where: "local", name: "ds9-a", layers: ["t3"] }), (e: Ds9Error) =>

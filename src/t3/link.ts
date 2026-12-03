@@ -20,7 +20,7 @@ export const NO_T3_CLI = (path: string): string => `no T3 CLI at ${path}. Instal
 const NAME = /^[a-z0-9][a-z0-9-]{1,38}$/;
 const DEVICE = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,39}$/;
 const TOKEN = /^Token:\s*(\S+)/m;
-const LINK_LABEL = "hub-link";
+export const LINK_LABEL = "hub-link";
 const MINT_LIMIT_MS = 60_000;
 
 const fail = (message: string, command?: string): Ds9Error =>
@@ -91,11 +91,33 @@ export function environmentsAt(all: T3Environment[], url: string): T3Environment
   return all.filter(e => e.urls.some(u => sameHost(u, url)));
 }
 
-// Asks the URL from the laptop until it answers 200, for up to 180 seconds. The time curl takes counts.
-export async function answering(deps: Probe, url: string, timing: { limitS: number; everyMs: number } = SHORT_PROBE): Promise<void> {
+const IPV4 = /^100\.\d{1,3}\.\d{1,3}\.\d{1,3}$/;
+const IPV6 = /^[0-9a-f:]+$/i;
+
+// The sandbox's address on the tailnet, from its own `tailscale status`: IPv4 when it has one, else IPv6 in brackets as
+// curl's --resolve takes it. Undefined when it can't be read. Only for the laptop's probe: a URL keeps the name.
+export async function nodeAddress(box: Box): Promise<string | undefined> {
+  try {
+    const r = await box.exec(["tailscale", "status", "--json"]);
+    if (r.exitCode !== 0) return undefined;
+    const self: unknown = (JSON.parse(r.stdout) as Record<string, unknown> | null)?.["Self"];
+    const ips: unknown = typeof self === "object" && self !== null ? (self as Record<string, unknown>)["TailscaleIPs"] : undefined;
+    const all = Array.isArray(ips) ? ips.filter((ip): ip is string => typeof ip === "string") : [];
+    const v4 = all.find(ip => IPV4.test(ip));
+    if (v4 !== undefined) return v4;
+    const v6 = all.find(ip => ip.includes(":") && IPV6.test(ip));
+    return v6 === undefined ? undefined : `[${v6}]`;
+  } catch { return undefined; }
+}
+
+// Asks the URL from the laptop until it answers 200, for up to 180 seconds. The time curl takes counts. With `at`, the
+// sandbox's address, the URL's name is resolved to it: the laptop then never looks the name up before MagicDNS has it,
+// which can break its name lookups for about a minute. The URL asked is still the name's.
+export async function answering(deps: Probe, url: string, timing: { limitS: number; everyMs: number } = SHORT_PROBE, at?: string): Promise<void> {
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>(r => setTimeout(r, ms)));
   const now = deps.now ?? (() => new Date());
-  const argv = ["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", String(timing.limitS), `${url}/`];
+  const resolve = at === undefined ? [] : ["--resolve", `${resolvedName(url)}:${at}`];
+  const argv = ["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", String(timing.limitS), ...resolve, `${url}/`];
   const end = now().getTime() + PROBE_FOR_MS;
   for (;;) {
     let code = "";
@@ -104,6 +126,12 @@ export async function answering(deps: Probe, url: string, timing: { limitS: numb
     if (now().getTime() >= end) throw fail(`timed out after ${PROBE_FOR_MS / 1000}s waiting for T3 at ${url}`, argv.join(" "));
     await sleep(timing.everyMs);
   }
+}
+
+// "<host>:<port>" of a URL, the port the scheme's own when it has none.
+function resolvedName(url: string): string {
+  const u = new URL(url);
+  return `${u.hostname}:${u.port || (u.protocol === "https:" ? "443" : "80")}`;
 }
 
 // Serves T3's port on the route unless that route is saved already. True when it served.
@@ -142,6 +170,10 @@ const time = (e: T3Environment): number => {
   return Number.isNaN(t) ? -Infinity : t;
 };
 
+// What a create has for the link. It has just checked T3, served its route and had the URL answer, so the link
+// checks none of it again. The code was minted and the laptop's environments listed beside serve and the probe.
+export interface Prepared { url: string; code: Promise<string>; listed: Promise<T3Environment[]> }
+
 // The id of the link at the URL, the newest when there are several.
 function linkedAt(all: T3Environment[], url: string): string | undefined {
   let best: T3Environment | undefined;
@@ -153,15 +185,23 @@ function linkedAt(all: T3Environment[], url: string): string | undefined {
 // first. T3 refuses a second link to one server at another address, so a link of the sandbox at another address (https,
 // or T3's own port) is unlinked first, but only once the http URL answers. `replaced` lists those old addresses. If
 // the http link then fails, the first old address is linked back, so a failure never leaves the sandbox unlinked
-// without saying so.
-export async function link(deps: { t3: T3 } & Probe, box: Box): Promise<{ name: string; url: string; environmentId: string; replaced?: string[] }> {
+// without saying so. The environment id is read from the link's output, and listed only when it can't be.
+export async function link(deps: { t3: T3 } & Probe, box: Box, made?: Prepared): Promise<{ name: string; url: string; environmentId: string; replaced?: string[] }> {
   const name = box.info.name;
-  await timed("link ready", () => ready(box));
-  const url = await timed("link laptop url", () => workerUrl(deps.runner, name));
-  const served = await timed("link routes", () => servedT3(box, T3_ROUTE));
+  let url: string;
+  let listed: Promise<T3Environment[]>;
+  if (made === undefined) {
+    await timed("link ready", () => ready(box));
+    url = await timed("link laptop url", () => workerUrl(deps.runner, name));
+    const served = await timed("link routes", () => servedT3(box, T3_ROUTE));
+    listed = timed("link list", () => deps.t3.environments());
+    const here = address(url);
+    if (served || environmentsAt(await listed, url).some(e => !e.urls.some(u => address(u) === here))) await answering(deps, url);
+  } else {
+    ({ url, listed } = made);
+  }
   const here = address(url);
-  const old = environmentsAt(await timed("link list", () => deps.t3.environments()), url).filter(e => !e.urls.some(u => address(u) === here));
-  if (served || old.length > 0) await answering(deps, url);
+  const old = environmentsAt(await listed, url).filter(e => !e.urls.some(u => address(u) === here));
   const replaced: string[] = [];
   try {
     for (const e of old) {
@@ -176,10 +216,13 @@ export async function link(deps: { t3: T3 } & Probe, box: Box): Promise<{ name: 
       }
       replaced.push(was);
     }
-    const code = await timed("link mint code", () => mintToken(box, LINK_LABEL));
-    await timed("link call", () => deps.t3.link(url, code));
-    const environmentId = linkedAt(await timed("link list after", () => deps.t3.environments()), url);
-    if (environmentId === undefined) throw fail(`linked ${url}, but it is not in t3 environment list`);
+    const code = await (made?.code ?? timed("link mint code", () => mintToken(box, LINK_LABEL)));
+    const printed = await timed("link call", () => deps.t3.link(url, code));
+    const environmentId = printed ?? await timed("link list after", async () => {
+      const id = linkedAt(await deps.t3.environments(), url);
+      if (id === undefined) throw fail(`linked ${url}, but it is not in t3 environment list`);
+      return id;
+    });
     return { name, url, environmentId, ...(replaced.length > 0 ? { replaced } : {}) };
   } catch (e) {
     const was = replaced[0];
@@ -204,8 +247,8 @@ export async function pair(deps: Probe, box: Box, device: string): Promise<{ url
     throw fail(`443 on ${n} serves port ${held.port} (ds9 serve), and ds9 pair needs it for T3. Give it back to T3, which stops serving port ${held.port}: ds9 serve ${n} ${T3_PORT}`);
   }
   await servedT3(box, PAIR_ROUTE);
-  const base = await workerUrl(deps.runner, box.info.name, "https");
-  await answering(deps, base, CERT_PROBE);
+  const [base, at] = await Promise.all([workerUrl(deps.runner, box.info.name, "https"), nodeAddress(box)]);
+  await answering(deps, base, CERT_PROBE, at);
   const token = await mintToken(box, device);
   const url = `${base}/pair#token=${token}`;
   return { url, appLink: "t3code://pair?pairingUrl=" + encodeURIComponent(url) };

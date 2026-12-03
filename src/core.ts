@@ -34,7 +34,15 @@ export interface Layer {
   // Stored secrets of the Docker cloud account a cloud create attaches when the account has them. `missing` is the
   // warning when it hasn't. A sandbox made by the API gets only the secrets attached at create.
   secrets?: { name: string; missing: string }[];
-  created?(box: Box): Promise<string[]>;                        // the last step of create. Its strings are warnings. A throw fails the create, which removes the sandbox.
+  // The first step of create, right after the sandbox runs and beside its workspace: for what needs neither, such as a
+  // daemon. Every chosen layer's begin runs at once, whatever it needs, and the beside layers wait for them. Its strings
+  // are warnings. A throw fails the create, once the begins and the workspace have ended, which removes the sandbox.
+  // stop fires when the create no longer wants it (an interrupt, or a failed workspace step): it then starts no further
+  // call, so it outlives an interrupt by at most the call in flight.
+  begin?(box: Box, stop?: AbortSignal): Promise<string[]>;
+  // The last step of create. Its strings are warnings. A throw fails the create, which removes the sandbox. stop fires
+  // on an interrupt, and for a beside layer also once the workspace steps failed: it then starts no further wait.
+  created?(box: Box, stop?: AbortSignal): Promise<string[]>;
   // Its created step needs nothing the workspace steps make (the folder, the clone or upload, the Git identity), so it
   // runs beside them as soon as the sandbox runs. A layer that needs it, or that isn't beside, runs after both.
   beside?: boolean;
@@ -517,11 +525,20 @@ export function makeDs9(deps: Deps): Ds9 {
       const runLayer = (x: string, layer: Layer, stop?: AbortSignal): (() => Promise<string[]>) | undefined => {
         const ahead = aheads.get(x);
         if (ahead !== undefined) return () => ahead.created(sandbox, stop);
-        return layer.created === undefined ? undefined : () => layer.created!(sandbox);
+        return layer.created === undefined ? undefined : () => layer.created!.call(layer, sandbox, stop);
       };
       const besideNames = new Set<string>();
       for (const [x, layer] of chosen) if (layer.beside === true && (layer.needs ?? []).every(n => besideNames.has(n))) besideNames.add(x);
+      // Every chosen layer's begin starts now, before the workspace's first step, and the beside layers wait for them.
+      // Each gets the beside branch's signal.
+      const begins = chosen.filter(([, layer]) => layer.begin !== undefined)
+        .map(([x, layer]) => [x, timed(`${x} begin`, () => attempt(x, `${x} layer`, async () => { warnings.push(...await layer.begin!.call(layer, sandbox, besideStop.signal)); }))] as const);
+      const begun = begins.length === 0 ? undefined : timed("layers begin", async () => {
+        const failed = await settleAll(begins.map(([, p]) => p));
+        if (failed.length > 0) throw withLeft(failed[0], failed.slice(1).flatMap(f => (f instanceof Ds9Error ? f.leftBehind : [])));
+      });
       const beside = async (): Promise<void> => {
+        if (begun !== undefined) await begun;
         for (const [x, layer] of chosen) {
           const created = besideNames.has(x) ? runLayer(x, layer, besideStop.signal) : undefined;
           if (created === undefined) continue;
@@ -545,7 +562,7 @@ export function makeDs9(deps: Deps): Ds9 {
         throw new Ds9Error(first.step, first.message, { ...(first.command === undefined ? {} : { command: first.command }), leftBehind: left, cause: first.cause });
       }
       for (const [x, layer] of chosen) {
-        const created = besideNames.has(x) ? undefined : runLayer(x, layer);
+        const created = besideNames.has(x) ? undefined : runLayer(x, layer, signal);
         if (created === undefined) continue;
         await step(signal, timed(`${x} layer`, () => setUp(discard, name, x, `${x} layer`, async () => { warnings.push(...await created()); })));
       }

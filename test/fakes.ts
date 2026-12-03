@@ -113,6 +113,8 @@ export class FakeBackend implements Backend {
   files: Map<string, Uint8Array> = new Map();
   createNetwork: Network | undefined = undefined;
   execAnswers: (ExecResult | Error)[] = [];
+  // Answers an exec by its command, for steps that run at once and so in no fixed order. Undefined: the next of execAnswers.
+  execBy: ((argv: string[], opts?: ExecOptions) => ExecResult | Error | undefined) | undefined = undefined;
   ruleSet: Rules | undefined = undefined;
   secretNames?: () => Promise<string[]>; // set by a test: only the cloud's real backend has it
   closeTailnet?: (names: string[], opts?: { dryRun?: boolean }) => Promise<{ closed: string[]; failed: [string, string][] }>; // the laptop's only
@@ -167,7 +169,7 @@ export class FakeBackend implements Backend {
   async exec(name: string, argv: string[], opts?: ExecOptions): Promise<ExecResult> {
     this.note("exec", name, argv, opts);
     await this.held("exec", name, argv, opts);
-    const answer = this.execAnswers.shift();
+    const answer = this.execBy?.(argv, opts) ?? this.execAnswers.shift();
     if (answer instanceof Error) throw answer;
     return answer ?? { exitCode: 0, stdout: "", stderr: "" };
   }
@@ -184,7 +186,11 @@ export class FakeBackend implements Backend {
     if (data === undefined) throw new Error(`no such file: ${path}`);
     return data;
   }
-  async writeFile(name: string, path: string, data: Uint8Array): Promise<void> { this.note("writeFile", name, path, data); this.files.set(path, data); }
+  async writeFile(name: string, path: string, data: Uint8Array): Promise<void> {
+    this.note("writeFile", name, path, data);
+    await this.held("writeFile", name, path, data);
+    this.files.set(path, data);
+  }
   async stop(name: string): Promise<void> { this.note("stop", name); this.setStatus(name, "stopped"); }
   async start(name: string): Promise<void> { this.note("start", name); this.setStatus(name, "running"); }
   async renew(name: string, ttlMs: number): Promise<void> { this.note("renew", name, ttlMs); }

@@ -223,12 +223,10 @@ export function tailnetLayer(deps: {
     return warnings;
   }
 
-  // A sandbox made from an image runs no kit startup commands, so in the cloud the daemon is started as a run.
-  // On the laptop the kit's startup command starts it, and a second start would race it.
+  // begin has started the daemon.
   async function created(box: Box, ahead?: Early, signal?: AbortSignal): Promise<string[]> {
     knownRoutes.set(box, []); // a new sandbox has served nothing
     stopper(box.info.name, ahead, signal)();
-    if (box.info.where === "cloud") await timed("tailnet start daemon", () => ensureService(box, "tailnet", DAEMON, ["pgrep", "-x", "tailscaled"]));
     return login(box, ahead, signal);
   }
 
@@ -238,7 +236,17 @@ export function tailnetLayer(deps: {
     // The login needs nothing from the workspace, and the T3 layer, which needs the workspace, runs after it.
     beside: true,
 
-    created: box => created(box),
+    // A cloud sandbox is made from an image, which runs no kit startup commands, so in a new one nothing runs yet: the
+    // daemon is started as a run, with no check. On the laptop the kit's startup command starts it, and a second start
+    // would race it. The login, a beside layer, waits for the begins.
+    async begin(box, stop) {
+      if (box.info.where !== "cloud") return [];
+      if (stop?.aborted === true) throw new Ds9Error("tailnet", `the tailnet daemon start in ${box.info.name} was stopped`);
+      await timed("tailnet start daemon", () => startService(box, "tailnet", DAEMON));
+      return [];
+    },
+
+    created: (box, stop) => created(box, undefined, stop),
     ahead(name) {
       const work = early(name);
       return { created: (box, signal) => created(box, work, signal), drop: work.drop };
@@ -295,8 +303,14 @@ export function tailnetLayer(deps: {
 // Keeps a daemon of the sandbox going as a run. `running` exits 0 when it is already there. True when a run was started.
 export async function ensureService(box: Box, name: string, argv: string[], running: string[], env?: Record<string, string>): Promise<boolean> {
   if ((await timed(`${name} check running`, () => box.exec(running))).exitCode === 0) return false;
-  await timed(`${name} start run`, () => box.start(argv, { label: SERVICE + name, ...(env === undefined ? {} : { env }) }));
+  await startService(box, name, argv, env);
   return true;
+}
+
+// Starts a daemon of the sandbox as a run, with no check: only where it can't be running yet, since a second start
+// races the first. It runs in /, which every sandbox has: a create starts it beside the step that makes the workspace.
+export async function startService(box: Box, name: string, argv: string[], env?: Record<string, string>): Promise<void> {
+  await timed(`${name} start run`, () => box.start(argv, { label: SERVICE + name, cwd: "/", ...(env === undefined ? {} : { env }) }));
 }
 
 // Serves a loopback port of the sandbox on the tailnet, over HTTPS on 443 unless told otherwise, and saves the route so

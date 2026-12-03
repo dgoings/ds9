@@ -1246,14 +1246,14 @@ test("link gives a laptop T3 server without the Claude token the token, and pair
   t.out = ""; t.err = "";
   t.env = { ...t.env, CLAUDE_CODE_OAUTH_TOKEN: CLAUDE };
   t.ds9.startedProcs = [];
-  t.ds9.execResults = [OK, MINT, EXIT(1)];
+  t.ds9.execResults = [OK, OK, MINT, EXIT(1)];
   assert.equal(await main(["pair", "ds9-a"], t), 0);
   assert.match(t.err, /warning: T3 threads in ds9-a can't sign in to Claude: its T3 server runs without the Claude token/);
   assert.match(t.err, /ds9 stop ds9-a, then ds9 start ds9-a/);
   assert.deepEqual(t.ds9.startedProcs, []);
   t3Io();
   t.out = "";
-  t.ds9.execResults = [OK, MINT, EXIT(1)];
+  t.ds9.execResults = [OK, OK, MINT, EXIT(1)];
   assert.equal(await main(["pair", "ds9-a", "--json"], t), 0);
   assert.match(JSON.parse(t.out).warnings[0], /runs without the Claude token/);
 });
@@ -1267,16 +1267,16 @@ const APP_LINK = "t3code://pair?pairingUrl=" + encodeURIComponent(URL_TOKEN);
 const qrOf = (color: boolean): string => render(encode(new TextEncoder().encode(URL_TOKEN)), color);
 test("pair prints the URL, the app link and a QR", async () => {
   t3Io();
-  t.ds9.execResults = [OK, MINT];
+  t.ds9.execResults = [OK, OK, MINT];
   assert.equal(await main(["pair", "ds9-a"], t), 0);
   assert.equal(t.out, `Pairing URL (single use, expires in 10 minutes):\n  ${URL_TOKEN}\n\nApp link:\n  ${APP_LINK}\n\n${qrOf(false)}\n`);
-  assert.deepEqual(t.ds9.execed[1]![0], ["t3", "pair", "--label", "phone", "--ttl", "10m"]);
+  assert.deepEqual(t.ds9.execed[2]![0], ["t3", "pair", "--label", "phone", "--ttl", "10m"]);
   const first = t.out.split("\n")[6]!;
   assert.match(first, /^ +$/);
 });
 test("pair --json has a plain QR on one line of JSON", async () => {
   t3Io();
-  t.ds9.execResults = [OK, MINT];
+  t.ds9.execResults = [OK, OK, MINT];
   assert.equal(await main(["pair", "ds9-a", "--json"], t), 0);
   assert.equal(t.out.trim().includes("\n"), false);
   const data = JSON.parse(t.out);
@@ -1285,26 +1285,26 @@ test("pair --json has a plain QR on one line of JSON", async () => {
 });
 test("pair colors the QR only on a terminal", async () => {
   t3Io();
-  t.ds9.execResults = [OK, MINT];
+  t.ds9.execResults = [OK, OK, MINT];
   await main(["pair", "ds9-a"], t);
   assert.equal(t.out.includes("\x1b"), false);
   t.out = "";
   t3Io();
   t.isTTY = true;
-  t.ds9.execResults = [OK, MINT];
+  t.ds9.execResults = [OK, OK, MINT];
   await main(["pair", "ds9-a"], t);
   assert.ok(t.out.endsWith(qrOf(true) + "\n"));
   t.out = "";
   t3Io();
-  t.ds9.execResults = [OK, MINT];
+  t.ds9.execResults = [OK, OK, MINT];
   await main(["pair", "ds9-a", "--json"], t);
   assert.equal(JSON.parse(t.out).qr.includes("\x1b"), false);
 });
 test("pair --device is passed on, and a bad one is a usage error", async () => {
   t3Io();
-  t.ds9.execResults = [OK, MINT];
-  assert.equal(await main(["pair", "ds9-a", "--device", "Dylan iPad"], t), 0);
-  assert.deepEqual(t.ds9.execed[1]![0], ["t3", "pair", "--label", "Dylan iPad", "--ttl", "10m"]);
+  t.ds9.execResults = [OK, OK, MINT];
+  assert.equal(await main(["pair", "ds9-a", "--device", "Work iPad"], t), 0);
+  assert.deepEqual(t.ds9.execed[2]![0], ["t3", "pair", "--label", "Work iPad", "--ttl", "10m"]);
   t.ds9.got = [];
   assert.equal(await main(["pair", "ds9-a", "--device", "bad/name"], t), 2);
   assert.match(t.err, /not a valid device name/);
@@ -1312,7 +1312,7 @@ test("pair --device is passed on, and a bad one is a usage error", async () => {
 });
 test("the pairing token is on two lines and in the QR, nowhere else", async () => {
   const { runner } = t3Io();
-  t.ds9.execResults = [OK, MINT];
+  t.ds9.execResults = [OK, OK, MINT];
   assert.equal(await main(["pair", "ds9-a"], t), 0);
   assert.equal(t.out.split("\n").filter(l => l.includes("tok123")).length, 2);
   assert.equal(t.err, "");

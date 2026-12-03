@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { Box } from "../src/box.ts";
 import { Ds9Error } from "../src/errors.ts";
 import { T3, type T3Environment } from "../src/t3/t3.ts";
-import { answering, checkDevice, checkName, environmentsAt, hasT3, link, mintToken, NO_T3_CLI, pair, T3_PORT, workerUrl } from "../src/t3/link.ts";
+import { answering, checkDevice, checkName, environmentsAt, hasT3, link, mintToken, NO_T3_CLI, nodeAddress, pair, T3_PORT, workerUrl } from "../src/t3/link.ts";
 import type { BoxInfo, ExecResult } from "../src/types.ts";
 import { FakeBackend, FakeRunner } from "./fakes.ts";
 
@@ -241,6 +241,40 @@ test("link serves T3 on http 80 first when the route isn't saved, and waits for 
   assert.equal(runner.calls.filter(c => c.argv[0] === "curl").length, 1);
 });
 
+test("link takes the environment id from the link's own output, and lists only before it", async () => {
+  backend.execAnswers = [ok(), minted];
+  const d = deps([env("other", "2027-01-01T00:00:00Z")]);
+  const t3 = { ...d.t3, cli: CLI, link: async (url: string, code: string) => { d.calls.push(`link ${url} ${code}`); return "e-new"; } } as unknown as T3;
+  const got = await link({ t3, runner: d.runner.run }, box);
+  assert.deepEqual(got, { name: "ds9-a", url: "http://ds9-a.tail1.ts.net", environmentId: "e-new" });
+  assert.deepEqual(d.calls, ["environments", "link http://ds9-a.tail1.ts.net tok123"]);
+});
+
+// A create has just checked T3, served its route and probed it, and minted the code and listed beside the probe.
+test("a create's link skips the checks, and uses the code and the list it was given", async () => {
+  const d = deps([env("x", "2027-01-01T00:00:00Z")]);
+  const listed = d.t3.environments();
+  d.calls.length = 0;
+  const got = await link({ t3: d.t3, runner: d.runner.run }, box, { url: "http://ds9-a.tail1.ts.net", code: Promise.resolve("tok9"), listed });
+  assert.deepEqual(got, { name: "ds9-a", url: "http://ds9-a.tail1.ts.net", environmentId: "x" });
+  // No `command -v t3`, no routes read, no laptop URL, no mint, no probe: only the call, and the list after it as the fallback.
+  assert.deepEqual(argvs(), []);
+  assert.equal(backend.calls.some(c => c[0] === "readFile"), false);
+  assert.deepEqual(d.runner.calls, []);
+  assert.deepEqual(d.calls, ["link http://ds9-a.tail1.ts.net tok9", "environments"]);
+});
+
+test("a create's link still unlinks an old link at another address, and links it back on failure", async () => {
+  backend.execAnswers = [minted];
+  const d = deps([OLD]);
+  const listed = d.t3.environments();
+  d.calls.length = 0;
+  d.linkFails.set("http://ds9-a.tail1.ts.net", new Ds9Error("t3", "t3 environment link exited 1: refused"));
+  await assert.rejects(link({ t3: d.t3, runner: d.runner.run }, box, { url: "http://ds9-a.tail1.ts.net", code: Promise.resolve("tok9"), listed }),
+    (e: Ds9Error) => e.message === "t3 environment link exited 1: refused. The old link at https://ds9-a.tail1.ts.net was unlinked first, and was linked back");
+  assert.deepEqual(d.calls, ["unlink e1", "link http://ds9-a.tail1.ts.net tok9", "link https://ds9-a.tail1.ts.net tok123"]);
+});
+
 test("link links again when a link exists", async () => {
   backend.execAnswers = [ok(), minted, ok(), minted];
   const d = deps([env("e", "2026-12-01T00:00:00Z")]);
@@ -264,14 +298,60 @@ test("link refuses a stopped sandbox and one with no T3, minting nothing", async
   assert.deepEqual(d.runner.calls, []);
 });
 
+// The sandbox's own tailscale status gives its address on the tailnet. The laptop then asks the URL by that address, so
+// it never looks the name up before MagicDNS has it: one early lookup can break the laptop's name lookups for a minute.
+const NODE = ok(JSON.stringify({ BackendState: "Running", Self: { DNSName: "ds9-a.tail1.ts.net.", TailscaleIPs: ["100.101.102.103", "fd7a:115c:a1e0::1"] } }));
+
+test("nodeAddress reads the sandbox's IPv4 address from its own tailscale status, an IPv6 one in brackets without it, and none when it can't", async () => {
+  backend.execAnswers = [NODE];
+  assert.equal(await nodeAddress(box), "100.101.102.103");
+  assert.deepEqual(argvs(), [["tailscale", "status", "--json"]]);
+  backend.execAnswers = [ok(JSON.stringify({ Self: { TailscaleIPs: ["fd7a:115c:a1e0::1"] } }))];
+  assert.equal(await nodeAddress(box), "[fd7a:115c:a1e0::1]");
+  for (const bad of [ok("{}"), ok("not json"), ok(JSON.stringify({ Self: { TailscaleIPs: [] } })), ok(JSON.stringify({ Self: { TailscaleIPs: ["; rm -rf /"] } })),
+    { exitCode: 1, stdout: "", stderr: "down" }, new Error("exec broke")]) {
+    backend.execAnswers = [bad];
+    assert.equal(await nodeAddress(box), undefined);
+  }
+});
+
+test("the probe by address resolves the URL's own name to it, on the URL's port, and asks the name's URL", async () => {
+  const r = new FakeRunner([[["curl"], { stdout: "200" }], [["curl"], { stdout: "200" }]]);
+  await answering({ runner: r.run }, "http://ds9-a.tail1.ts.net", undefined, "100.101.102.103");
+  await answering({ runner: r.run }, "https://ds9-a.tail1.ts.net", { limitS: 5, everyMs: 3_000 }, "100.101.102.103");
+  assert.deepEqual(r.calls.map(c => c.argv), [
+    ["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", "2", "--resolve", "ds9-a.tail1.ts.net:80:100.101.102.103", "http://ds9-a.tail1.ts.net/"],
+    ["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", "5", "--resolve", "ds9-a.tail1.ts.net:443:100.101.102.103", "https://ds9-a.tail1.ts.net/"],
+  ]);
+});
+
+// curl takes an IPv6 address in --resolve inside brackets, as nodeAddress gives it.
+test("the probe by an IPv6 address puts the bracketed address in --resolve", async () => {
+  const r = new FakeRunner([[["curl"], { stdout: "200" }]]);
+  await answering({ runner: r.run }, "http://ds9-a.tail1.ts.net", undefined, "[fd7a:115c:a1e0::1]");
+  assert.deepEqual(r.calls.map(c => c.argv), [
+    ["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", "2", "--resolve", "ds9-a.tail1.ts.net:80:[fd7a:115c:a1e0::1]", "http://ds9-a.tail1.ts.net/"],
+  ]);
+});
+
+test("pair asks the https URL by the sandbox's address, and the URL it gives keeps the name", async () => {
+  backend.execAnswers = [ok(), NODE, minted];
+  const r = new FakeRunner([[["tailscale"], SUFFIX], [["curl"], { stdout: "200" }]]);
+  const got = await pair({ runner: r.run }, box, "p");
+  assert.equal(got.url, "https://ds9-a.tail1.ts.net/pair#token=tok123");
+  assert.deepEqual(r.calls.find(c => c.argv[0] === "curl")!.argv,
+    ["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", "5", "--resolve", "ds9-a.tail1.ts.net:443:100.101.102.103", "https://ds9-a.tail1.ts.net/"]);
+  assert.equal(/\b100\./.test(got.url + got.appLink), false);
+});
+
 test("pair returns the https URL and the encoded app link", async () => {
-  backend.execAnswers = [ok(), minted];
+  backend.execAnswers = [ok(), ok("{}"), minted];
   const r = new FakeRunner([[["tailscale"], SUFFIX], [["curl"], { stdout: "200" }]]);
   const got = await pair({ runner: r.run }, box, "My phone");
   assert.equal(got.url, "https://ds9-a.tail1.ts.net/pair#token=tok123");
   assert.equal(got.appLink, "t3code://pair?pairingUrl=" + encodeURIComponent(got.url));
   assert.equal(got.appLink, "t3code://pair?pairingUrl=https%3A%2F%2Fds9-a.tail1.ts.net%2Fpair%23token%3Dtok123");
-  assert.deepEqual(argvs()[1], ["t3", "pair", "--label", "My phone", "--ttl", "10m"]);
+  assert.deepEqual(argvs()[2], ["t3", "pair", "--label", "My phone", "--ttl", "10m"]);
   // The route is saved, so nothing is served; the https URL is still asked once.
   assert.equal(argvs().some(a => a[1] === "serve"), false);
   assert.deepEqual(r.calls.map(c => c.argv), [["tailscale", "status", "--json"], ["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", "5", "https://ds9-a.tail1.ts.net/"]]);
@@ -280,7 +360,7 @@ test("pair returns the https URL and the encoded app link", async () => {
 test("pair serves 443 once, then waits for the certificate with today's probe before it mints", async () => {
   routes("http 80 3773\n");
   const SELF = ok(JSON.stringify({ Self: { DNSName: "ds9-a.tail1.ts.net." } }));
-  backend.execAnswers = [ok(), ok(), SELF, minted];
+  backend.execAnswers = [ok(), ok(), SELF, ok("{}"), minted];
   const slept: number[] = [];
   const r = new FakeRunner([[["tailscale"], SUFFIX], [["curl"], { stdout: "000", code: 28 }], [["curl"], { stdout: "502" }], [["curl"], { stdout: "200" }]]);
   const got = await pair({ runner: r.run, sleep: async ms => { slept.push(ms); } }, box, "p");
@@ -288,6 +368,7 @@ test("pair serves 443 once, then waits for the certificate with today's probe be
   assert.deepEqual(argvs(), [
     ["sh", "-c", "command -v t3"],
     ["tailscale", "serve", "--bg", "--https=443", "http://127.0.0.1:3773"],
+    ["tailscale", "status", "--json"],
     ["tailscale", "status", "--json"],
     ["t3", "pair", "--label", "p", "--ttl", "10m"],
   ]);
@@ -357,7 +438,7 @@ test("pair checks the device label before any command", async () => {
 });
 
 test("the token is in no argv and no input", async () => {
-  backend.execAnswers = [ok(), minted];
+  backend.execAnswers = [ok(), NODE, minted];
   const r = new FakeRunner([[["tailscale"], SUFFIX], [["curl"], { stdout: "200" }]]);
   await pair({ runner: r.run }, box, "p");
   assert.equal(JSON.stringify(r.calls).includes("tok123"), false);
