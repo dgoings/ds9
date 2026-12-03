@@ -382,15 +382,19 @@ export function t3Layer(deps: {
       return warnings;
     },
 
-    // Runs for every sandbox, most with no T3, so nothing that goes wrong before a link is found is a warning.
+    // Runs for every sandbox, most with no T3, so a missing tailnet URL is no warning. A failed list is one.
     async removed(info, twin) {
       if (twin || !deps.t3.installed()) return [];
       const failed = (why: unknown, id: string): string =>
         `couldn't unlink ${info.name} from T3 (${reason(why)}). Unlink it: ${deps.t3.cli} environment unlink ${id}`;
       let url: string | undefined;
       try { url = await workerUrl(deps.runner, info.name); } catch { url = undefined; }
+      // A list that fails or times out says nothing either way. The sandbox may still have a link, and a stale link
+      // slows every later list, so that is a warning with the steps.
       let all;
-      try { all = await deps.t3.environments(); } catch { return []; }
+      try { all = await deps.t3.environments(); } catch (why) {
+        return [`couldn't check T3 for a link to ${info.name} (${reason(why)}). If it has a link, find its id with ${deps.t3.cli} environment list, then unlink it: ${deps.t3.cli} environment unlink <id>`];
+      }
       // Without the tailnet's name, a link is one whose host is this sandbox's name on some tailnet.
       const at = url !== undefined ? environmentsAt(all, url) : all.filter(e => e.urls.some(u => hostOf(u).startsWith(`${info.name}.`)));
       const warnings: string[] = [];

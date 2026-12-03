@@ -13,6 +13,14 @@ export function t3Cli(env: Record<string, string | undefined>, home: string): st
 // T3 0.1.13's line on a link: "Linked <name> (<environment id>) with full-access access, until <date>." Human-readable
 // text that a later T3 may change, so a caller that finds no id lists the environments instead.
 const LINKED = /^Linked .+ \(([A-Za-z0-9._:-]+)\) with /m;
+// T3 0.1.13's list gives each link 3 s to answer, all at once, and prints, then stays up until a connection to a link
+// that doesn't answer gives up, about 10 s from its start. So the list is taken once it is whole, and the CLI is stopped.
+// The bound is for a list that never prints. With 3 stopped links it still printed at 3.2 s, so 30 s leaves plenty of
+// room. A list that hits it is code 124, and environments() throws: a create's link step fails, and `ds9 rm` warns.
+const LIST_LIMIT_MS = 30_000;
+const wholeList = (stdout: string): boolean => {
+  try { return Array.isArray(JSON.parse(stdout)); } catch { return false; }
+};
 
 // The T3 Code CLI on the laptop.
 export class T3 {
@@ -47,7 +55,7 @@ export class T3 {
 
   async environments(): Promise<T3Environment[]> {
     const argv = [this.cli, "environment", "list", "--json"];
-    const r = await this.runner(argv);
+    const r = await this.runner(argv, { doneWhen: wholeList, timeoutMs: LIST_LIMIT_MS });
     if (r.code !== 0) {
       throw new Ds9Error("t3", `t3 environment list exited ${r.code}: ${(r.stderr.trim() !== "" ? r.stderr : r.stdout).trim().slice(-2000)}`, { command: argv.join(" ") });
     }

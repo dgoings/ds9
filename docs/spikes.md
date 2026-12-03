@@ -3764,3 +3764,83 @@ separate matter for `src/t3/`.
 Removed by name with `ds9 rm --force`: `ds9-live-sc-obj` and the four timing
 sandboxes `ds9-live-sc-m1`, `ds9-live-sc-n1`, `ds9-live-sc-m2` and
 `ds9-live-sc-n2`. `ds9 rm` unlinked the T3 ones.
+
+## The laptop's `t3 environment list` stalls for 10.75 s (2026-12-03)
+
+Story DS9-01M8YH9M2954AYGH7R6D8DQ103. T3 0.1.13 on the laptop, branch
+`ds9/t3-stall` (from `ds9/speed-t3`). Laptop sandboxes only.
+
+**The cause: a link whose sandbox is stopped.** Timed with plain
+`t3 environment list`, with and without `--json`:
+
+| Links on the laptop | List time |
+| --- | --- |
+| none | 0.22–0.25 s |
+| one or two that answer, also while a `create --t3` links beside it (120 lists) | 0.23–0.38 s |
+| one to a stopped laptop sandbox (`ds9 stop`) | 10.75–10.77 s, every time (10 lists) |
+| three to stopped laptop sandboxes | printed at 3.23–3.24 s, exit at 10.75–10.77 s (3 lists) |
+| one to a sandbox removed with `sbx rm`, outside DS9 | printed at 3.22–3.23 s, exit at 10.74–10.76 s (3 lists) |
+
+- **T3 prints the list after 3.2 s and exits at 10.76 s.** T3's list asks
+  each link whether it answers, and gives that 3 s (`LIST_PROBE_TIMEOUT`
+  in its installed code). Then the process stays up until its unanswered
+  connection to the stopped node gives up. The node's name still resolves
+  (an offline node stays on the tailnet), and a connection to it gets no
+  answer. Exiting about 10.5 s after the check starts fits Node's 10 s
+  connect timeout. That part is inferred, not proved.
+- **So it is not several agents linking at once.** Any link that doesn't
+  answer slows every list on the laptop: a stopped `--t3` sandbox (stopping
+  keeps its link), one mid-move or mid-start, or another agent's. During
+  this work another agent's link went unreachable for a while, and a plain
+  list took 10.75 s.
+- **T3 checks its links all at once, not in turn.** Three stopped links
+  print at the same 3.2 s as one.
+- **A sandbox removed outside DS9 is the same as a stopped one.** `sbx rm`
+  leaves the node on the tailnet, offline, and the link stays. Only DS9's
+  `rm` unlinks it and removes the node.
+- **Stopping T3 once it has printed is safe.** The list's one write (a
+  link's label) happens before it prints. SIGTERM then ends it in 10–20 ms
+  (exit 130), and no process is left.
+
+**The fix in DS9.** `T3.environments()` takes the list as soon as the
+output is a whole JSON list, then stops the CLI. The runner got a
+`doneWhen` check for that. A command that exits within 0.2 s of a whole
+list keeps its own exit code; one that stays up is taken as done (code 0)
+and stopped: SIGTERM, then SIGKILL 2 s later if it is still up. The list
+is also bounded at 30 s, for one that never prints. Since T3 checks links
+all at once, a real list prints well inside that. Every list DS9 runs
+gains: a create's, `ds9 link`, `ds9 rm` and the hourly sweep.
+
+A list that hits the bound is code 124 and fails. In a create that fails
+the link step, and so the create. In `ds9 rm` the sandbox is still
+removed, with a warning that names the manual steps: `t3 environment
+list`, then `t3 environment unlink <id>`.
+
+`DS9_TIMING=1 ./bin/ds9 create --t3` on the laptop:
+
+| Run | Unanswering link | `t3 list` | `t3 link` | `t3 layer` | create |
+| --- | --- | --- | --- | --- | --- |
+| before | none | 0.25 s | 0.89 s | 3.69 s | 17.2 s |
+| before | my stopped sandbox | 10.78 s | 9.10 s | 11.32 s | 21.8 s |
+| after | my stopped sandbox | 3.25 s | 1.19 s | 3.88 s | 14.3 s |
+| after | another agent's | 3.25 s | 1.56 s | 3.79 s | 14.4 s |
+
+The list runs beside `serve` and the probe (2.2–2.9 s together), so after
+the fix an unanswering link adds about 0.1–0.5 s to the T3 layer, against
+about 7.5 s before. The create totals also vary by 2–3 s in the steps
+before T3.
+
+**What DS9 can't fix.** T3 still waits its 3 s for each link that doesn't
+answer before it prints, and the list has no flag to skip the check. DS9
+needs only the ids and URLs, not whether each answers. Asking T3 for a list
+without the check would take that 3 s off too.
+
+Not changed: the sweep lists once per running sandbox each hour, so an
+unanswering link costs it up to 3.3 s per sandbox. A create still waits
+for its list before the link call, since the list finds an old link to
+unlink first.
+
+Cleanup: every sandbox was named `ds9-live-sl-…` or `ds9-spike-sl-…` and
+removed by name with `ds9 rm --force`, which unlinked it. The one removed
+with `sbx rm` was unlinked by its id, and its node removed by a DS9 create
+and `rm` of the same name.

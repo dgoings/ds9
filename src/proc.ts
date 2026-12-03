@@ -1,9 +1,16 @@
 import { spawn } from "node:child_process";
 import { Ds9Error } from "./errors.ts";
 
-export interface ProcOptions { input?: string | Uint8Array; cwd?: string; env?: Record<string, string>; timeoutMs?: number }
+// `doneWhen`: the command has said all it has to once its stdout so far passes. It then gets DONE_GRACE_MS to exit by
+// itself, and its own exit code counts if it does. If it doesn't, it is taken as done with code 0, and stopped: for a
+// command that answers, then stays up waiting on something else. Such a command's exit code is never seen.
+export interface ProcOptions { input?: string | Uint8Array; cwd?: string; env?: Record<string, string>; timeoutMs?: number; doneWhen?: (stdout: string) => boolean }
 export interface RunResult { code: number; stdout: string; stderr: string }
 export type Runner = (argv: string[], opts?: ProcOptions) => Promise<RunResult>;
+
+const DONE_GRACE_MS = 200;
+// A command is stopped with SIGTERM, then SIGKILL if it is still up this long after.
+const KILL_GRACE_MS = 2_000;
 
 export const spawnRunner: Runner = (argv, opts = {}) =>
   new Promise((resolve, reject) => {
@@ -15,27 +22,52 @@ export const spawnRunner: Runner = (argv, opts = {}) =>
     });
     const out: Buffer[] = [];
     const err: Buffer[] = [];
+    const stdout = (): string => Buffer.concat(out).toString("utf8");
+    const stderr = (): string => Buffer.concat(err).toString("utf8");
     let timedOut = false;
+    let settled = false;
     let timer: NodeJS.Timeout | undefined;
+    let grace: NodeJS.Timeout | undefined;
+    let kill: NodeJS.Timeout | undefined;
+    // SIGTERM, then SIGKILL if the command is still up KILL_GRACE_MS later. That timer never keeps this process up.
+    const stop = (): void => {
+      child.kill("SIGTERM");
+      kill = setTimeout(() => child.kill("SIGKILL"), KILL_GRACE_MS);
+      kill.unref();
+    };
     if (opts.timeoutMs !== undefined) {
-      timer = setTimeout(() => { timedOut = true; child.kill("SIGKILL"); }, opts.timeoutMs);
+      timer = setTimeout(() => { timedOut = true; stop(); }, opts.timeoutMs);
     }
-    child.stdout.on("data", (d: Buffer) => out.push(d));
+    let done = false;
+    child.stdout.on("data", (d: Buffer) => {
+      out.push(d);
+      if (done || opts.doneWhen === undefined) return;
+      if (!opts.doneWhen(stdout())) return;
+      done = true;
+      clearTimeout(timer);
+      grace = setTimeout(() => {
+        settled = true;
+        resolve({ code: 0, stdout: stdout(), stderr: stderr() });
+        stop();
+      }, DONE_GRACE_MS);
+    });
     child.stderr.on("data", (d: Buffer) => err.push(d));
     child.stdin.on("error", () => {}); // the child may exit before reading its input
     child.on("error", (e) => {
-      clearTimeout(timer);
+      clearTimeout(timer); clearTimeout(grace);
+      settled = true;
       reject(new Ds9Error("spawn", `could not start ${program}: ${e.message}`, { command: argv.join(" "), cause: e }));
     });
     child.on("close", (code) => {
-      clearTimeout(timer);
-      const stdout = Buffer.concat(out).toString("utf8");
-      let stderr = Buffer.concat(err).toString("utf8");
+      clearTimeout(timer); clearTimeout(grace); clearTimeout(kill);
+      if (settled) return;
+      settled = true;
+      let text = stderr();
       if (timedOut) {
-        stderr += `${stderr && !stderr.endsWith("\n") ? "\n" : ""}timed out after ${opts.timeoutMs! / 1000}s`;
-        resolve({ code: 124, stdout, stderr });
+        text += `${text && !text.endsWith("\n") ? "\n" : ""}timed out after ${opts.timeoutMs! / 1000}s`;
+        resolve({ code: 124, stdout: stdout(), stderr: text });
       } else {
-        resolve({ code: code ?? 1, stdout, stderr });
+        resolve({ code: code ?? 1, stdout: stdout(), stderr: text });
       }
     });
     if (opts.input !== undefined) child.stdin.end(opts.input);
