@@ -1137,8 +1137,35 @@ T3: http://ds9-hello-world-k3x9q.tail1234.ts.net
 ```
 
 ```json
-{"name":"ds9-hello-world-k3x9q","where":"local","network":"open","warnings":[],"url":"http://ds9-hello-world-k3x9q.tail1234.ts.net"}
+{"name":"ds9-hello-world-k3x9q","where":"local","network":"open","warnings":[],"url":"http://ds9-hello-world-k3x9q.tail1234.ts.net","environmentId":"<uuid>","projectId":"<uuid>"}
 ```
+
+`environmentId` is the sandbox's link in the laptop's T3, and `projectId` is
+the T3 project of `/home/agent/workspace`. A T3 thread on the laptop starts a
+thread in the sandbox with them: `delegate_task` with `target:
+{environmentId, projectId}`. It needs them from DS9, because the laptop's
+T3 labels a cloud sandbox's link with its `sbx` id, not its name. A sandbox
+with no checkout has no project, so `projectId` is left out. If the create
+can't tell the environment id, it is left out with a warning. The ids are
+only in `--json`. To get both later, for an older sandbox or a lost
+output, run `ds9 link <box> --json`.
+
+From a terminal, the sandbox's own T3 CLI starts a thread, and needs only
+the name:
+
+```fish
+ds9 exec ds9-hello-world-k3x9q -- t3 thread start --title "Fix the tests" --wait --json /home/agent/workspace "Fix the failing tests"
+ds9 exec ds9-hello-world-k3x9q -- t3 thread send --wait --json <threadId> "Now push it"
+```
+
+Without `--wait` it prints the thread id and returns. Such a thread runs in
+full access. A thread on the laptop in auto mode can read it, but can't
+settle it. T3's CLI (0.1.13) has no command to settle a thread either:
+`t3 thread` only lists, starts, sends to and shows. So a thread started
+from a terminal stays, `completed`, until the sandbox is removed. The
+laptop's `t3 thread` can't start a thread in a linked
+sandbox. See `docs/spikes.md`, "A T3 thread in a linked sandbox, and the
+sidebar".
 
 **Why plain HTTP.** An HTTPS link waits about 33 seconds for a Let's
 Encrypt certificate on every create. Inside the tailnet, WireGuard already
@@ -1225,9 +1252,11 @@ do loses the token"); a problem there is a warning (`"warnings"` in
 Linked ds9-hello-world-k3x9q to T3 as <environmentId>.
 ```
 
-With `--json`: `{"name":"...","url":"http://...","environmentId":"..."}`,
+With `--json`: `{"name":"...","url":"http://...","environmentId":"...","projectId":"..."}`,
 and `"replaced":["https://..."]` when it unlinked a link of the sandbox at
-another address first (see "A sandbox linked over HTTPS").
+another address first (see "A sandbox linked over HTTPS"). The two ids are
+what a T3 thread names the sandbox by (see `ds9 create --t3`). `projectId`
+is left out when the sandbox has no checkout.
 A stopped sandbox is refused with `<box> is stopped. Start it first: ds9
 start <box> --local` (or `--cloud`). One without T3 is refused with `<box>
 has no T3 server. Make one with ds9 create --t3`.

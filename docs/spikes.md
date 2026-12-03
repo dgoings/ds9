@@ -3174,3 +3174,182 @@ hours in between, so use doesn't change it. The record keeps it, to notice a
 store from another laptop.
 
 Removed: `ds9-live-clock`, by name. `ds9 ls` showed no `ds9-live-` sandbox.
+
+## A T3 thread in a linked sandbox, and the sidebar (2026-12-03)
+
+Workbook task: "Spike: start a T3 thread in a linked sandbox and see it in
+the T3 sidebar". The first pass (12-02) stopped because threads in a sandbox
+couldn't sign in to Claude. With the sign-in merged, both sides now offer
+Claude to `delegate_task` (`canRunChildTask` true).
+
+### Setup
+
+- The caller was a T3 thread on the laptop, in auto mode, T3 0.1.13 on both
+  sides.
+- `ds9-spike-sbloc`: `ds9 create --t3 --repo octocat/Hello-World` on the
+  laptop, 21 s.
+- `ds9-spike-sbcld`: the same with `--cloud`, 37 s, with the stored
+  `ds9-claude` sign-in.
+- Every thread got "Reply with the single word: pong", then "Reply with:
+  pong again", on Claude Haiku 5.5 at low effort.
+- "The sidebar" here is what the laptop's T3 server reports: its thread
+  list and search, which the sidebar renders. Nobody looked at the window.
+
+### 1. Does the thread show in the laptop's sidebar?
+
+**The laptop's T3 server doesn't list them. Whether the app's sidebar does
+is not known until the check below.** The sidebar is drawn by the desktop
+app, which already handles linked environments (the card's link names one),
+and nobody looked at the window. What the server reports:
+
+- `t3_thread_list` on the laptop, all projects with subagents, didn't list
+  it while it ran or after. `t3_thread_search` for its title found nothing.
+- The sandbox's own list had it, with `delegatedFrom` naming the laptop
+  thread that started it. A delegated thread arrives settled there.
+- The calling thread on the laptop got a **subagent item** in its timeline,
+  titled as the delegation, with the status and the reply ("pong"), and a
+  `t3-thread://v2/<sandbox environment>/<thread>` link. The follow-up got a
+  second such item. So the server shows the work as a sub-agent card inside
+  the calling thread.
+- The laptop's server doesn't list a thread started with the sandbox's CLI.
+  Only a read of that environment finds it.
+
+Laptop and cloud behaved the same. Live status: `delegate_task` returned
+`running`, and the item turned `completed` with the reply. A pong takes 2 s,
+so a read in between never caught it running.
+
+Whether the app itself shows linked environments' threads, or opens the
+card's link, can only be seen in the window. See "A check for Dylan".
+
+### 2. Which ways start a thread?
+
+| Way | From | Worked |
+| --- | --- | --- |
+| `delegate_task`, `target: {environmentId, projectId}` | a laptop T3 thread | yes, laptop and cloud, about 2 s |
+| `ds9 exec <box> -- t3 thread start [--title T] [--provider claudeAgent --model M] [--wait --json] /home/agent/workspace "<message>"` | a plain terminal | yes, laptop and cloud, 2.7 s with `--wait` |
+| the laptop's `t3 thread start` | a plain terminal | no: it has no environment flag, so it only reaches the laptop's own T3 |
+
+The sandbox's CLI needs no `--base-dir`, and takes the project as its path.
+Without `--wait` it prints the thread id and returns.
+
+### 3. What does the caller need?
+
+- **From a terminal: only the sandbox's name.** The project is
+  `/home/agent/workspace`.
+- **From a T3 thread: the environment id and the project id.** The laptop's
+  `t3_environment_links` shows a laptop sandbox's link by its name, but a
+  cloud sandbox's by its `sbx` id (`sbx-001m…`). So a thread can't find a
+  cloud sandbox by name. `t3_project_list` on the environment gives the
+  project, but needs the environment first.
+
+So `ds9 create --t3 --json` now prints `environmentId` and `projectId` (this
+branch). The environment id is the one the create's link found, by the
+sandbox's URL in `t3 environment list --json`, so there is no second list.
+If it is missing, the create warns. The project comes from
+`/home/agent/.ds9/t3.json`. `ds9 link --json` gives both too, for a sandbox
+made before this or a lost output. A sandbox with no checkout has no project, as
+the first pass found, so `projectId` is left out. Checked live on two laptop
+sandboxes, with and without a checkout: the ids matched the laptop's links
+and the sandbox's project list.
+
+An unlink (`t3 environment unlink`) and a new `ds9 link` kept the
+environment id: it is the sandbox server's own id.
+
+### 4. With the laptop closed
+
+Not tested with the laptop closed. What was tested:
+
+- A thread started in the cloud sandbox with the CLI, without `--wait`,
+  so nothing watched it. It finished in 1.5 s, and the laptop read it back
+  later.
+- The laptop's link to the cloud sandbox was removed (`t3 environment
+  unlink`). A thread started in the sandbox then still ran and replied.
+  After `ds9 link`, 5 s, the laptop listed it under the same environment id.
+
+So a cloud thread of a few seconds doesn't need the laptop's T3: the server
+is in the sandbox, and Claude signs in through Docker's proxy. The laptop's
+T3 kept running in these tests; an unlink is not the laptop being away. Not
+tested: the laptop asleep or closed; a thread of several minutes; whether
+the cloud sandbox's time limit or idle stop ends a thread while no laptop
+renews it; whether the calling thread gets its completion when the child
+ends while the laptop is away; whether the sidebar catches up.
+
+### 5. Results and follow-ups
+
+Yes, from both sides:
+
+- The result came back as a completion notification ("pong"), and
+  `task_status` gave it as `summary`.
+- `t3_thread_send` to the finished thread ran a second turn in the same
+  thread ("pong again"). Unlike 2026-11-01, it now returns a task id and
+  sends a completion notification.
+- From a terminal, `t3 thread send --wait --json` gives the reply.
+
+One limit: a thread the CLI starts runs in full access. The laptop thread,
+in auto mode, could read it but not settle it
+(`runtime_mode_escalation_denied`). Sending to it was not tried.
+
+### A check for Dylan (2 minutes)
+
+1. `ds9 create --t3 --repo octocat/Hello-World --json`. Keep the name,
+   `environmentId` and `projectId`.
+2. In a T3 thread on the laptop: "Delegate 'Reply with the single word:
+   pong' to environment `<environmentId>`, project `<projectId>`."
+3. Look at the sidebar. Is there a new thread, under any project or
+   environment? Then look in the calling thread: is there a sub-agent card,
+   and does a click open the sandbox's thread, with its messages?
+4. In a terminal: `ds9 exec <name> -- t3 thread start --title "terminal
+   pong" /home/agent/workspace "Reply with the single word: pong"`. Does it
+   show anywhere in the app?
+5. `ds9 rm --force <name>`.
+
+If a new thread shows in the sidebar, nothing is blocked. If not, but the
+card opens the thread, the app reaches linked environments, and the gap is
+only the sidebar. If nothing opens it, the app shows these threads nowhere.
+
+### Decision
+
+- **A thread is started with `delegate_task`, `target: {environmentId,
+  projectId}`,** from a T3 thread. From a terminal it is `ds9 exec <box> --
+  t3 thread start … /home/agent/workspace "<message>"`, and `t3 thread
+  send` for a follow-up.
+- **`ds9 create --t3 --json` prints `environmentId` and `projectId`**
+  (done on this branch). The terminal route needs only the name.
+- **The laptop's T3 server doesn't list these threads. Whether the app's
+  sidebar does is not known until the check above.** The server shows a
+  delegated thread only as a sub-agent card in the thread that started it,
+  and doesn't list a terminal-started one. If the check finds no thread in
+  the sidebar, that blocks "watch sandbox work in the sidebar" as asked. Per
+  the story, stop here and ask Dylan before building the other stories in
+  this group.
+- **Other ways into the sidebar, for Dylan to choose from.** None was tried.
+  - A wrapper thread on the laptop (not tried). An ordinary laptop T3 thread
+    whose only job is `delegate_task` to the sandbox. That thread is in the
+    sidebar today, with its title and status, and holds the sub-agent card
+    that links to the sandbox's thread. It needs no new T3 feature, so it is
+    the obvious stopgap. `ds9` itself could start it.
+  - Adding the sandbox to the desktop app over plain HTTP (not tried).
+    `docs/usage.md` says plain HTTP doesn't affect the desktop app's link,
+    so the app can likely reach the sandbox's tailnet URL directly. Then the
+    HTTPS timeout on new sandboxes doesn't block this route, as it does
+    `ds9 pair`.
+  - A laptop project that runs in a linked environment (not tried). Check
+    whether T3 supports one. If it does, its threads are laptop sidebar
+    threads.
+  - Asking T3 upstream (not tried) for a sidebar that merges the threads of
+    linked environments. `delegatedFrom` and the v2 thread links already
+    exist.
+- Not covered: Dylan's 12-02 comment, how a phone's T3 app (not its
+  browser) pairs from a link sent in a chat.
+
+### Cleanup
+
+Removed by name: `ds9-spike-sbloc`, `ds9-spike-sbcld`, and two sandboxes
+made to check the ids, `ds9-spike-sbids` and `ds9-spike-sbnorepo`. `ds9 rm`
+unlinked them. The one link removed by hand (the cloud sandbox's, for the
+test above) was linked again by `ds9 link`, then removed by `ds9 rm`. `ds9
+ls` and the laptop's links showed none of them after. The delegated threads
+settled themselves. The four CLI-started threads ended `completed` and went
+with their sandboxes, unsettled. That departs from the brief, which said to
+settle every thread. The laptop's thread was refused, and T3's CLI (0.1.13)
+has no command to settle a thread, so the sandbox's CLI couldn't either.
