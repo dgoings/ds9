@@ -2473,3 +2473,21 @@ for a missing one. If it answers with another error, the create fails as
 before.
 
 Nothing was made, so nothing was removed. No template was removed.
+
+### The record, live
+
+`DS9_TIMING=1 ds9 create --cloud --t3`, on the branch `ds9/template-record`.
+
+| Run | Template | Kit template step | T3 HTTPS wait | create |
+|---|---|---|---|---|
+| 1, `ds9-live-tr1` | not in the record: built (sbx's cache), recorded | 9.0 s | 40.5 s | 76.1 s |
+| 2, `ds9-live-tr1` again | from the record | none (record read: 8 ms) | 49.1 s | 76.5 s |
+| 3, `ds9-live-tr2` | from the record | none (4 ms) | 33.3 s | 61.0 s |
+| 4, `ds9-live-tr3` | the record pointed at a made-up id | refused in 0.2 s, built again 10.2 s, recorded, created | 35.1 s | 72.7 s |
+
+Up to the T3 layer, run 2 took 17.2 s against run 1's 25.9 s: the 9 s
+build step is gone. Its total didn't drop because the certificate wait
+grew by 8.6 s. That run reused the name just removed, which may have slowed
+the laptop's lookup (see "The certificate wait"); not checked. Run 4 put
+the same template back in the record. All four sandboxes were removed by
+name.
