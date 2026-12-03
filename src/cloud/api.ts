@@ -26,7 +26,7 @@ export interface CloudApi {
   stop(id: string): Promise<void>; // resolves when stopped
   start(id: string): Promise<void>; // resolves when running, rejects if it ends in another state
   renew(id: string, timeoutMs: number): Promise<void>;
-  remove(id: string): Promise<void>; // resolves when gone
+  remove(id: string, opts?: { wait?: boolean }): Promise<void>; // resolves when gone. wait: false resolves once the deletion is accepted
   networkMode(id: string): Promise<string>; // "allowAll" or "denyAll"
   policyLog(id: string): Promise<{ resource: string; decision: string; count: number; reason?: string }[]>;
   secrets(): Promise<CloudSecret[]>;

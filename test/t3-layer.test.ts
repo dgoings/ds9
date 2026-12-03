@@ -28,7 +28,6 @@ const ADDED = ok(`Added project ${ID} (ds9) at /home/agent/workspace.\n`);
 const env = (id: string, url: string, expiresAt: string) => ({ environmentId: id, urls: [url], expiresAt });
 const CURL = ["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", "2", `${URL_A}/`];
 const ROUTES = "/home/agent/.ds9/tailnet-serve";
-const SAVE_ROUTES = ["sh", "-c", `mkdir -p /home/agent/.ds9 && cat > ${ROUTES}.tmp && mv ${ROUTES}.tmp ${ROUTES}`];
 const ANSWERS = ["curl", "-s", "-o", "/dev/null", "--max-time", "3", "http://127.0.0.1:3773/"];
 const THREADS = ["t3", "thread", "list", "--project", ID, "--json"];
 const fixture = JSON.parse(readFileSync(new URL("./fixtures/t3_thread_list.json", import.meta.url), "utf8"))[0];
@@ -79,13 +78,12 @@ const LINK: [string[], Partial<RunResult>][] = [
 
 test("created serves the port on http 80, waits for 200, links, and adds the project", async () => {
   const { runner, layer } = setup([[["curl"], { stdout: "200" }], ...LINK]);
-  backend.execAnswers = [ok(), ok(), SELF, ok(), MINTED, ok(), ok("git@github.com:o/my-repo.git\n"), ADDED, ok()];
+  backend.execAnswers = [ok(), SELF, ok(), MINTED, ok(), ok("git@github.com:o/my-repo.git\n"), ADDED, ok()];
   assert.deepEqual(await layer.created!(box), []);
   // The caller names the sandbox by the link's id: it is kept on the box, so the caller lists no environments again.
   assert.equal(box.t3Environment, "e1");
   assert.deepEqual(argvs(), [
     ["tailscale", "serve", "--bg", "--http=80", "http://127.0.0.1:3773"],
-    SAVE_ROUTES,
     ["tailscale", "status", "--json"],
     ["sh", "-c", "command -v t3"],
     ["t3", "pair", "--label", "hub-link", "--ttl", "10m"],
@@ -108,14 +106,14 @@ test("created serves the port on http 80, waits for 200, links, and adds the pro
 
 test("created titles the project with the sandbox's name when the clone has no origin", async () => {
   const { layer } = setup([[["curl"], { stdout: "200" }], ...LINK]);
-  backend.execAnswers = [ok(), ok(), SELF, ok(), MINTED, ok(), no("no origin"), ADDED, ok()];
+  backend.execAnswers = [ok(), SELF, ok(), MINTED, ok(), no("no origin"), ADDED, ok()];
   await layer.created!(box);
-  assert.deepEqual(argvs()[7], ["t3", "project", "add", "--base-dir", "/home/agent/.t3", "--title", "ds9-a", "/home/agent/workspace"]);
+  assert.deepEqual(argvs()[6], ["t3", "project", "add", "--base-dir", "/home/agent/.t3", "--title", "ds9-a", "/home/agent/workspace"]);
 });
 
 test("created waits through 000 and 502 until 200", async () => {
   const { runner, layer } = setup([[["curl"], { stdout: "000", code: 28 }], [["curl"], { stdout: "502" }], [["curl"], { stdout: "200" }], ...LINK]);
-  backend.execAnswers = [ok(), ok(), SELF, ok(), MINTED, no()];
+  backend.execAnswers = [ok(), SELF, ok(), MINTED, no()];
   await layer.created!(box);
   assert.equal(runner.calls.filter(c => c.argv[0] === "curl").length, 3);
   assert.deepEqual(slept, [500, 500]);
@@ -123,7 +121,7 @@ test("created waits through 000 and 502 until 200", async () => {
 
 test("created gives up after 180 seconds", async () => {
   const { runner, layer } = setup();
-  backend.execAnswers = [ok(), ok(), SELF];
+  backend.execAnswers = [ok(), SELF];
   await assert.rejects(layer.created!(box), (e: Ds9Error) =>
     e.step === "t3" && e.message === `timed out after 180s waiting for T3 at ${URL_A}`);
   assert.equal(slept.reduce((a, b) => a + b, 0), 180_000);
@@ -133,7 +131,7 @@ test("created gives up after 180 seconds", async () => {
 
 test("created counts the time curl takes toward the 180 seconds", async () => {
   const { runner, layer } = setup([], 2_000);
-  backend.execAnswers = [ok(), ok(), SELF];
+  backend.execAnswers = [ok(), SELF];
   await assert.rejects(layer.created!(box), (e: Ds9Error) =>
     e.step === "t3" && e.message === `timed out after 180s waiting for T3 at ${URL_A}`);
   // 2.5 s a round (2 s curl, 0.5 s sleep): the 73rd curl ends at 182 s.
@@ -143,7 +141,7 @@ test("created counts the time curl takes toward the 180 seconds", async () => {
 
 test("created adds no project when the workspace is not a checkout", async () => {
   const { layer } = setup([[["curl"], { stdout: "200" }], ...LINK]);
-  backend.execAnswers = [ok(), ok(), SELF, ok(), MINTED, no()];
+  backend.execAnswers = [ok(), SELF, ok(), MINTED, no()];
   assert.deepEqual(await layer.created!(box), []);
   assert.deepEqual(argvs().at(-1), ["test", "-e", "/home/agent/workspace/.git"]);
 });
@@ -151,14 +149,14 @@ test("created adds no project when the workspace is not a checkout", async () =>
 test("created does not add the project twice", async () => {
   withProject();
   const { layer } = setup([[["curl"], { stdout: "200" }], ...LINK]);
-  backend.execAnswers = [ok(), ok(), SELF, ok(), MINTED, ok()];
+  backend.execAnswers = [ok(), SELF, ok(), MINTED, ok()];
   assert.deepEqual(await layer.created!(box), []);
   assert.equal(argvs().some(a => a[1] === "project"), false);
 });
 
 test("created fails when the project id can't be read", async () => {
   const { layer } = setup([[["curl"], { stdout: "200" }], ...LINK]);
-  backend.execAnswers = [ok(), ok(), SELF, ok(), MINTED, ok(), ok("https://github.com/o/r\n"), ok("something else\n")];
+  backend.execAnswers = [ok(), SELF, ok(), MINTED, ok(), ok("https://github.com/o/r\n"), ok("something else\n")];
   await assert.rejects(layer.created!(box), (e: Ds9Error) => e.step === "t3" && e.message === "could not read the project id from t3 project add");
   assert.equal(argvs().some(a => a[0] === "sh" && String(a[2]).includes("t3.json")), false);
 });
@@ -211,10 +209,10 @@ test("moved messages only fresh, unarchived threads", async () => {
 test("moved serves T3 on http 80 when only the old https route is saved, then waits for the http URL", async () => {
   backend.files.set(ROUTES, new TextEncoder().encode("3773\n"));
   const { runner, layer } = setup([[["tailscale"], SUFFIX], [["curl"], { stdout: "200" }]]);
-  backend.execAnswers = [ok(), ok(), ok(), ok(), SELF];
+  backend.execAnswers = [ok(), ok(), ok(), SELF];
   assert.deepEqual(await layer.moved!(box), []);
-  assert.deepEqual(argvs().slice(0, 5), [["sh", "-c", "command -v t3"], ANSWERS, ["tailscale", "serve", "--bg", "--http=80", "http://127.0.0.1:3773"], SAVE_ROUTES, ["tailscale", "status", "--json"]]);
-  assert.equal((execs()[3]![3] as ExecOptions).input, "https 443 3773\nhttp 80 3773\n");
+  assert.deepEqual(argvs().slice(0, 4), [["sh", "-c", "command -v t3"], ANSWERS, ["tailscale", "serve", "--bg", "--http=80", "http://127.0.0.1:3773"], ["tailscale", "status", "--json"]]);
+  assert.equal(new TextDecoder().decode(backend.files.get(ROUTES)), "https 443 3773\nhttp 80 3773\n");
   assert.deepEqual(runner.calls.map(c => c.argv), [["tailscale", "status", "--json"], CURL]);
 });
 
@@ -523,7 +521,7 @@ const toCloud = () => {
 test("created in the cloud writes the settings when they are missing, and starts the server before serve", async () => {
   toCloud();
   const { layer } = setup([[["curl"], { stdout: "200" }], ...LINK]);
-  backend.execAnswers = [ok(), no(), ok(), ok(), SELF, ok(), MINTED, ok(), ok("git@github.com:o/my-repo.git\n"), ADDED, ok()];
+  backend.execAnswers = [ok(), no(), ok(), SELF, ok(), MINTED, ok(), ok("git@github.com:o/my-repo.git\n"), ADDED, ok()];
   await layer.created!(box);
   const all = argvs();
   assert.deepEqual(all.slice(0, 2), [SETTINGS, ANSWERS]);
@@ -535,7 +533,7 @@ test("created in the cloud writes the settings when they are missing, and starts
 test("created in the cloud keeps settings that are there", async () => {
   toCloud();
   const { layer } = setup([[["curl"], { stdout: "200" }], ...LINK]);
-  backend.execAnswers = [ok(), ok(), ok(), ok(), SELF, ok(), MINTED, ok(), ok("git@github.com:o/my-repo.git\n"), ADDED, ok()];
+  backend.execAnswers = [ok(), ok(), ok(), SELF, ok(), MINTED, ok(), ok("git@github.com:o/my-repo.git\n"), ADDED, ok()];
   await layer.created!(box);
   assert.deepEqual(argvs()[0], SETTINGS);
   assert.equal(argvs()[0]!.some(a => a.includes(T3_SETTINGS_FILE) && a !== T3_SETTINGS_FILE), false);
@@ -551,7 +549,7 @@ test("a failed settings write in the cloud is a t3 error", async () => {
 
 test("created on the laptop writes no settings and starts no server", async () => {
   const { layer } = setup([[["curl"], { stdout: "200" }], ...LINK]);
-  backend.execAnswers = [ok(), ok(), SELF, ok(), MINTED, ok(), ok("git@github.com:o/my-repo.git\n"), ADDED, ok()];
+  backend.execAnswers = [ok(), SELF, ok(), MINTED, ok(), ok("git@github.com:o/my-repo.git\n"), ADDED, ok()];
   await layer.created!(box);
   assert.equal(argvs().some(a => a[0] === "sh" && a[3] === "sh" && a[4] === T3_SETTINGS_FILE), false);
   assert.equal(argvs().some(a => a.join(" ") === ANSWERS.join(" ")), false);
@@ -580,7 +578,7 @@ const CONFIRMED = [ok(), exit(0)];
 
 test("created on the laptop restarts the server the kit started without the token, with it in the environment", async () => {
   const { runner, layer } = setup([[["curl"], { stdout: "200" }], ...LINK], undefined, async () => TOKEN);
-  backend.execAnswers = [exit(1), ok(), ...CONFIRMED, ok(), ok(), SELF, ok(), MINTED, ok(), ok("git@github.com:o/my-repo.git\n"), ADDED, ok()];
+  backend.execAnswers = [exit(1), ok(), ...CONFIRMED, ok(), SELF, ok(), MINTED, ok(), ok("git@github.com:o/my-repo.git\n"), ADDED, ok()];
   assert.deepEqual(await layer.created!(box), []);
   assert.deepEqual(argvs().slice(0, 4), [HAS, STOP, ANSWERS, HAS]);
   assert.deepEqual(starts, [withToken]);
@@ -593,14 +591,14 @@ test("created on the laptop restarts the server the kit started without the toke
 
 test("a server that holds the token is left alone, and with none running one is started", async () => {
   let { layer } = setup([[["curl"], { stdout: "200" }], ...LINK], undefined, async () => TOKEN);
-  backend.execAnswers = [exit(0), ok(), ok(), SELF, ok(), MINTED, ok(), ok(""), ADDED, ok()];
+  backend.execAnswers = [exit(0), ok(), SELF, ok(), MINTED, ok(), ok(""), ADDED, ok()];
   await layer.created!(box);
   assert.deepEqual(starts, []);
   assert.equal(argvs().some(a => a.join(" ") === STOP.join(" ")), false);
 
   backend.calls.length = 0;
   ({ layer } = setup([[["curl"], { stdout: "200" }], ...LINK], undefined, async () => TOKEN));
-  backend.execAnswers = [exit(2), ...CONFIRMED, ok(), ok(), SELF, ok(), MINTED, ok(), ok(""), ADDED, ok()];
+  backend.execAnswers = [exit(2), ...CONFIRMED, ok(), SELF, ok(), MINTED, ok(), ok(""), ADDED, ok()];
   assert.deepEqual(await layer.created!(box), []);
   assert.deepEqual(starts, [withToken]);
   assert.equal(argvs().some(a => a.join(" ") === STOP.join(" ")), false);
@@ -630,7 +628,7 @@ test("a server DS9 started that doesn't answer in 30 seconds is a warning", asyn
 
 test("with no Claude token on the laptop the create goes on, and warns that threads can't sign in", async () => {
   const { layer } = setup([[["curl"], { stdout: "200" }], ...LINK], undefined, async () => undefined);
-  backend.execAnswers = [ok(), ok(), SELF, ok(), MINTED, ok(), ok(""), ADDED, ok()];
+  backend.execAnswers = [ok(), SELF, ok(), MINTED, ok(), ok(""), ADDED, ok()];
   const warnings = await layer.created!(box);
   assert.equal(warnings.length, 1);
   assert.match(warnings[0]!, /T3 threads in ds9-a can't sign in to Claude/);
@@ -667,7 +665,7 @@ test("a server that won't take the token is a warning on start", async () => {
 
 test("a server that won't stop on a laptop create is a warning, and the create goes on", async () => {
   const { layer } = setup([[["curl"], { stdout: "200" }], ...LINK], undefined, async () => TOKEN);
-  backend.execAnswers = [exit(1), no("busy"), ok(), ok(), SELF, ok(), MINTED, ok(), ok(""), ADDED, ok()];
+  backend.execAnswers = [exit(1), no("busy"), ok(), SELF, ok(), MINTED, ok(), ok(""), ADDED, ok()];
   const warnings = await layer.created!(box);
   assert.equal(warnings.length, 1);
   assert.match(warnings[0]!, /could not stop the T3 server in ds9-a/);
@@ -798,7 +796,7 @@ test("in the cloud the T3 server never gets the token, and the token is not even
   let read = 0;
   const token = async () => { read++; return TOKEN; };
   let { layer } = setup([[["curl"], { stdout: "200" }], ...LINK], undefined, token);
-  backend.execAnswers = [ok(), no(), ok(), ok(), SELF, ok(), MINTED, ok(), ok(""), ADDED, ok()];
+  backend.execAnswers = [ok(), no(), ok(), SELF, ok(), MINTED, ok(), ok(""), ADDED, ok()];
   await layer.created!(box);
   ({ layer } = setup([], undefined, token));
   backend.execAnswers = [ok(), no()];

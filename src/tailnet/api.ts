@@ -8,6 +8,8 @@ const KEY_SHAPE = /tskey-[A-Za-z0-9_-]+/g;
 
 export interface TailscaleCredentials { id: string; secret: string }
 export interface TailnetNode { id: string; hostname: string; name: string }
+// id: what deleteKey takes. Missing only when the answer had none.
+export interface MintedKey { key: string; id?: string }
 
 interface Device { id?: unknown; hostname?: unknown; name?: unknown; tags?: unknown }
 
@@ -26,13 +28,20 @@ export class TailscaleApi {
   }
 
   // One use, good for 10 minutes, already approved, tagged tag:sbx.
-  async mintKey(): Promise<string> {
+  async mintKey(): Promise<MintedKey> {
     const path = "/api/v2/tailnet/-/keys";
     const body = { capabilities: { devices: { create: { reusable: false, ephemeral: false, preauthorized: true, tags: [TAG] } } }, expirySeconds: 600 };
     const answer = await this.call("POST", path, { body: JSON.stringify(body), type: "application/json" }, [200]);
-    const key = (await this.json(answer, "POST", path))["key"];
+    const parsed = await this.json(answer, "POST", path);
+    const key = parsed["key"];
+    const id = parsed["id"];
     if (typeof key !== "string" || key === "") throw this.fail(`POST ${path} answered ${answer.status} with no key`);
-    return key;
+    return typeof id === "string" && id !== "" ? { key, id } : { key };
+  }
+
+  // Deletes a key, used or not. One already gone counts as deleted.
+  async deleteKey(id: string): Promise<void> {
+    await this.call("DELETE", `/api/v2/tailnet/-/keys/${encodeURIComponent(id)}`, undefined, [200, 204, 404]);
   }
 
   // The tag:sbx devices whose hostname is this host, in any case. The name is not matched: a second node of the host gets a
