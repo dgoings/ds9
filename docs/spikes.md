@@ -2786,3 +2786,264 @@ after. Links: the two made by hand (to `ds9-spike-http1` and
 `ds9-spike-p80`) were unlinked by id. `ds9 rm` unlinked the rest. The
 laptop's T3 had no link after. The throwaway CAs' private keys were
 deleted; nothing was installed or trusted outside the scratch folder.
+
+## A `--t3` create on the http link (2026-12-03)
+
+For the story "Spike: time a --t3 create on the http link, and find what
+slows tailscale up and the link". Branch `ds9/t3-timing`, from main
+68488f7. `sbx` 0.54.1, Tailscale 1.104.4 in the sandbox and 1.104.2 on the
+laptop, T3 0.1.13. Every sandbox was named `ds9-spike-…`.
+
+The branch adds finer timing lines, which stay: `serve` writes one for
+reading the saved routes, the serve call, saving the routes and the status;
+a daemon start writes one for its check and one for its run; `link` writes
+one for each of its seven parts. The unit suite passes with and without
+`DS9_TIMING=1` (897 pass, 0 fail, 30 skipped). Two spike-only switches were
+tried and taken out again (see "Each idea").
+
+### Totals
+
+The `create` timing line. Wall clock adds about 0.3 s.
+
+| Create | Run 1 | Run 2 | Run 3 |
+|---|---|---|---|
+| `--t3`, laptop | 43.8 s (kit image rebuilt) | 17.8 s | 16.3 s |
+| `--cloud --t3`, template in the record | 33.8 s | 33.0 s | 30.6 s |
+
+Laptop run 1 rebuilt the kit image once (`sbx create` 30.4 s), since main's
+kits had changed. Without that, a laptop `--t3` create takes 16–18 s and a
+cloud one 31–34 s. Before the http link they took about 47 s and 55–75 s.
+
+### The steps on the laptop
+
+| Step | Run 1 | Run 2 | Run 3 |
+|---|---|---|---|
+| name check (list local + cloud) | 1.1 s | 0.9 s | 0.5 s |
+| `sbx create` with the kits, network rules | 30.9 s | 4.1 s | 3.8 s |
+| `mkdir`, Git identity | 0.4 s | 0.7 s | 0.3 s |
+| tailnet: wait for `tailscaled`, free the old node, mint a key | 0.9 s | 0.9 s | 1.0 s |
+| **tailnet: `tailscale up`** | **6.8 s** | **6.2 s** | **6.8 s** |
+| T3: `tailscale serve` | 1.1 s | 1.5 s | 0.9 s |
+| T3: wait for http 200 | 0.3 s | 0.6 s | 0.4 s |
+| **T3: link** | **2.1 s** | **2.9 s** | **2.5 s** |
+| T3: `t3 project add` | 0.1 s | 0.1 s | 0.1 s |
+| **create** | **43.8 s** | **17.8 s** | **16.3 s** |
+
+### The steps in the cloud
+
+| Step | Run 1 | Run 2 | Run 3 |
+|---|---|---|---|
+| name check (list local + cloud) | 0.7 s | 1.5 s | 0.7 s |
+| the sandbox made (API create, running, network mode) | 3.8 s | 4.1 s | 4.2 s |
+| `mkdir` of the workspace | 1.4 s | 1.4 s | 1.1 s |
+| Git identity | 1.9 s | 1.9 s | 1.8 s |
+| tailnet: start `tailscaled` (check 0.6 s, run 2.1 s in run 3) | 2.8 s | 2.3 s | 2.7 s |
+| tailnet: wait for it, free the old node, mint a key | 1.4 s | 1.0 s | 1.1 s |
+| **tailnet: `tailscale up`** | **7.3 s** | **7.4 s** | **6.3 s** |
+| T3: write settings | 1.7 s | 1.7 s | 1.3 s |
+| T3: start the server (check 0.9 s, run 2.0 s in run 3) | 3.5 s | 3.0 s | 3.0 s |
+| T3: `tailscale serve` | 3.5 s | 3.5 s | 3.1 s |
+| T3: wait for http 200 | 0.7 s | 0.4 s | 0.4 s |
+| **T3: link** | **4.3 s** | **4.2 s** | **4.5 s** |
+| T3: `t3 project add` | 0.6 s | 0.6 s | 0.6 s |
+| **create** | **33.8 s** | **33.0 s** | **30.6 s** |
+
+In run 3, `serve` split into reading the saved routes 0.87 s (there are
+none, so a failed read and a `test -e`), the serve call 0.45 s, saving the
+routes 1.29 s (on stdin, so through `sbx --cloud exec`) and the status
+0.47 s.
+
+### Why `tailscale up` takes 6–7 s
+
+**It waits for netcheck, which waits on UDP the sandbox blocks.** From the
+tailscaled log of each create (whole seconds):
+
+| | Laptop 1 | Laptop 2 | Cloud 1 | Cloud 2 |
+|---|---|---|---|---|
+| login starts | 0 | 0 | 0 | 0 |
+| registered with control (Starting) | 1 | 2 | 1 | 2 |
+| netcheck gives up on UDP | 4 | 5 | 4 | 5 |
+| home DERP chosen | 6 | 6 | 5 | 6 |
+| Running (`up` returns) | 7 | 6 | 5 | 6 |
+
+- **Login and the netmap take 1–2 s.** The key is accepted at once
+  (`machineAuthorized=true`, no auth URL).
+- **Then 4 s of netcheck.** `tailscale up` waits for the state Running,
+  which needs a home DERP, which needs a netcheck report. The STUN probes
+  (UDP 3478) get no answer: the sandbox's proxy refuses them, and `ds9`
+  lists them as refused. netcheck waits about 3 s for them, then measures
+  the DERP regions over HTTPS through the proxy (about 1 s), then connects
+  to the closest.
+- **In the cloud the exec adds about 1.3 s** around the 5–6 s: the key goes
+  on stdin, so through `sbx --cloud exec`, and the script ends with a
+  `tailscale status`.
+
+**What didn't help, or wasn't the cause:**
+
+- **Starting `tailscaled` earlier.** On the laptop the kit starts it with
+  the sandbox; DS9 waits 0.14–0.25 s for it. netcheck only runs once logged
+  in, so an earlier daemon gains nothing more.
+- **Knobs.** No `TS_DEBUG_…` variable in `tailscaled` skips the STUN wait.
+  `TS_DEBUG_ALWAYS_USE_DERP=1`, tried by restarting `tailscaled` in a
+  sandbox, reached Running in 5.6 s against 6.1 s without it (n=1). A
+  tailnet DERP map without STUN might, but that is a tailnet policy change
+  for every device, not tried.
+- **`--timeout`.** It only bounds the wait and turns a slow login into a
+  failure. Not tried in a create.
+- **The key.** Freeing the old node and minting the key take 0.6–0.9 s.
+  They need only the name, so they could run during `sbx create` or the API
+  create. Not tried; about 0.7 s.
+
+**A restart with a saved netmap is Running at once.** `tailscaled` 1.104
+keeps the netmap on disk. Restarted with it, the node was Running 0.26 s
+after the daemon started. So a stopped and started sandbox doesn't pay the
+netcheck wait; a new node always does.
+
+**The hang to the 120 s limit did not come back** in 10 logins.
+
+**A certificate is still fetched.** With only `http 80` served,
+`tailscaled` still asks Let's Encrypt for the node's certificate in the
+background: it had one 34 s after the serve. It doesn't slow the create.
+It means one certificate a create, as before, and a `ds9 pair` more than
+about 35 s after the create probably doesn't wait. That last part was not
+checked.
+
+### Why the link takes 2–3 s, and 4–5 s in the cloud
+
+| Part | Laptop (3 runs) | Cloud (3 runs) |
+|---|---|---|
+| ready: `command -v t3` in the sandbox | 0.14–0.34 s | 0.44–0.62 s |
+| the laptop's `tailscale status` | 0.07 s | 0.08–0.10 s |
+| read the saved routes | 0.13–0.17 s | 0.33–0.45 s |
+| `t3 environment list` on the laptop | 0.23–0.75 s | 0.25–0.43 s |
+| mint a code: `t3 pair` in the sandbox | 0.48–0.55 s | 1.42–1.99 s |
+| the call: `t3 environment link` on the laptop | 0.53–1.12 s | 0.79–0.89 s |
+| `t3 environment list` again | 0.33–0.35 s | 0.42–0.51 s |
+
+- **The laptop's T3 CLI starts in 0.17 s** (`--version`, five runs). A list
+  with no links took 0.22–0.25 s on its own. So of the three laptop calls,
+  0.5 s is starting the CLI. The call itself, less that start, is
+  0.4–0.9 s: the pairing exchange over the tailnet and T3's side of it.
+- **In a cloud sandbox the T3 CLI takes 0.7 s to start.** `t3 --version`
+  took 0.71–0.75 s there and `t3 pair` 0.78–0.81 s. The rest of the 1.4–2.0 s
+  mint is the exec.
+- **The second list can go.** `t3 environment link` prints `Linked <name>
+  (<environment id>) with full-access access, until <date>.` DS9 lists
+  again only to find that id: 0.33–0.51 s.
+- **Ready and the routes can be skipped in a create.** The layer has just
+  checked T3 and served the route. 0.3–1.1 s.
+- **The mint and the list don't need each other,** nor the probe. Run
+  beside `serve` and the probe, the mint costs nothing in the cloud, where
+  `serve` takes 3 s.
+- **No cheaper call.** The call is the pairing itself. `--from` links
+  several at once, which a create doesn't need.
+
+### Anything else above 1 s
+
+Not covered by the four speed stories:
+
+- **Starting the two daemons in the cloud: 5–6 s.** Each is a check (0.6–0.9 s)
+  and a run start (2.0–2.1 s). A run start is at least four round trips:
+  make the run folder, write its record, spawn, and ask its state. On a new
+  sandbox nothing is running, so both checks can go (about 1.5 s), and the
+  T3 server's run can start beside `tailscaled`'s (about 2 s).
+- **`serve` in the cloud: 3.1–3.5 s.** On a new sandbox there are no routes
+  to read (0.87 s), and the routes can be written with the file API instead
+  of stdin through `sbx --cloud exec` (1.29 s, likely 0.3–0.5 s by the
+  API). About 1.5 s; 0.3–0.5 s on the laptop.
+- **The key on stdin in the cloud: about 1.3 s.** Written through the file
+  API to a 0600 file and passed by path, it would skip `sbx --cloud exec`.
+  The key would sit on disk a moment longer than today's temp file. Not
+  tried.
+- **A changed kit image: about 27 s once** per laptop per kit change
+  (`sbx create` 30.4 s). Known from the speed spike.
+- **The cloud listing in the name check: 0.4–1.4 s** on every create,
+  laptop ones too. In parallel with the local listing it saves only the
+  local one (0.1–0.3 s).
+
+The rest above 1 s is in the stories: the cloud `mkdir` (1.1–1.4 s), the Git
+identity (1.8–1.9 s) and the T3 settings (1.3–1.7 s).
+
+### Each idea
+
+**Return from the login once the node is registered: tried, about 1.5–3.5 s
+in the cloud, little on the laptop.** A spike-only switch ran the kit's
+login with `tailscale up` in the background and returned as soon as the
+state was Starting or Running. `tailscaled` carries on to Running alone.
+
+| | Laptop E1 | Laptop E2 | Cloud E1 | Cloud E2 |
+|---|---|---|---|---|
+| tailnet login | 2.0 s | 1.8 s | 3.2 s | 3.1 s |
+| T3 settings, server, `serve` | 0.7 s | 0.8 s | 8.9 s | 8.8 s |
+| wait for http 200 | 5.3 s | 5.3 s | 0.6 s | 0.8 s |
+| **create** | **15.9 s** | **16.4 s** | **30.1 s** | **31.3 s** |
+
+On the laptop the probe takes up the wait: the laptop reached T3 about
+5 s after the login returned, and nothing else was left to run. Login,
+serve and probe took 7.9–8.0 s against 8.1–8.3 s. In the cloud, login to
+the end of the probe took 12.7 s in both runs, against 14.1–16.7 s. The
+totals vary by more than that, so the gain is n=2 and rough. `serve` took
+about 1 s longer while the node was still Starting; not checked why. A
+login that registers but never reaches Running would then surface as the
+probe's 180 s timeout, so the story must check `tailscaled`'s state when
+the probe fails.
+
+**Print what the link prints: tried.** A spike-only switch printed `t3
+environment link`'s stdout (the code scrubbed), which gave the line above.
+
+### Recommendation
+
+Ranked by gain for the work. Together, an estimate, not measured: a cloud
+`--t3` create from 31–34 s to about 20–22 s, a laptop one from 16–18 s to
+about 14 s. On the laptop, `sbx create` (3–4 s) and the tailnet's 6–7 s
+until the laptop reaches the node are most of what is left.
+
+1. **Cheaper link in a create (new story).** In a create, skip `ready` and
+   the routes (the layer just did both). Mint the code beside `serve` and
+   the probe, and run the laptop's list beside them too. Read the
+   environment id from `t3 environment link`'s output, and list only when
+   it can't be read. About 1 s on the laptop (2.1–2.9 s to 1.2–1.5 s) and
+   2.5–3 s in the cloud (4.2–4.5 s to about 1.5 s). `ds9 link` and upkeep
+   keep today's checks.
+2. **Start a new cloud sandbox's daemons with fewer round trips (new
+   story).** On a new sandbox, skip both "already running" checks, and
+   start the T3 server's run beside `tailscaled`'s, right after the
+   sandbox runs. About 3.5 s in the cloud. Could share a story with item 3.
+3. **`serve` without the read and the stdin write (add to "Fewer round
+   trips for a create's small steps").** On a new sandbox, don't read the
+   saved routes; write them with the file API, not on stdin. About 1.5 s in
+   the cloud, 0.3–0.5 s on the laptop. That story's other items stand:
+   the Git identity (1.8–1.9 s in the cloud now) and the T3 settings
+   (1.3–1.7 s).
+4. **Return from the login once registered (fold into "Probe T3's http
+   link by the node's IP, and add the project while it waits").** That
+   story's reordering saves little today: the probe already answers in
+   0.3–0.7 s, because the node is Running before `serve`. It pays only
+   with this early return, measured at about 1.5–3.5 s in the cloud (n=2).
+   And the by-IP probe matters more with it: the probe would then ask for
+   the name before the laptop has the node, which is when an early lookup
+   can break the laptop's resolver for about a minute. Change its estimate
+   to "about 2–3 s in the cloud, with the early login; little on the
+   laptop".
+5. **Log into the tailnet while the workspace is set up (story stands).**
+   Its 3 s estimate holds for the cloud (`mkdir` and identity 2.9–3.3 s);
+   on the laptop it is 0.3–0.7 s. Add to it: free the old node and mint
+   the key during the sandbox create (about 0.7 s).
+6. **Find a cloud sandbox once per create (story stands, estimate up).**
+   A cloud `--t3` create now makes about 30 calls into the sandbox (the
+   run starts, `serve` and the link added some) against 19 counted on
+   2026-12-02. So it should save more than its 5 s. Not measured; the story
+   should count again.
+
+Not recommended: `tailscaled` knobs, an earlier daemon on the laptop, and
+`--timeout` (see "Why `tailscale up` takes 6–7 s").
+
+### Cleanup
+
+Sandboxes made and removed by name with `ds9 rm --force`: `ds9-spike-l1`,
+`ds9-spike-l2`, `ds9-spike-l3`, `ds9-spike-c1`, `ds9-spike-c2`,
+`ds9-spike-c3`, `ds9-spike-e1` (twice: the first try of the switch failed
+at the login and the create removed it), `ds9-spike-e2`, `ds9-spike-ce1`
+and `ds9-spike-ce2`. `ds9 ls` showed none of them after. No link was made
+by hand; `ds9 rm` unlinked the rest, and the laptop's T3 had no link after.
+No template was built or removed.
