@@ -1157,6 +1157,31 @@ is gone. When the other side can't be listed, the create warns that the name
 was only checked on one side, and a sandbox of that name there would lose its
 node.
 
+**From one sandbox to another.** Docker's proxy refuses the tailnet (see
+"The network"), so a sandbox goes there through its own node. `tailscaled`
+is an HTTP and SOCKS5 proxy on `127.0.0.1:1055`, in the sandbox only:
+
+```
+curl --proxy http://127.0.0.1:1055 http://<other-sandbox>/
+```
+
+What goes through it is the sandbox's `tag:sbx` node, so the tailnet
+policy decides. With the policy in `docs/setup.md` step 7, that is another
+sandbox's 80 and 443, and nothing else: not its other ports, and not your
+devices. An `https://` URL goes the same way, through a tunnel:
+
+```
+curl --proxy socks5h://127.0.0.1:1055 https://<other-sandbox>.<tailnet>.ts.net/
+```
+
+The sandbox sets both `http_proxy` and `HTTP_PROXY` (and the https ones) to
+Docker's proxy, and curl reads the lowercase ones, so to point a program at
+the node for one command, set all four:
+`http_proxy=http://127.0.0.1:1055 https_proxy=http://127.0.0.1:1055 HTTP_PROXY=http://127.0.0.1:1055 HTTPS_PROXY=http://127.0.0.1:1055 <cmd>`.
+That sends all of its traffic through the node, so it reaches only the
+tailnet. `tailscale nc <host> 80` works too, but it closes the connection
+when its input ends, so keep the input open until the reply comes.
+
 `ds9 serve <box> <port> [--cloud]` serves that port of the sandbox over
 HTTPS on the tailnet (`tailscale serve --bg --https=443
 http://127.0.0.1:<port>`), and prints the URL:
@@ -1596,6 +1621,14 @@ The usual way to a tight list is to start open, then restrict:
 
 DS9 never turns a file from inside a sandbox into network rules. A clone's
 project file is read from GitHub, not from the sandbox.
+
+**The tailnet is closed through Docker's proxy.** On the laptop that proxy
+would reach the tailnet as the laptop: every device, on every port. So DS9
+adds a deny to every laptop sandbox it makes, open or restricted:
+`**.ts.net`, `100.64.0.0/10` and `fd7a:115c:a1e0::/48`. A deny beats any
+allow, so `ds9 net allow` can't open these. A move to the laptop adds the
+deny again. A sandbox on the tailnet reaches it through its own node (see
+`ds9 create --tailnet`).
 
 ## The project file
 

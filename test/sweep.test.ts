@@ -531,3 +531,38 @@ test("a service run is not activity: with nothing else going, an idle sandbox is
   const s = state({ local: [local("ds9-a-aaaaa", "running", 5)], activity: { "ds9-a-aaaaa": { running: false } } });
   assert.deepEqual(planSweep(s, now).actions, [{ kind: "stop", name: "ds9-a-aaaaa", where: "local", reason: "idle 5h (limit 4h)" }]);
 });
+
+// The tailnet deny on laptop sandboxes that lack it: one check for all of them.
+type CloseTailnet = (names: string[], opts: { dryRun: boolean }) => Promise<{ closed: string[]; failed: [string, string][] }>;
+const closing = (fn: CloseTailnet) => makeSweeper({ ds9: w.ds9, runner: w.runner, home, now: () => now, closeTailnet: fn });
+
+test("the sweep closes the tailnet to every laptop sandbox of DS9's that lacks the deny, with one check", async () => {
+  w.local = [local(NAME, "running", 0.5), local("ds9-b-bbbbb", "stopped", 1), local("other-c", "running", 0.5)];
+  w.cloud = [cloudBox("ds9-d-ddddd", "running", { made: 1, expires: 5 })];
+  const seen: [string[], boolean][] = [];
+  const r = await closing(async (names, o) => { seen.push([names, o.dryRun]); return { closed: ["ds9-b-bbbbb"], failed: [] }; })();
+  assert.deepEqual(seen, [[[NAME, "ds9-b-bbbbb"], false]]);
+  assert.deepEqual(r.actions, [{ kind: "upkeep", name: "ds9-b-bbbbb", where: "local", reason: "closed the tailnet to it through Docker's proxy", done: true }]);
+  assert.deepEqual(r.warnings, []);
+});
+test("a dry sweep only says which laptop sandboxes the tailnet is open to", async () => {
+  w.local = [local(NAME, "running", 0.5)];
+  const seen: boolean[] = [];
+  const r = await closing(async (names, o) => { seen.push(o.dryRun); return { closed: names, failed: [] }; })({ dryRun: true });
+  assert.deepEqual(seen, [true]);
+  assert.deepEqual(r.actions, [{ kind: "upkeep", name: NAME, where: "local", reason: "the tailnet is open to it through Docker's proxy" }]);
+});
+test("a deny that fails, or rules that can't be read, are warnings and the sweep goes on", async () => {
+  w.local = [local(NAME, "running", 0.5), local("ds9-b-bbbbb", "stopped", 100)];
+  let r = await closing(async () => ({ closed: [], failed: [[NAME, "sbx: 500"]] }))();
+  assert.deepEqual(r.warnings, [`${NAME}: could not close the tailnet to it: sbx: 500`]);
+  assert.deepEqual(r.actions.map(a => [a.kind, a.name, a.done]), [["remove", "ds9-b-bbbbb", true]]);
+  w.local = [local(NAME, "running", 0.5)];
+  r = await closing(async () => { throw new Error("daemon down"); })();
+  assert.deepEqual(r.warnings, ["could not read the laptop's network rules (daemon down), so the tailnet deny was not checked"]);
+});
+test("with no laptop sandboxes the tailnet check is not run", async () => {
+  let ran = false;
+  await closing(async () => { ran = true; return { closed: [], failed: [] }; })();
+  assert.equal(ran, false);
+});

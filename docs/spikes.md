@@ -3514,3 +3514,125 @@ settled themselves. The four CLI-started threads ended `completed` and went
 with their sandboxes, unsettled. That departs from the brief, which said to
 settle every thread. The laptop's thread was refused, and T3's CLI (0.1.13)
 has no command to settle a thread, so the sandbox's CLI couldn't either.
+
+## A laptop sandbox on the tailnet through Docker's proxy (2026-12-03)
+
+Story DS9-01M8YK2PE4A6KEG15TFJYMQZT5. Two laptop sandboxes on the tailnet,
+A and B (`--tailnet`, sbx 0.54.1, Tailscale 1.104.4), under the policy in
+`docs/setup.md` step 7. In B, 3773 and 3000 answered on loopback, and the
+tailnet forwarded 80 to 3773 and 443 to 3000. Names and addresses below are
+`<tailnet>`, `100.x.y.z` and `tailxxxxxx`.
+
+### 1. Docker's proxy reaches the tailnet as the laptop
+
+From A with plain `curl -m 5`, through Docker's proxy:
+
+- B's name on 80, 3773 and 3000, and B's address: 200 on every port.
+- B's short MagicDNS name (`http://<B>:3773/`): 200. The proxy runs on the
+  laptop and resolves with the laptop's search domain.
+- The laptop's own tailnet address on 3773, where the laptop's T3 server
+  listens on every interface: 200. A closed port there gave 502, so the
+  proxy did connect.
+- Skipping the proxy (`--noproxy '*'`) gave the same: 200 from the laptop.
+  Docker's intercept on the direct path is the laptop too.
+
+So a laptop sandbox reached every device on the tailnet as a member, past
+the `tag:sbx` rules. No other device was touched.
+
+### 2. What `sbx policy` can deny
+
+`sbx policy deny network` takes exact names, `*.` and `**.` wildcards, IPs
+and CIDR prefixes, IPv6 too, with an optional port. A rule is global by
+default; `--sandbox` scopes it to one sandbox. A deny beats an allow, `**`
+included. A direct connection to a name is also checked against CIDR rules
+for the address it resolves to.
+
+A deny scoped to A, `**.ts.net,100.64.0.0/10,fd7a:115c:a1e0::/48`, turned
+every check above into 403 from the proxy, the short name too. The direct
+path ended with an empty reply (curl exit 52). A public name that resolves
+into 100.64.0.0/10 (`100.100.100.100.nip.io`) was refused too, so a DNS
+trick doesn't get past the CIDR rule. `*.ts.net` alone would not do: a
+node's name is two labels under `ts.net`.
+
+What DS9 needs still works with the deny in place. Tailscale's control plane
+(`controlplane.tailscale.com`) and DERP (`derpN.tailscale.com`) are not under
+`ts.net` and not in 100.64.0.0/10: A logged in and pinged B over DERP. A
+`--t3` sandbox made with the deny was linked as usual, and its proxy log had
+no hit on the deny. The T3 link, pairing and `ds9 serve` come in to the
+node; they don't go out through the proxy.
+
+No global rule was needed. DS9 now adds the deny to every laptop sandbox it
+makes, open or restricted, before any allow. A move to the laptop adds it
+again, even when the rules couldn't be read.
+
+### 3. One sandbox to another, through its own node
+
+`tailscale nc` returned nothing because it ends the connection when its
+stdin ends. `printf 'GET / ...' | tailscale nc <B> 80` sends the request
+and closes before the reply comes back over DERP (77 ms and more here).
+With stdin held open, `(printf ...; sleep 4) | tailscale nc <B> 80` got
+B's 200. On 3773, 3000 and the laptop it got nothing: the policy drops
+them, with no error.
+
+For ordinary HTTP clients, tailscaled can be a proxy itself:
+`--outbound-http-proxy-listen=127.0.0.1:1055 --socks5-server=127.0.0.1:1055`
+(one port serves both). From A, with the deny in place:
+
+| Through A's own node (`--proxy http://127.0.0.1:1055`, or `socks5h://`) | Result |
+| --- | --- |
+| B's name on 80, B's short name, B's address | 200 |
+| B's name on 443 (a TCP forward, so plain http) | 200 |
+| B's name on 3773 and 3000 | nothing (curl timeout) |
+| The laptop on 3773 | nothing (curl timeout) |
+
+Short names resolve there, though the node runs with `--accept-dns=false`.
+DS9's `ds9-tailscaled` now starts tailscaled with both flags, on loopback
+only, and the kit's agent context says how to use it. A sandbox made before
+this change keeps the old script, which the kit image copied in when it was
+built: a restart runs it again, and a move runs the sandbox from a template
+of its own files. Such a sandbox has no node proxy until it is made again.
+
+### 4. A cloud sandbox
+
+Not checked. Creating a cloud sandbox for the check was refused by the
+agent's permission check, so this needs a person or a run with that
+permission. Expected: Docker's cloud proxy can't resolve a `ts.net` name,
+which only MagicDNS answers, nor route to 100.64.0.0/10. The cloud side is
+unchanged until that is checked.
+
+### Review fixes
+
+- **Old sandboxes.** `ds9 start` on the laptop and the hourly sweep read
+  `sbx policy ls` once and add the deny to each DS9 laptop sandbox whose
+  own rules lack any of it.
+- **A move to the laptop** adds the deny as soon as the arrival is listed,
+  before it starts or anything runs in it, and again when its rules are put
+  back.
+- **A deny that is already there.** sbx 0.54.1 answers
+  `Already covered in policy local (scope: sandbox:<name>): **.ts.net
+  [tcp,udp] (by rule "…")` for each entry and exits 0. A second deny is
+  harmless, so DS9 needs no special case.
+- **IPv4-mapped IPv6 and numeric forms.** `sbx policy deny` of
+  `::ffff:100.64.0.0/106` answers "Already covered … 100.64.0.0/10": sbx
+  folds the mapped range into the IPv4 one, so DS9 doesn't add it. From a
+  laptop sandbox with the deny, the laptop's tailnet address on 3773 as
+  `[::ffff:100.x.y.z]`, as one decimal number and as hex: 403 through
+  Docker's proxy ("Denied by local rule"), nothing past it. curl turns the
+  decimal and hex forms into the dotted address before the proxy sees them.
+- **Subnet routes.** The deny also holds every subnet a peer advertises
+  (`PrimaryRoutes` in the laptop's `tailscale status --json`), without a
+  default route, which is an exit node's. This tailnet has no subnet routes
+  and the laptop doesn't accept routes, so this part is checked only by the
+  unit tests. An exit node only changes where a sandbox's internet traffic
+  leaves: through the exit node, as the laptop.
+- **The live test** now also checks B's IPv6 tailnet address, and the
+  laptop as a mapped and as a decimal address, all refused. Through A's own
+  node it checks a CONNECT tunnel and SOCKS5 to B's 443, which is the path
+  an `https://` URL takes.
+
+### The live test
+
+`tailnet: a laptop sandbox reaches another sandbox only on 80 and 443,
+through its own node, and Docker's proxy reaches no tailnet address`. It
+listens on the laptop's own tailnet address on a free port, makes A and B,
+and checks both paths, the direct one too. It passed in 71 seconds.

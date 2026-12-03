@@ -2,6 +2,7 @@ import { Ds9Error } from "../errors.ts";
 import { check, spawnDetached, type Detacher, type RunResult, type Runner } from "../proc.ts";
 import { mergeEntries } from "../netlog.ts";
 import { timed } from "../timing.ts";
+import { denyTailnet, lacking, TAILNET, tailnetRoutes } from "./tailnet-deny.ts";
 import type { Backend, BoxInfo, CreateSpec, ExecOptions, ExecResult, Network, NetworkLog, Rules, SpawnOptions } from "../types.ts";
 
 export const BUILDER = "ds9-builder";
@@ -52,6 +53,7 @@ export class SbxBackend implements Backend {
   private runner: Runner;
   private sleep: (ms: number) => Promise<void>;
   private detach: Detacher;
+  private denyList: Promise<string[]> | undefined;
 
   constructor(runner: Runner, opts: { sleep?: (ms: number) => Promise<void>; detach?: Detacher } = {}) {
     this.runner = runner;
@@ -66,6 +68,7 @@ export class SbxBackend implements Backend {
     await timed("sbx create", () => check(this.runner, "create", argv, { env: { BUILDX_BUILDER: BUILDER }, input: "", timeoutMs: 30 * MINUTE }));
     try {
       await timed("sbx network rules", async () => {
+        await denyTailnet(this.runner, "network", spec.name, await this.tailnet());
         if (spec.network === "open") {
           await this.openUp("network", spec.name);
         } else if (spec.allow.length > 0) {
@@ -82,6 +85,43 @@ export class SbxBackend implements Backend {
       });
     }
     return { name: spec.name, where: "local", id: spec.name, status: "running", network: spec.network };
+  }
+
+  // What the tailnet deny holds: the ranges, and the routes other devices give. Read once per backend.
+  private tailnet(): Promise<string[]> {
+    this.denyList ??= tailnetRoutes(this.runner).then(routes => [...TAILNET, ...routes.filter(r => !TAILNET.includes(r))]);
+    return this.denyList;
+  }
+
+  // Every rule sbx has on the laptop. A listing that can't be read rejects: it is never read as no rules.
+  private async policy(step: string, what: string): Promise<PolicyRule[]> {
+    const r = await check(this.runner, step, ["sbx", "policy", "ls", "--format", "json"]);
+    try { return (JSON.parse(r.stdout) as { rules?: PolicyRule[] }).rules ?? []; } catch (e) {
+      throw new Ds9Error(step, `${what} is not JSON`, { command: "sbx policy ls --format json", cause: e });
+    }
+  }
+
+  // Denies the tailnet to each of these sandboxes whose own rules lack any of the deny, from one rule listing. A sandbox
+  // made before the deny, or before a device routed a new subnet, gets it here. `closed` is the sandboxes that lacked
+  // it (with dryRun, nothing is changed). One sandbox's failed deny is in `failed`; the listing failing rejects.
+  async closeTailnet(names: string[], opts: { dryRun?: boolean; step?: string } = {}): Promise<{ closed: string[]; failed: [string, string][] }> {
+    const step = opts.step ?? "tailnet";
+    const entries = await this.tailnet();
+    const rows = await this.policy(step, "the rule listing");
+    const closed: string[] = [];
+    const failed: [string, string][] = [];
+    for (const name of names) {
+      const missing = lacking(rows, name, entries);
+      if (missing.length === 0) continue;
+      if (opts.dryRun !== true) {
+        try { await denyTailnet(this.runner, step, name, missing); } catch (e) {
+          failed.push([name, e instanceof Error ? e.message : String(e)]);
+          continue;
+        }
+      }
+      closed.push(name);
+    }
+    return { closed, failed };
   }
 
   private async rows(step: string): Promise<SbxRow[]> {
@@ -158,7 +198,13 @@ export class SbxBackend implements Backend {
     await check(this.runner, "stop", ["sbx", "stop", name]);
   }
 
+  // A sandbox made before the tailnet deny gets it before it starts. One whose deny can't be added is not started.
   async start(name: string): Promise<void> {
+    let failed: [string, string][];
+    try { ({ failed } = await this.closeTailnet([name], { step: "start" })); } catch (e) {
+      throw new Ds9Error("start", `could not check that the tailnet is closed to ${name} (${(e as Error).message}), so it was not started`, { cause: e });
+    }
+    if (failed.length > 0) throw new Ds9Error("start", `could not close the tailnet to ${name} (${failed[0]![1]}), so it was not started`);
     for (let waited = 0; waited < 120_000; waited += 5000) {
       const row = (await this.rows("start")).find(r => r.name === name);
       if (row?.status !== "stopping") break;
@@ -187,16 +233,13 @@ export class SbxBackend implements Backend {
   }
 
   async rules(name: string): Promise<Rules> {
-    const r = await check(this.runner, "rules", ["sbx", "policy", "ls", "--format", "json"]);
-    let rows: PolicyRule[];
-    try { rows = (JSON.parse(r.stdout) as { rules?: PolicyRule[] }).rules ?? []; } catch (e) {
-      throw new Ds9Error("rules", `the rule listing for ${name} is not JSON`, { command: "sbx policy ls --format json", cause: e });
-    }
+    const rows = await this.policy("rules", `the rule listing for ${name}`);
     const resources = rows.filter(x => x.applies_to === `sandbox:${name}` && x.decision === "allow").flatMap(x => x.resources ?? []);
     return rulesOf(resources.includes("**"), resources);
   }
 
   async restore(name: string, rules: Rules): Promise<void> {
+    await denyTailnet(this.runner, "restore", name, await this.tailnet());
     if (rules.open) await this.openUp("restore", name);
     const hosts = rules.hosts.filter(h => h !== "**");
     if (hosts.length > 0) await check(this.runner, "restore", ["sbx", "policy", "allow", "network", "--sandbox", name, hosts.join(",")]);

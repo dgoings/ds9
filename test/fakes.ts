@@ -113,10 +113,20 @@ export class FakeBackend implements Backend {
   execAnswers: (ExecResult | Error)[] = [];
   ruleSet: Rules | undefined = undefined;
   secretNames?: () => Promise<string[]>; // set by a test: only the cloud's real backend has it
+  closeTailnet?: (names: string[], opts?: { dryRun?: boolean }) => Promise<{ closed: string[]; failed: [string, string][] }>; // the laptop's only
+  tailnetFailed: [string, string][] = []; // what closeTailnet reports as failed
 
   private holds: { method: keyof Backend; when: (args: unknown[]) => boolean; arrived: () => void; gate: Promise<Error | undefined> }[] = [];
 
-  constructor(where: Where) { this.where = where; }
+  constructor(where: Where) {
+    this.where = where;
+    if (where === "local") {
+      this.closeTailnet = async (names, opts) => {
+        this.note("closeTailnet", names, ...(opts === undefined ? [] : [opts]));
+        return { closed: names.filter(n => !this.tailnetFailed.some(([f]) => f === n)), failed: this.tailnetFailed };
+      };
+    }
+  }
 
   // The next call to `method` whose arguments match waits until `release`; `reached` resolves when that call arrives.
   // `release(err)` makes the held call reject with err.

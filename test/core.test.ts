@@ -85,7 +85,7 @@ test("an upload from a subfolder of a restricted project is restricted with the 
     const fake = new FakeRunner();
     await createDs9({ runner: fake.run }).create({ where: "local", name: "ds9-a", upload: join(repo, "packages/a") });
     const sbx = fake.calls.map(c => c.argv.join(" ")).filter(a => a.startsWith("sbx policy"));
-    assert.deepEqual(sbx, ["sbx policy allow network --sandbox ds9-a pypi.org:443"]);
+    assert.deepEqual(sbx, ["sbx policy deny network --sandbox ds9-a **.ts.net,100.64.0.0/10,fd7a:115c:a1e0::/48", "sbx policy allow network --sandbox ds9-a pypi.org:443"]);
   } finally { rmSync(repo, { recursive: true, force: true }); }
 });
 // A repo's project file as repoProject gives it: a `./` kit already fetched into the cache.

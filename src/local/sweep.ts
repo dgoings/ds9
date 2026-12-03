@@ -137,7 +137,11 @@ function takeLock(path: string, pid: number, alive: (pid: number) => boolean): b
   return false;
 }
 
-export function makeSweeper(deps: { ds9: Ds9; runner: Runner; home: string; now?: () => Date; pid?: number; alive?: (pid: number) => boolean }): Ds9["sweep"] {
+// closeTailnet: the laptop backend's, which denies the tailnet through Docker's proxy to sandboxes that lack the deny.
+export function makeSweeper(deps: {
+  ds9: Ds9; runner: Runner; home: string; now?: () => Date; pid?: number; alive?: (pid: number) => boolean;
+  closeTailnet?: (names: string[], opts: { dryRun: boolean }) => Promise<{ closed: string[]; failed: [string, string][] }>;
+}): Ds9["sweep"] {
   const clock = deps.now ?? (() => new Date());
   const lockPath = join(deps.home, "sweep.lock");
 
@@ -191,7 +195,25 @@ export function makeSweeper(deps: { ds9: Ds9; runner: Runner; home: string; now?
     return { actions, warnings };
   }
 
-  async function gather(now: Date): Promise<{ plan: ReturnType<typeof planSweep>; templates: Template[]; warnings: string[]; boxes: BoxInfo[] }> {
+  // The tailnet deny on DS9's laptop sandboxes, stopped ones too: one rule listing for them all. A sandbox made before
+  // the deny, or before a device routed a new subnet, gets it here.
+  async function tailnet(local: BoxInfo[], dryRun: boolean): Promise<{ actions: SweepAction[]; warnings: string[] }> {
+    const names = local.filter(b => inScope(b.name)).map(b => b.name);
+    if (deps.closeTailnet === undefined || names.length === 0) return { actions: [], warnings: [] };
+    try {
+      const { closed, failed } = await deps.closeTailnet(names, { dryRun });
+      return {
+        actions: closed.map(name => (dryRun
+          ? { kind: "upkeep", name, where: "local", reason: "the tailnet is open to it through Docker's proxy" }
+          : { kind: "upkeep", name, where: "local", reason: "closed the tailnet to it through Docker's proxy", done: true })),
+        warnings: failed.map(([name, why]) => `${name}: could not close the tailnet to it: ${why}`),
+      };
+    } catch (e) {
+      return { actions: [], warnings: [`could not read the laptop's network rules (${reason(e)}), so the tailnet deny was not checked`] };
+    }
+  }
+
+  async function gather(now: Date): Promise<{ plan: ReturnType<typeof planSweep>; templates: Template[]; warnings: string[]; boxes: BoxInfo[]; local: BoxInfo[] }> {
     const { local, cloud } = await sides();
     const twinRunning = (b: BoxInfo): boolean => (b.where === "local" ? cloud ?? [] : local).some(x => x.name === b.name && x.status === "running");
     const seen: SweepState["activity"] = {};
@@ -205,7 +227,7 @@ export function makeSweeper(deps: { ds9: Ds9; runner: Runner; home: string; now?
         warnings.push(`could not list ${where} templates (${reason(e)}); move templates there were not swept`);
       }
     }
-    return { plan: planSweep({ local, cloud, activity: seen, templates }, now), templates, warnings, boxes: [...local, ...(cloud ?? [])] };
+    return { plan: planSweep({ local, cloud, activity: seen, templates }, now), templates, warnings, boxes: [...local, ...(cloud ?? [])], local };
   }
 
   // One action, after listing again: a sandbox that is gone, or whose status is not the one that was planned for, is skipped.
@@ -247,17 +269,19 @@ export function makeSweeper(deps: { ds9: Ds9; runner: Runner; home: string; now?
   return async (opts = {}) => {
     if (opts.dryRun === true) {
       const g = await gather(clock());
+      const closed = await tailnet(g.local, true);
       const care = await upkeep(g.boxes, g.plan.actions, clock(), true);
-      return { actions: [...g.plan.actions, ...care.actions], warnings: [...g.warnings, ...g.plan.warnings, ...care.warnings] };
+      return { actions: [...closed.actions, ...g.plan.actions, ...care.actions], warnings: [...g.warnings, ...g.plan.warnings, ...closed.warnings, ...care.warnings] };
     }
     if (!takeLock(lockPath, deps.pid ?? process.pid, deps.alive ?? isAlive)) return { actions: [], warnings: ["another sweep is running"], locked: true };
     try {
       const g = await gather(clock());
+      const closed = await tailnet(g.local, false);
       const actions: SweepAction[] = [];
       const removals: string[] = [];
       for (const a of g.plan.actions) actions.push(await perform(a, g.templates, removals));
       const care = await upkeep(g.boxes, actions, clock(), false);
-      return { actions: [...actions, ...care.actions], warnings: [...g.warnings, ...g.plan.warnings, ...removals, ...care.warnings] };
+      return { actions: [...closed.actions, ...actions, ...care.actions], warnings: [...g.warnings, ...g.plan.warnings, ...closed.warnings, ...removals, ...care.warnings] };
     } finally {
       rmSync(lockPath, { force: true });
     }

@@ -119,7 +119,7 @@ test("a move to the laptop passes no ttl and removes the cloud source", async ()
   arrivesStatus = "stopped";   // as C6 found it
   const { move } = setUp("cloud");
   const { info, report } = await move({ to: "local" });
-  assert.deepEqual(order, ["local.list", "running", "backUp", "cloud.rules", "transcripts", "pack", "sbx move", "local.list", "local.start", "settle", "local.restore", "local.list", "cloud.remove", "sbx template ls"]);
+  assert.deepEqual(order, ["local.list", "running", "backUp", "cloud.rules", "transcripts", "pack", "sbx move", "local.list", "local.closeTailnet", "local.start", "settle", "local.restore", "local.list", "cloud.remove", "sbx template ls"]);
   assert.deepEqual(runner.calls.find(c => c.argv[1] === "move")!.argv, ["sbx", "move", "ds9-a", "--to", "local", "-f", "--name", "ds9-a"]);
   assert.deepEqual(runner.calls.at(-1)!.argv, ["sbx", "--cloud", "template", "ls", "--json"]);
   assert.deepEqual(info, { name: "ds9-a", where: "local", id: "ds9-a", status: "running", createdAt: ARRIVED, network: "open" });
@@ -241,6 +241,53 @@ test("a stopped sandbox has no runs to note, and is backed up all the same", asy
   const { move } = setUp("local", { status: "stopped" });
   await move({ to: "cloud" });
   assert.deepEqual(order.slice(0, 2), ["cloud.list", "backUp"]);
+});
+
+test("rules that can't be read on a move to the laptop still close the tailnet there", async () => {
+  cloud.ruleSet = undefined;
+  arrivesAs = "open";
+  const { report } = await setUp("cloud").move({ to: "local" });
+  assert.deepEqual(report.warnings, ["couldn't read ds9-a's network rules, so they were not put back. Check them: ds9 net ds9-a --local"]);
+  assert.deepEqual(local.calls.find(c => c[0] === "restore"), ["restore", "ds9-a", { open: false, hosts: [] }]);
+});
+
+test("on a move to the laptop the tailnet is closed as soon as the arrival is listed, before it starts or settles", async () => {
+  const { move } = setUp("cloud");
+  await move({ to: "local" });
+  assert.deepEqual(local.calls.find(c => c[0] === "closeTailnet"), ["closeTailnet", ["ds9-a"]]);
+  assert.ok(order.indexOf("local.closeTailnet") < order.indexOf("settle"));
+  assert.ok(order.indexOf("local.closeTailnet") > order.indexOf("sbx move"));
+  assert.equal(order.includes("cloud.closeTailnet"), false);
+});
+
+test("a move to the cloud closes no tailnet", async () => {
+  const { move } = setUp("local");
+  await move({ to: "cloud" });
+  assert.equal(order.some(o => o.endsWith(".closeTailnet")), false);
+});
+
+test("a tailnet that can't be closed on arrival stops the move, and the arrival is stopped", async () => {
+  for (const breakIt of [
+    () => { local.fail.closeTailnet = new Error("sbx: 500"); },
+    () => { local.tailnetFailed = [["ds9-a", "sbx: 500"]]; },
+  ]) {
+    fresh(); breakIt();
+    const { move } = setUp("cloud");
+    await assert.rejects(move({ to: "local" }), (e: Ds9Error) =>
+      e.message.startsWith("ds9-a is now on the laptop, but closing the tailnet to it failed: sbx: 500. The new copy was stopped,") && e.leftBehind.length === 2);
+    assert.equal(order.includes("settle"), false);
+    assert.equal(order.includes("local.start"), false);
+    assert.deepEqual(local.calls.at(-1), ["stop", "ds9-a"]);
+  }
+});
+
+test("rules that can't be put back on the laptop stop the arrival", async () => {
+  local.fail.restore = new Error("sbx: 500");
+  const { move } = setUp("cloud");
+  await assert.rejects(move({ to: "local" }), (e: Ds9Error) =>
+    e.message.startsWith("ds9-a is now on the laptop, but putting its network rules back failed: sbx: 500. The new copy was stopped,"));
+  assert.deepEqual(local.calls.at(-1), ["stop", "ds9-a"]);
+  assert.equal(order.includes("cloud.remove"), false);
 });
 
 test("a failed backup means no move", async () => {
