@@ -120,8 +120,8 @@ export async function saveSecretWith(secrets: SecretsClient, input: OAuthSecretI
   return secretRow(await current.update({ serviceType: input.serviceType, oauth: input.oauth }));
 }
 
-export function sdkApi(docker: { username: string; token: string }): CloudApi {
-  const client = new Sandboxes({ auth: pat({ username: docker.username, personalAccessToken: docker.token }) });
+// client: a stand-in for tests. Without it, a client signed in with the Docker username and token.
+export function sdkApi(docker: { username: string; token: string }, client: Sandboxes = new Sandboxes({ auth: pat({ username: docker.username, personalAccessToken: docker.token }) })): CloudApi {
 
   const handle = (id: string): Promise<Sandbox> => client.get(id);
 
