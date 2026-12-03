@@ -81,9 +81,19 @@ export function createInput(input: CloudCreate): ClientCreateOptions {
 }
 
 // A stored secret as DS9 reads it. The service type is what `--secret github` matches when no display name does.
-export function secretRow(s: { name: string; displayName?: unknown; serviceType?: unknown }): CloudSecret {
+// A protobuf Timestamp as the SDK gives it: an RFC 3339 string, a Date, or { seconds, nanos }.
+function stamp(t: unknown): string | undefined {
+  if (typeof t === "string" && t !== "") return t;
+  if (t instanceof Date && !Number.isNaN(t.getTime())) return t.toISOString();
+  if (typeof t === "object" && t !== null && "seconds" in t) return JSON.stringify(t);
+  return undefined;
+}
+
+export function secretRow(s: { name: string; displayName?: unknown; serviceType?: unknown; updatedAt?: unknown }): CloudSecret {
   const row: CloudSecret = { id: s.name, displayName: String(s.displayName ?? "") };
   if (typeof s.serviceType === "string" && s.serviceType !== "") row.serviceType = s.serviceType;
+  const at = stamp(s.updatedAt);
+  if (at !== undefined) row.updatedAt = at;
   return row;
 }
 

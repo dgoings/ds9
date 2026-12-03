@@ -162,6 +162,11 @@ test("secretRow keeps a secret's service type, and leaves it out when it is miss
   assert.deepEqual(secretRow({ name: "secrets/s1", displayName: "docker-sbx:github", serviceType: "github" }), { id: "secrets/s1", displayName: "docker-sbx:github", serviceType: "github" });
   assert.deepEqual(secretRow({ name: "secrets/s0", displayName: "docker" }), { id: "secrets/s0", displayName: "docker" });
   assert.deepEqual(secretRow({ name: "secrets/s2", serviceType: "" }), { id: "secrets/s2", displayName: "" });
+  // The time its material last changed, in each form the SDK may give a protobuf Timestamp.
+  assert.equal(secretRow({ name: "s", updatedAt: "2026-12-03T14:51:09.446Z" }).updatedAt, "2026-12-03T14:51:09.446Z");
+  assert.equal(secretRow({ name: "s", updatedAt: new Date("2026-12-03T14:51:09.446Z") }).updatedAt, "2026-12-03T14:51:09.446Z");
+  assert.equal(secretRow({ name: "s", updatedAt: { seconds: "5", nanos: 1 } }).updatedAt, '{"seconds":"5","nanos":1}');
+  assert.equal("updatedAt" in secretRow({ name: "s", updatedAt: "" }), false);
 });
 test("isoTime writes a Date as ISO text and anything else as a string", () => {
   assert.equal(isoTime(new Date("2026-11-27T15:00:00Z")), "2026-11-27T15:00:00.000Z");

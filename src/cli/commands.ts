@@ -736,7 +736,7 @@ const claude: Command = {
       return async ds9 => {
         const s = await signIns(ds9).status(await token());
         const cloudLine = "names" in s.cloud
-          ? (s.cloud.names.length === 0 ? "Cloud: no Claude sign-in stored." : `Cloud: ${s.cloud.names.join(", ")}${s.cloud.ds9 ? "" : " (not stored by DS9)"}.`)
+          ? (s.cloud.names.length === 0 ? "Cloud: no Claude sign-in stored." : `Cloud: ${s.cloud.names.join(", ")}${s.cloud.ds9 ? "" : " (not stored by DS9)"}${s.cloud.fromHere === false ? " (changed after this laptop stored it: run ds9 claude store)" : ""}.`)
           : "error" in s.cloud ? `Cloud: can't tell (${s.cloud.error}).` : "Cloud: not set up (no Docker token).";
         const recordLine = s.record === undefined ? "Record: DS9 has stored none from this laptop."
           : `Record: stored ${day(s.record.storedAt)}, lasts until ${day(s.record.expiresAt)}. Your token ${s.token === "matches" ? "matches it" : s.token === "differs" ? "differs: run ds9 claude store" : "was not found"}.`;

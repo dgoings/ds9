@@ -159,9 +159,18 @@ test("isService knows a service label", () => {
   assert.equal(isService({}), false);
 });
 // A run's folder travels with a move, but its process does not: a service started again after a move left a record of
-// the run that ended. Each service keeps one record, so a new run of it removes those of its runs that no longer run.
-test("a service run replaces the records of its runs that ended, and keeps every other record", async () => {
-  const own: Target = { ...hostTarget(), runs: join(root, "runs-replace") };
+// the run that was lost. Starting a service removes the records of its runs that were lost, and keeps the ones that
+// exited, whose logs say why. It costs no more commands than any other start.
+test("a service run removes the records of its lost runs, keeps its exited ones, and takes no extra command", async () => {
+  // The commands before the process is spawned: after it, a start polls the run's state a varying number of times.
+  let execs = 0;
+  let before = 0;
+  const host = hostTarget();
+  const own: Target = {
+    ...host, runs: join(root, "runs-replace"),
+    exec: (argv, opts) => { execs++; return host.exec(argv, opts); },
+    spawn: (argv, opts) => { before = execs; return host.spawn(argv, opts); },
+  };
   const ended = await startProc(own, ["true"], { label: SERVICE + "t3" }); await ended.wait({ pollMs: 20 });
   // A run whose process is gone without an exit code, as after a move: its pid names no process.
   const lost = newRunId(new Date("2020-01-01T00:00:00Z"));
@@ -169,11 +178,20 @@ test("a service run replaces the records of its runs that ended, and keeps every
   await writeFile(`${own.runs}/${lost}/meta.json`, JSON.stringify({ id: lost, kind: "process", label: SERVICE + "t3", argv: ["t3"], cwd: "/", startedAt: "2020-01-01T00:00:00.000Z" }));
   await writeFile(`${own.runs}/${lost}/pid`, "999999\n");
   assert.deepEqual(await (await getProc(own, lost)).state(), { state: "lost" });
-  const other = await startProc(own, ["true"], { label: SERVICE + "tailnet" }); await other.wait({ pollMs: 20 });
+  // Another service's lost run, and an ordinary one, are kept.
+  const otherLost = newRunId(new Date("2020-01-01T00:00:01Z"));
+  await mkdir(`${own.runs}/${otherLost}`, { recursive: true });
+  await writeFile(`${own.runs}/${otherLost}/meta.json`, JSON.stringify({ id: otherLost, kind: "process", label: SERVICE + "tailnet", argv: ["t"], cwd: "/", startedAt: "2020-01-01T00:00:01.000Z" }));
+  await writeFile(`${own.runs}/${otherLost}/pid`, "999999\n");
   const work = await startProc(own, ["true"], { label: "t3" }); await work.wait({ pollMs: 20 });
   const alive = await startProc(own, ["sleep", "60"], { label: SERVICE + "t3" }); started.push(alive);
+  execs = 0;
+  const plain = await startProc(own, ["sleep", "60"], { label: "x" }); started.push(plain);
+  const plainExecs = before;
+  execs = 0;
   const again = await startProc(own, ["sleep", "60"], { label: SERVICE + "t3" }); started.push(again);
-  assert.deepEqual((await listProcs(own)).map(p => p.id).sort(), [other.id, work.id, alive.id, again.id].sort());
+  assert.equal(before, plainExecs);
+  assert.deepEqual((await listProcs(own)).map(p => p.id).sort(), [ended.id, otherLost, work.id, alive.id, plain.id, again.id].sort());
 });
 test("a service run is neither running nor a last activity", async () => {
   const own: Target = { ...hostTarget(), runs: join(root, "runs-service") };

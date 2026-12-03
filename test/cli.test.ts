@@ -1400,7 +1400,7 @@ test("claude status and claude rm", async () => {
   const before = c.out().length;
   assert.equal(await main(["claude", "status", "--json"], c.io), 0);
   const s = JSON.parse(c.out().slice(before));
-  assert.deepEqual(s.cloud, { names: ["ds9-claude"], ds9: true });
+  assert.deepEqual(s.cloud, { names: ["ds9-claude"], ds9: true, fromHere: true });
   assert.equal(s.token, "matches");
   assert.equal(s.laptop.way, "environment");
   const mid = c.out().length;

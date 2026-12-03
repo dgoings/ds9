@@ -6,7 +6,8 @@ export interface CloudCreate {
   timeoutMs: number; onTimeout: "stop" | "delete"; arch: "arm64" | "amd64"; secretIds: string[]; allowNetworks?: string[]; labels: Record<string, string>;
   open?: true; // ask for every host by rule ("**"), not by the account's default policy
 }
-export interface CloudSecret { id: string; displayName: string; serviceType?: string } // serviceType: what the secret is for, such as "github"
+// serviceType: what the secret is for, such as "github". updatedAt: when its material last changed, as the API says it.
+export interface CloudSecret { id: string; displayName: string; serviceType?: string; updatedAt?: string }
 // A stored secret of the OAuth kind, as the API takes it (docs/spikes.md, S2 part B3).
 export interface OAuthSecretInput {
   displayName: string; serviceType: string;

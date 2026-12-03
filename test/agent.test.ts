@@ -215,6 +215,13 @@ test("a run goes on when the sign-in check lets it", async () => {
   await c.box.agent({ prompt: "p", token: "tok" });
   assert.ok(names(c.backend).includes("spawn"));
 });
+test("a sign-in check that couldn't tell lets the run go on, with its warning on the run", async () => {
+  const unsure = async (): Promise<{ warning: string }> => ({ warning: "couldn't check for a stored Claude sign-in" });
+  const c = fakeBox("cloud", { expiresAt: hoursAway(9) }, { claudeSignIn: unsure });
+  const run = await c.box.agent({ prompt: "p", token: "tok" });
+  assert.ok(names(c.backend).includes("spawn"));
+  assert.deepEqual(run.warnings, ["couldn't check for a stored Claude sign-in"]);
+});
 test("the run Box.agent starts has the token in its environment only", async () => {
   const f = fakeBox("local");
   await f.box.agent({ prompt: "p", token: "tok-secret", label: "x" });

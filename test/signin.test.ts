@@ -133,7 +133,7 @@ test("status says what is stored where, and whether it matches the token, with n
   const runner = new FakeRunner([[["sbx", "secret", "ls"], { stdout: "" }]]);
   const s = await signIns(runner).status(TOKEN);
   assert.deepEqual(s, {
-    cloud: { names: [CLAUDE_SECRET], ds9: true },
+    cloud: { names: [CLAUDE_SECRET], ds9: true, fromHere: true },
     record: { storedAt: NOW.toISOString(), expiresAt: new Date(NOW.getTime() + 300 * DAY).toISOString() },
     token: "matches",
     laptop: { way: "environment", sbxSignIn: false },
@@ -164,20 +164,45 @@ test("a cloud run is refused for a sign-in DS9 stored from another token, one wi
   const deps = { api, home, runner: new FakeRunner().run };
   api.secretList = [{ id: "secrets/s1", displayName: CLAUDE_SECRET, serviceType: "anthropic" }];
   const none = await signInRefusal(deps, "cloud", TOKEN);
-  assert.match(none!, /no record/); assert.match(none!, /ds9 claude store/);
+  assert.match(none as string, /no record/); assert.match(none as string, /ds9 claude store/);
   await signIns().store(OTHER);
   const stale = await signInRefusal(deps, "cloud", TOKEN);
-  assert.match(stale!, /another token/); assert.match(stale!, /ds9 claude store/);
+  assert.match(stale as string, /another token/); assert.match(stale as string, /ds9 claude store/);
   assert.equal(holds(stale) || holds(stale, OTHER), false);
   api.secretList.push({ id: "secrets/x", displayName: "docker-sbx:anthropic", serviceType: "anthropic" });
   const foreign = await signInRefusal(deps, "cloud", OTHER);
-  assert.match(foreign!, /docker-sbx:anthropic/); assert.match(foreign!, /sbx --cloud secret rm anthropic/);
+  assert.match(foreign as string, /docker-sbx:anthropic/); assert.match(foreign as string, /sbx --cloud secret rm anthropic/);
 });
 
-test("a cloud check that can't list the account's secrets lets the run go on, as before", async () => {
+test("a cloud check that can't list the account's secrets lets the run go on, with a warning", async () => {
   api.fail.secrets = new Error("down");
-  assert.equal(await signInRefusal({ api, home, runner: new FakeRunner().run }, "cloud", TOKEN), undefined);
+  const r = await signInRefusal({ api, home, runner: new FakeRunner().run }, "cloud", TOKEN);
+  assert.equal(typeof r, "object");
+  assert.match((r as { warning: string }).warning, /couldn't check for a stored Claude sign-in/);
+  assert.match((r as { warning: string }).warning, /down/);
+  // With no cloud set up there is nothing to check.
   assert.equal(await signInRefusal({ home, runner: new FakeRunner().run }, "cloud", TOKEN), undefined);
+});
+
+// The record is per laptop and the secret per account: a store from another laptop changes the secret in place.
+test("the record keeps when the secret was stored, and a cloud run is refused once another store changed it", async () => {
+  const deps = { api, home, runner: new FakeRunner().run };
+  await signIns().store(TOKEN);
+  const stamp = api.secretList.find(x => x.displayName === CLAUDE_SECRET)!.updatedAt;
+  assert.equal(typeof stamp, "string");
+  assert.equal(readRecord(home)!.secretUpdatedAt, stamp);
+  assert.equal(await signInRefusal(deps, "cloud", TOKEN), undefined);
+  // Another laptop stores its own token: same secret, new material, new time. This laptop's record still matches TOKEN.
+  api.secretList = api.secretList.map(x => (x.displayName === CLAUDE_SECRET ? { ...x, updatedAt: "2026-12-04T09:00:00.000Z" } : x));
+  const why = await signInRefusal(deps, "cloud", TOKEN);
+  assert.match(why as string, /changed after this laptop stored it/);
+  assert.match(why as string, /ds9 claude store/);
+  assert.deepEqual((await signIns().status(TOKEN)).cloud, { names: [CLAUDE_SECRET], ds9: true, fromHere: false });
+  // A record made before DS9 kept the time is checked by its hash only.
+  const old = readRecord(home)!;
+  delete (old as { secretUpdatedAt?: string }).secretUpdatedAt;
+  writeFileSync(join(home, RECORD_FILE), JSON.stringify(old));
+  assert.equal(await signInRefusal(deps, "cloud", TOKEN), undefined);
 });
 
 test("a record in a folder that can't be read counts as none", () => {

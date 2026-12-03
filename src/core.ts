@@ -56,8 +56,8 @@ export interface Deps {
   repoProject?: (repo: string, ref?: string, opts?: { fetch?: boolean }) => Promise<{ project: Project; kits: string[] } | undefined>;
   gitIdentity?: () => Promise<GitIdentity | undefined>;
   saveAllow?: (dir: string, hosts: string[]) => Promise<{ added: string[]; project: Project }>;
-  // Why an agent run with this token must not start on that side, or undefined to go on. See src/signin.ts.
-  claudeSignIn?: (where: Where, token: string) => Promise<string | undefined>;
+  // Why an agent run with this token must not start on that side, a warning to go on with, or undefined. See src/signin.ts.
+  claudeSignIn?: (where: Where, token: string) => Promise<string | { warning: string } | undefined>;
   // Moves a sandbox to the other side. makeDs9 turns the arrival's info into a Box.
   move?: (box: Box, opts: MoveOptions) => Promise<{ info: BoxInfo; report: MoveReport }>;
   layers?: Record<string, Layer>;
