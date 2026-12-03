@@ -40,6 +40,7 @@ export interface Backend {
   rules(name: string): Promise<Rules | undefined>; // undefined: this side can't read them now. Any other failure rejects.
   restore(name: string, rules: Rules): Promise<void>; // makes the rules hold on a sandbox that has just arrived
   secretNames?(): Promise<string[]>; // cloud only: the display names and service types of the account's stored secrets, each once
+  forget?(name: string): void; // cloud only: drop the id remembered for this name, as after sbx moved the sandbox behind this backend's back
 }
 
 export interface KitSet { template: string; warnings: string[] } // template: "images/tmpl_…"

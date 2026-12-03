@@ -6,8 +6,8 @@ import { Ds9Error } from "../src/errors.ts";
 import type { CreateSpec } from "../src/types.ts";
 import { FakeCloudApi, FakeRunner } from "./fakes.ts";
 import { createDs9 } from "../src/index.ts";
-import { asTemplateGone, claudeKit, createInput, effectiveMode, isoTime, launchOptions, secretRow, serverMessage } from "../src/cloud/sdk.ts";
-import { isTemplateGone, TemplateGone } from "../src/errors.ts";
+import { asSandboxGone, asTemplateGone, claudeKit, createInput, effectiveMode, isoTime, launchOptions, secretRow, serverMessage } from "../src/cloud/sdk.ts";
+import { isSandboxGone, isTemplateGone, SandboxGone, TemplateGone } from "../src/errors.ts";
 
 const spec = (over: Partial<CreateSpec>): CreateSpec => ({
   name: "ds9-a", base: "claude", kits: [], cpus: 4, memoryGb: 8, ttlMs: 28_800_000, onTimeout: "stop", arch: "arm64",
@@ -248,7 +248,7 @@ test("spawn finds the sandbox by name and starts the process without waiting", a
   await backend.spawn("ds9-a", ["sleep", "9"], { cwd: "/w" });
   assert.deepEqual(api.calls, [["list"], ["spawn", "sandboxes/ds9-a", ["sleep", "9"], { cwd: "/w" }]]);
   api.calls.length = 0; await backend.spawn("ds9-a", ["sleep", "9"], { label: "ds9-run1" });
-  assert.deepEqual(api.calls[1], ["spawn", "sandboxes/ds9-a", ["sleep", "9"], { label: "ds9-run1" }]);
+  assert.deepEqual(api.calls, [["spawn", "sandboxes/ds9-a", ["sleep", "9"], { label: "ds9-run1" }]]); // the id is known now
   api.fail.spawn = new Error("gone"); await assert.rejects(backend.spawn("ds9-a", ["x"]), (e: Ds9Error) => e.step === "start" && /gone/.test(e.message));
 });
 
@@ -359,4 +359,109 @@ test("a cloud create from a template that is gone fails with the server's words,
   });
   api.fail.create = sdkError("RateLimitError", 429, "resourceExhausted", "sandbox quota exceeded");
   await assert.rejects(backend.create(spec({ base: "images/tmpl_x" })), (e: unknown) => e instanceof Ds9Error && !isTemplateGone(e));
+});
+
+// A sandbox is found by name once per process, then reached by its id (docs/spikes.md, "Where create spends its time").
+const lists = () => api.calls.filter(c => c[0] === "list").length;
+
+test("a sandbox is listed once by name, then every call reaches it by its id", async () => {
+  const b = new CloudBackend(api, { cliExec: async () => ({ exitCode: 0, stdout: "", stderr: "" }) });
+  await b.exec("ds9-a", ["true"]); await b.exec("ds9-a", ["true"]); await b.exec("ds9-a", ["cat"], { input: "x" });
+  await b.spawn("ds9-a", ["sleep", "9"]); await b.readFile("ds9-a", "/f"); await b.writeFile("ds9-a", "/f", new Uint8Array());
+  await b.renew("ds9-a", 5000); await b.networkLog("ds9-a"); await b.rules("ds9-a");
+  assert.equal(lists(), 1);
+});
+
+test("create remembers the id it made, so the calls after it list nothing", async () => {
+  api.sandboxes = [];
+  await backend.create(spec({}));
+  await backend.exec("ds9-a", ["true"]); await backend.writeFile("ds9-a", "/f", new Uint8Array());
+  assert.equal(lists(), 0);
+  assert.deepEqual(api.calls.at(-1)?.slice(0, 2), ["write", "sandboxes/ds9-a"]);
+});
+
+test("a list fills the ids, and a name two sandboxes share is still refused", async () => {
+  api.sandboxes = [sb("ds9-a", "running"), sb("ds9-b", "stopped")];
+  await backend.list(); await backend.exec("ds9-a", ["true"]); await backend.start("ds9-b");
+  assert.equal(lists(), 1);
+  api.sandboxes = [sb("ds9-a", "running"), { ...sb("ds9-a", "running"), id: "sandboxes/other" }];
+  await backend.list();
+  await assert.rejects(backend.exec("ds9-a", ["true"]), /two cloud sandboxes are named ds9-a/);
+});
+
+test("rm and stop forget the id, so the next call looks the name up again", async () => {
+  await backend.exec("ds9-a", ["true"]); await backend.remove("ds9-a");
+  api.sandboxes = [{ ...sb("ds9-a", "running"), id: "sandboxes/new" }];
+  await backend.exec("ds9-a", ["true"]);
+  assert.deepEqual(api.calls.at(-1)?.slice(0, 2), ["run", "sandboxes/new"]);
+  assert.equal(lists(), 3);
+  await backend.stop("ds9-a"); await backend.start("ds9-a");
+  assert.equal(lists(), 4);
+});
+
+test("rm always looks the name up, so an id it knew that is gone never stands for the sandbox", async () => {
+  await backend.exec("ds9-a", ["true"]);
+  api.gone.add("sandboxes/ds9-a"); api.sandboxes = [{ ...sb("ds9-a", "running"), id: "sandboxes/new" }];
+  await backend.remove("ds9-a");
+  assert.deepEqual(api.calls.at(-1), ["remove", "sandboxes/new"]);
+  await assert.rejects(backend.remove("ds9-a"), /no cloud sandbox named ds9-a/);
+});
+
+test("allow looks a gone id up again before it reads the rules", async () => {
+  const seen: unknown[] = []; const b = new CloudBackend(api, { cliAllow: async (n, h) => { seen.push([n, h]); } });
+  api.allowedHosts = ["a.io"];
+  await b.exec("ds9-a", ["true"]);
+  api.gone.add("sandboxes/ds9-a"); api.sandboxes = [{ ...sb("ds9-a", "running"), id: "sandboxes/new" }];
+  await b.allow("ds9-a", ["x.io"]);
+  assert.deepEqual(api.calls.filter(c => c[0] === "allowed").map(c => c[1]), ["sandboxes/ds9-a", "sandboxes/new"]);
+  assert.deepEqual(seen, [["ds9-a", ["a.io", "x.io"]]]);
+});
+
+test("forget drops a name's id, and a name never seen is no error", async () => {
+  await backend.exec("ds9-a", ["true"]); backend.forget("ds9-a"); backend.forget("ds9-zzz");
+  await backend.exec("ds9-a", ["true"]);
+  assert.equal(lists(), 2);
+});
+
+test("an id that is gone is forgotten and the name looked up once more", async () => {
+  await backend.exec("ds9-a", ["true"]);
+  api.gone.add("sandboxes/ds9-a"); api.sandboxes = [{ ...sb("ds9-a", "running"), id: "sandboxes/new" }];
+  api.calls.length = 0;
+  assert.equal((await backend.exec("ds9-a", ["true"])).exitCode, 0);
+  assert.deepEqual(api.calls.map(c => c.slice(0, 2)), [["run", "sandboxes/ds9-a"], ["list"], ["run", "sandboxes/new"]]);
+});
+
+test("an id that is gone, with no sandbox of that name left, says so", async () => {
+  await backend.exec("ds9-a", ["true"]);
+  api.gone.add("sandboxes/ds9-a"); api.sandboxes = [];
+  await assert.rejects(backend.readFile("ds9-a", "/f"), /no cloud sandbox named ds9-a/);
+});
+
+test("a gone id just looked up is not looked up again", async () => {
+  api.gone.add("sandboxes/ds9-a");
+  await assert.rejects(backend.exec("ds9-a", ["true"]), (e: Ds9Error) => e.step === "exec");
+  assert.equal(lists(), 1);
+  api.gone.clear(); await backend.exec("ds9-a", ["true"]);
+  assert.equal(lists(), 2); // the failed id was not kept
+});
+
+test("any other failure keeps the id", async () => {
+  await backend.exec("ds9-a", ["true"]);
+  api.fail.read = new Error("404 no such file");
+  await assert.rejects(backend.readFile("ds9-a", "/nope"), /no such file/);
+  await backend.exec("ds9-a", ["true"]);
+  assert.equal(lists(), 1);
+});
+
+test("the SDK's 404 on a get by id becomes SandboxGone, and no other error does", () => {
+  const notFound = sdkError("NotFoundError", 404, "notFound", "sandbox not found");
+  const gone = asSandboxGone(notFound, "sandboxes/sbx_1");
+  assert.ok(gone instanceof SandboxGone);
+  assert.equal((gone as Error).cause, notFound);
+  assert.match((gone as Error).message, /sandboxes\/sbx_1 not found/);
+  assert.equal(isSandboxGone(new Ds9Error("exec", "x", { cause: gone })), true);
+  for (const e of [sdkError("PermissionError", 403, "permissionDenied", "not found"), sdkError("ServerError", 503, "unavailable", "x"), new Error("404"), "gone"]) {
+    assert.equal(asSandboxGone(e, "sandboxes/sbx_1"), e);
+    assert.equal(isSandboxGone(e), false);
+  }
 });

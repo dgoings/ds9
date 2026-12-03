@@ -20,6 +20,20 @@ export class TemplateGone extends Error {
   }
 }
 
+// A cloud call named a sandbox id that no longer names a sandbox: the SDK's get by id answered 404.
+export class SandboxGone extends Error {
+  constructor(id: string, opts?: { cause?: unknown }) {
+    super(`cloud sandbox ${id} not found`, opts);
+    this.name = "SandboxGone";
+  }
+}
+
+// True when the error, or one it was caused by, is SandboxGone.
+export function isSandboxGone(e: unknown): boolean {
+  for (let x = e, n = 0; x instanceof Error && n < 10; x = x.cause, n++) if (x instanceof SandboxGone) return true;
+  return false;
+}
+
 // True when the error, or one it was caused by, is TemplateGone.
 export function isTemplateGone(e: unknown): boolean {
   for (let x = e, n = 0; x instanceof Error && n < 10; x = x.cause, n++) if (x instanceof TemplateGone) return true;

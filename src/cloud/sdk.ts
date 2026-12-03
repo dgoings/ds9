@@ -1,5 +1,5 @@
 import { ClientKits, pat, Sandboxes, type ClientCreateOptions, type KitLaunchOptions, type Sandbox } from "@docker/sandboxes";
-import { TemplateGone } from "../errors.ts";
+import { SandboxGone, TemplateGone } from "../errors.ts";
 import type { ExecResult } from "../types.ts";
 import type { CloudApi, CloudCreate, CloudSandbox, CloudSecret } from "./api.ts";
 
@@ -28,6 +28,12 @@ export function asTemplateGone(e: unknown): unknown {
     return new TemplateGone(raw.message, { cause: e });
   }
   return e;
+}
+
+// The SDK's get by id answers 404 (its NotFoundError) when no sandbox has that id: the sandbox is gone, and a name
+// that stood for it must be looked up again. Any other error is returned as it is.
+export function asSandboxGone(e: unknown, id: string): unknown {
+  return (e as { httpStatus?: unknown } | null | undefined)?.httpStatus === 404 ? new SandboxGone(id, { cause: e }) : e;
 }
 
 const errorFull = (e: unknown): string => {
@@ -98,7 +104,9 @@ export function effectiveMode(effective: { mode?: unknown; allowNetworks?: reado
 export function sdkApi(docker: { username: string; token: string }): CloudApi {
   const client = new Sandboxes({ auth: pat({ username: docker.username, personalAccessToken: docker.token }) });
 
-  const handle = (id: string): Promise<Sandbox> => client.get(id);
+  const handle = async (id: string): Promise<Sandbox> => {
+    try { return await client.get(id); } catch (e) { throw asSandboxGone(e, id); }
+  };
 
   const summary = (s: Sandbox): CloudSandbox => {
     const out: CloudSandbox = { id: s.name, displayName: s.displayName ?? "", status: String(s.status) };
