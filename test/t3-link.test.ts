@@ -347,20 +347,64 @@ test("the probe by an IPv6 address puts the bracketed address in --resolve", asy
   ]);
 });
 
-test("pair asks the https URL by the sandbox's address, and the URL it gives keeps the name", async () => {
+// Plain http is the default: port 80 already forwards to T3 on every --t3 sandbox, so there is no certificate to wait for.
+test("pair is over http by default: it asks the http URL by the sandbox's address with the short probe, and serves nothing", async () => {
   backend.execAnswers = [ok(), NODE, minted];
   const r = new FakeRunner([[["tailscale"], SUFFIX], [["curl"], { stdout: "200" }]]);
+  const got = await pair({ runner: r.run }, box, "My phone");
+  assert.equal(got.url, "http://ds9-a.tail1.ts.net/pair#token=tok123");
+  assert.equal(got.appLink, "t3code://pair?pairingUrl=http%3A%2F%2Fds9-a.tail1.ts.net%2Fpair%23token%3Dtok123");
+  assert.deepEqual(r.calls.map(c => c.argv), [["tailscale", "status", "--json"],
+    ["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", "2", "--resolve", "ds9-a.tail1.ts.net:80:100.101.102.103", "http://ds9-a.tail1.ts.net/"]]);
+  assert.deepEqual(argvs(), [["sh", "-c", "command -v t3"], ["tailscale", "status", "--json"], ["t3", "pair", "--label", "My phone", "--ttl", "10m"]]);
+  assert.equal(/\b100\./.test(got.url + got.appLink), false);
+});
+
+test("pair refuses a scheme other than http or https at once, with nothing run", async () => {
+  const r = new FakeRunner([]);
+  for (const bad of ["HTTPS", "ftp", ""]) {
+    await assert.rejects(pair({ runner: r.run }, box, "My phone", bad as "http"), (e: Ds9Error) => e.step === "t3" && e.message.includes("http or https"));
+  }
+  assert.deepEqual(r.calls, []);
+  assert.deepEqual(argvs(), []);
+});
+
+test("pair over http doesn't mind 443 serving another port, and never serves 443", async () => {
+  routes("http 80 3773\nhttps 443 3000\n");
+  backend.execAnswers = [ok(), NODE, minted];
+  const r = new FakeRunner([[["tailscale"], SUFFIX], [["curl"], { stdout: "200" }]]);
+  const got = await pair({ runner: r.run }, box, "p", "http");
+  assert.equal(got.url, "http://ds9-a.tail1.ts.net/pair#token=tok123");
+  assert.equal(argvs().some(a => a[1] === "serve"), false);
+  assert.equal(new TextDecoder().decode(backend.files.get(ROUTES)), "http 80 3773\nhttps 443 3000\n");
+});
+
+// A sandbox linked before http has no route on 80: pair serves it, as ds9 link does.
+test("pair over http serves 80 on a sandbox that lacks it, then probes and mints", async () => {
+  routes("https 443 3773\n");
+  const SELF = ok(JSON.stringify({ Self: { DNSName: "ds9-a.tail1.ts.net." } }));
+  backend.execAnswers = [ok(), ok(), SELF, NODE, minted];
+  const r = new FakeRunner([[["tailscale"], SUFFIX], [["curl"], { stdout: "200" }]]);
   const got = await pair({ runner: r.run }, box, "p");
+  assert.equal(got.url, "http://ds9-a.tail1.ts.net/pair#token=tok123");
+  assert.deepEqual(argvs().slice(0, 2), [["sh", "-c", "command -v t3"], ["tailscale", "serve", "--bg", "--tcp=80", "tcp://127.0.0.1:3773"]]);
+  assert.equal(new TextDecoder().decode(backend.files.get(ROUTES)), "https 443 3773\nhttp 80 3773\n");
+});
+
+test("pair --https asks the https URL by the sandbox's address, and the URL it gives keeps the name", async () => {
+  backend.execAnswers = [ok(), NODE, minted];
+  const r = new FakeRunner([[["tailscale"], SUFFIX], [["curl"], { stdout: "200" }]]);
+  const got = await pair({ runner: r.run }, box, "p", "https");
   assert.equal(got.url, "https://ds9-a.tail1.ts.net/pair#token=tok123");
   assert.deepEqual(r.calls.find(c => c.argv[0] === "curl")!.argv,
     ["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", "5", "--resolve", "ds9-a.tail1.ts.net:443:100.101.102.103", "https://ds9-a.tail1.ts.net/"]);
   assert.equal(/\b100\./.test(got.url + got.appLink), false);
 });
 
-test("pair returns the https URL and the encoded app link", async () => {
+test("pair --https returns the https URL and the encoded app link", async () => {
   backend.execAnswers = [ok(), ok("{}"), minted];
   const r = new FakeRunner([[["tailscale"], SUFFIX], [["curl"], { stdout: "200" }]]);
-  const got = await pair({ runner: r.run }, box, "My phone");
+  const got = await pair({ runner: r.run }, box, "My phone", "https");
   assert.equal(got.url, "https://ds9-a.tail1.ts.net/pair#token=tok123");
   assert.equal(got.appLink, "t3code://pair?pairingUrl=" + encodeURIComponent(got.url));
   assert.equal(got.appLink, "t3code://pair?pairingUrl=https%3A%2F%2Fds9-a.tail1.ts.net%2Fpair%23token%3Dtok123");
@@ -370,13 +414,13 @@ test("pair returns the https URL and the encoded app link", async () => {
   assert.deepEqual(r.calls.map(c => c.argv), [["tailscale", "status", "--json"], ["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", "5", "https://ds9-a.tail1.ts.net/"]]);
 });
 
-test("pair serves 443 once, then waits for the certificate with today's probe before it mints", async () => {
+test("pair --https serves 443 once, then waits for the certificate with today's probe before it mints", async () => {
   routes("http 80 3773\n");
   const SELF = ok(JSON.stringify({ Self: { DNSName: "ds9-a.tail1.ts.net." } }));
   backend.execAnswers = [ok(), ok(), SELF, ok("{}"), minted];
   const slept: number[] = [];
   const r = new FakeRunner([[["tailscale"], SUFFIX], [["curl"], { stdout: "000", code: 28 }], [["curl"], { stdout: "502" }], [["curl"], { stdout: "200" }]]);
-  const got = await pair({ runner: r.run, sleep: async ms => { slept.push(ms); } }, box, "p");
+  const got = await pair({ runner: r.run, sleep: async ms => { slept.push(ms); } }, box, "p", "https");
   assert.equal(got.url, "https://ds9-a.tail1.ts.net/pair#token=tok123");
   assert.deepEqual(argvs(), [
     ["sh", "-c", "command -v t3"],
@@ -393,27 +437,30 @@ test("pair serves 443 once, then waits for the certificate with today's probe be
   assert.equal(order, backend.calls.length - 1);
 });
 
-test("pair refuses when 443 serves another port, and says how to give it back", async () => {
+test("pair --https refuses when 443 serves another port, and says how to give it back", async () => {
   for (const file of ["http 80 3773\nhttps 443 3000\n", "3000\n"]) {
     routes(file);
     backend.calls = [];
     backend.execAnswers = [ok()];
     const r = new FakeRunner([[["tailscale"], SUFFIX]]);
-    await assert.rejects(pair({ runner: r.run }, box, "p"), (e: Ds9Error) => e.step === "t3"
-      && e.message === "443 on ds9-a serves port 3000 (ds9 serve), and ds9 pair needs it for T3. Give it back to T3, which stops serving port 3000: ds9 serve ds9-a 3773");
+    await assert.rejects(pair({ runner: r.run }, box, "p", "https"), (e: Ds9Error) => e.step === "t3"
+      && e.message === "443 on ds9-a serves port 3000 (ds9 serve), and ds9 pair --https needs it for T3. Give it back to T3, which stops serving port 3000: ds9 serve ds9-a 3773");
     assert.deepEqual(argvs(), [["sh", "-c", "command -v t3"]]);
     assert.deepEqual(r.calls, []);
   }
 });
 
-test("pair gives up after 180 seconds and mints nothing", async () => {
-  routes("http 80 3773\nhttps 443 3773\n");
-  backend.execAnswers = [ok()];
-  let t = 0;
-  const r = new FakeRunner([[["tailscale"], SUFFIX]]);
-  await assert.rejects(pair({ runner: r.run, sleep: async ms => { t += ms; }, now: () => new Date(t) }, box, "p"),
-    (e: Ds9Error) => e.step === "t3" && e.message === "timed out after 180s waiting for T3 at https://ds9-a.tail1.ts.net");
-  assert.equal(argvs().some(a => a[1] === "pair"), false);
+test("pair gives up after 180 seconds and mints nothing, over either scheme", async () => {
+  for (const scheme of ["http", "https"] as const) {
+    routes("http 80 3773\nhttps 443 3773\n");
+    backend.calls = [];
+    backend.execAnswers = [ok()];
+    let t = 0;
+    const r = new FakeRunner([[["tailscale"], SUFFIX]]);
+    await assert.rejects(pair({ runner: r.run, sleep: async ms => { t += ms; }, now: () => new Date(t) }, box, "p", scheme),
+      (e: Ds9Error) => e.step === "t3" && e.message === `timed out after 180s waiting for T3 at ${scheme}://ds9-a.tail1.ts.net`);
+    assert.equal(argvs().some(a => a[1] === "pair"), false);
+  }
 });
 
 test("the short probe asks with a 2 second limit every half second, and gives up after 180 seconds", async () => {

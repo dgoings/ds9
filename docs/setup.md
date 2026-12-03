@@ -195,8 +195,8 @@ them beside these.
   "grants": [
     // Your own devices reach each other on every port.
     {"src": ["autogroup:member"], "dst": ["autogroup:self"], "ip": ["*"]},
-    // Your devices reach sandboxes on every port: T3's link (80), pairing
-    // and `ds9 serve` (443), and dev servers such as :3000.
+    // Your devices reach sandboxes on every port: T3's link and pairing (80),
+    // `ds9 pair --https` and `ds9 serve` (443), and dev servers such as :3000.
     {"src": ["autogroup:member"], "dst": ["tag:sbx"], "ip": ["*"]},
     // A sandbox reaches another sandbox only on the ports DS9 serves.
     {"src": ["tag:sbx"], "dst": ["tag:sbx"], "ip": ["tcp:80", "tcp:443"]}
@@ -436,8 +436,10 @@ ds9 rm <box>
 `create` takes a few minutes the first time, while the kits build. It
 prints the sandbox's name, which is `<box>` in the commands after it, and its
 T3 address. The sandbox shows up in the T3 Code app. `agent` prints Claude's
-answer. `pair` prints a QR: scan it with your phone to open the sandbox's
-threads there. `rm` backs up the work, unlinks it from T3 and removes it.
+answer. `pair` prints a QR: scan it with the T3 app's **Scan QR code** to
+open the sandbox's threads on your phone. It pairs over plain http; on an
+iPhone or iPad, use `ds9 pair <box> --https`. `rm` backs up the work,
+unlinks it from T3 and removes it.
 
 Check: `ds9 ls` no longer lists the sandbox.
 

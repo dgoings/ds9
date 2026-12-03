@@ -123,7 +123,7 @@ Prefer `delegate_task` when you are a T3 thread: it gives Dylan the card and you
 
 ## A phone, and the T3 link
 
-For a phone, run `ds9 pair <box>` and give Dylan the QR it prints, to scan. Never give him the URL or the app link: they hold a pairing token, and the app link does not open on a phone.
+For a phone, run `ds9 pair <box>` and give Dylan the QR it prints, to scan. It pairs over plain http, which his Android phone takes; on an iPhone or iPad, use `ds9 pair <box> --https`. Never give him the URL or the app link: they hold a pairing token, and the app link does not open on a phone.
 Never put the pairing output in a file, an issue or the task text. A pairing works once and expires in 10 minutes. Run `ds9 pair` again for another.
 The link survives a stop, a start and a move. It expires after 30 days, and the hourly sweep renews it while the sandbox runs.
 If T3 says the link has expired, start the sandbox and link it again: `ds9 start <box> [--cloud] --json`, then `ds9 link <box> [--cloud] --json`.

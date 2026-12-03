@@ -964,9 +964,9 @@ test("create --tailnet asks for the layer, and serve prints the URL", async () =
   assert.equal(t.err, "");
 });
 
-test("serve on a T3 sandbox warns that ds9 pair needs 443, unless it serves T3's own port", async () => {
+test("serve on a T3 sandbox warns that ds9 pair --https needs 443, unless it serves T3's own port", async () => {
   const dns = { exitCode: 0, stdout: '{"Self":{"DNSName":"ds9-a.tail1234.ts.net."}}', stderr: "" };
-  const WARNING = "ds9-a runs T3, and ds9 pair needs 443 for it: pair refuses while 443 serves port 3000. Give 443 back to T3 with: ds9 serve ds9-a 3773";
+  const WARNING = "ds9-a runs T3, and ds9 pair --https needs 443 for it: pair --https refuses while 443 serves port 3000. Give 443 back to T3 with: ds9 serve ds9-a 3773";
   t.ds9.execResults = [OK, dns, OK];
   assert.equal(await main(["serve", "ds9-a", "3000"], t), 0);
   assert.deepEqual(t.ds9.execed[2]![0], ["sh", "-c", "command -v t3"]);
@@ -1262,7 +1262,7 @@ test("link without a T3 CLI is refused", async () => {
   assert.equal(await main(["link", "ds9-a"], t), 1);
   assert.equal(t.err, `ds9 link: no T3 CLI at ${cli}. Install T3 Code, or set DS9_T3_CLI.\n`);
 });
-const URL_TOKEN = `${PAIR_A}/pair#token=tok123`;
+const URL_TOKEN = `${URL_A}/pair#token=tok123`;
 const APP_LINK = "t3code://pair?pairingUrl=" + encodeURIComponent(URL_TOKEN);
 const qrOf = (color: boolean): string => render(encode(new TextEncoder().encode(URL_TOKEN)), color);
 test("pair prints the URL, the app link and a QR", async () => {
@@ -1324,10 +1324,24 @@ test("the pairing token is on two lines and in the QR, nowhere else", async () =
   assert.equal(await main(["pair", "ds9-a"], t), 1);
   assert.equal((t.out + t.err).includes("tok123"), false);
 });
+test("pair is over http unless --https asks for the certificate route", async () => {
+  const { runner } = t3Io();
+  t.ds9.execResults = [OK, OK, MINT];
+  assert.equal(await main(["pair", "ds9-a", "--json"], t), 0);
+  assert.equal(JSON.parse(t.out).url, URL_TOKEN);
+  assert.equal(runner.calls.find(c => c.argv[0] === "curl")!.argv.at(-1), `${URL_A}/`);
+  t.out = "";
+  const again = t3Io();
+  t.ds9.execResults = [OK, OK, MINT];
+  assert.equal(await main(["pair", "ds9-a", "--https", "--json"], t), 0);
+  const https = `${PAIR_A}/pair#token=tok123`;
+  assert.deepEqual(JSON.parse(t.out), { url: https, appLink: "t3code://pair?pairingUrl=" + encodeURIComponent(https), qr: render(encode(new TextEncoder().encode(https)), false) });
+  assert.equal(again.runner.calls.find(c => c.argv[0] === "curl")!.argv.at(-1), `${PAIR_A}/`);
+});
 test("usage lists link, pair and --t3", () => {
   assert.match(USAGE, /\[--tailnet\] \[--t3\]\n/);
   assert.match(USAGE, /\n {2}ds9 link <box> \[--cloud\|--local\]\n/);
-  assert.match(USAGE, /\n {2}ds9 pair <box> \[--device D\] \[--cloud\|--local\]\n/);
+  assert.match(USAGE, /\n {2}ds9 pair <box> \[--device D\] \[--https\] \[--cloud\|--local\]\n/);
 });
 
 test("kit build --push prints the template, and with --json one line", async () => {

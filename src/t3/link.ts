@@ -8,7 +8,7 @@ import type { T3, T3Environment } from "./t3.ts";
 export const T3_PORT = 3773;
 // The laptop links to T3 over plain HTTP on the tailnet: WireGuard already encrypts it, and there is no certificate to wait for.
 export const T3_ROUTE = { scheme: "http", listen: 80 } as const;
-// `ds9 pair` and guest sharing use HTTPS on 443, served the first time it is asked for.
+// `ds9 pair --https` and guest sharing use HTTPS on 443, served the first time it is asked for.
 export const PAIR_ROUTE = { scheme: "https", listen: 443 } as const;
 // How the laptop asks a URL until it answers 200: the curl limit in seconds and the sleep between tries.
 export interface Probe { runner: Runner; sleep?: (ms: number) => Promise<void>; now?: () => Date }
@@ -238,20 +238,27 @@ export async function link(deps: { t3: T3 } & Probe, box: Box, made?: Prepared):
   }
 }
 
-// The token is only in the result: the URL and the app link. Pairing uses HTTPS on 443, served the first time it is
-// asked for; that first pair waits for the certificate.
-export async function pair(deps: Probe, box: Box, device: string): Promise<{ url: string; appLink: string }> {
+// The token is only in the result: the URL and the app link. Pairing is over plain http on 80 by default, the route the
+// laptop's link uses, so there is no certificate to wait for; the Android T3 app pairs over it. iOS is unchecked there
+// (App Transport Security), so https asks for HTTPS on 443, served the first time it is asked for; that first pair
+// waits for the certificate.
+export async function pair(deps: Probe, box: Box, device: string, scheme: Scheme = "http"): Promise<{ url: string; appLink: string }> {
   checkDevice(device);
+  // From plain JavaScript a caller can pass anything: refuse it here, not after a 180 s probe of a bad URL.
+  if (scheme !== "http" && scheme !== "https") throw fail(`the scheme is http or https, not ${String(scheme)}`);
   await ready(box);
-  // 443 may serve a port of the user's (ds9 serve). Pairing doesn't take it back without being told to.
-  const held = (await savedRoutes(box)).find(r => r.listen === PAIR_ROUTE.listen && r.port !== T3_PORT);
-  if (held !== undefined) {
-    const n = box.info.name;
-    throw fail(`443 on ${n} serves port ${held.port} (ds9 serve), and ds9 pair needs it for T3. Give it back to T3, which stops serving port ${held.port}: ds9 serve ${n} ${T3_PORT}`);
+  if (scheme === "https") {
+    // 443 may serve a port of the user's (ds9 serve). Pairing doesn't take it back without being told to.
+    const held = (await savedRoutes(box)).find(r => r.listen === PAIR_ROUTE.listen && r.port !== T3_PORT);
+    if (held !== undefined) {
+      const n = box.info.name;
+      throw fail(`443 on ${n} serves port ${held.port} (ds9 serve), and ds9 pair --https needs it for T3. Give it back to T3, which stops serving port ${held.port}: ds9 serve ${n} ${T3_PORT}`);
+    }
   }
-  await servedT3(box, PAIR_ROUTE);
-  const [base, at] = await Promise.all([workerUrl(deps.runner, box.info.name, "https"), nodeAddress(box)]);
-  await answering(deps, base, CERT_PROBE, at);
+  // Every --t3 sandbox has its route on 80 already; one linked before http gets it here, as ds9 link gives it.
+  await servedT3(box, scheme === "https" ? PAIR_ROUTE : T3_ROUTE);
+  const [base, at] = await Promise.all([workerUrl(deps.runner, box.info.name, scheme), nodeAddress(box)]);
+  await answering(deps, base, scheme === "https" ? CERT_PROBE : SHORT_PROBE, at);
   const token = await mintToken(box, device);
   const url = `${base}/pair#token=${token}`;
   return { url, appLink: "t3code://pair?pairingUrl=" + encodeURIComponent(url) };

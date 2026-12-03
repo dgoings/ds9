@@ -52,6 +52,9 @@ ds9 create --t3 --repo octocat/Hello-World
 ds9 pair ds9-hello-world-p2m7d
 ```
 
+`ds9 pair` pairs over plain http on the tailnet. On an iPhone or iPad, use
+`ds9 pair <box> --https`.
+
 Every command, flag and output: [docs/usage.md](docs/usage.md).
 
 ## Layout

@@ -1205,12 +1205,13 @@ rather than lose the routes in it. `serve` writes the file whole, through
 the file API. On a sandbox the create has just made, it doesn't read the
 file first: there is none yet.
 
-**On a `--t3` sandbox, 443 is for pairing.** `ds9 pair` serves T3 on 443.
-`ds9 serve <box> <port>` takes 443 for that port and warns: `<box> runs T3,
-and ds9 pair needs 443 for it: pair refuses while 443 serves port <port>.
-Give 443 back to T3 with: ds9 serve <box> 3773`. Until then `ds9 pair`
-refuses with a message that names the port. `ds9 serve <box> 3773` gives
-443 back to T3 and stops serving the other port. With `--json` the warning
+**On a `--t3` sandbox, 443 is for pairing over HTTPS.** `ds9 pair --https`
+serves T3 on 443. `ds9 serve <box> <port>` takes 443 for that port and warns:
+`<box> runs T3, and ds9 pair --https needs 443 for it: pair --https refuses
+while 443 serves port <port>. Give 443 back to T3 with: ds9 serve <box> 3773`.
+Until then `ds9 pair --https` refuses with a message that names the port.
+`ds9 pair` over http doesn't use 443, so it still works.
+`ds9 serve <box> 3773` gives 443 back to T3 and stops serving the other port. With `--json` the warning
 is in `warnings`.
 After a move
 the arrival starts `tailscaled` where it is not running, and logs in again
@@ -1318,13 +1319,14 @@ the sandbox's MagicDNS name, never its `100.x` address: off the tailnet that
 name doesn't resolve, but the address could reach someone else in clear.
 Over http, T3's web page has no notifications, its copy buttons fall back to
 ⌘C, and guest sharing doesn't work; the desktop app's link is not affected.
-`ds9 pair` uses HTTPS (see `ds9 pair <box>`).
+`ds9 pair` uses this http link too; `ds9 pair --https` uses HTTPS (see
+`ds9 pair <box>`).
 
 **Why a TCP forward, not `--http=80`.** Tailscale 1.104 fetches a
 certificate for every web route it serves, plain http ones too (fixed in
 1.106.0). A TCP forward is not a web route, so a create fetches no
 certificate. A sandbox fetches one only when it first serves HTTPS:
-`ds9 pair`, or `ds9 serve`. A TCP forward passes bytes through, so T3 gets
+`ds9 pair --https`, or `ds9 serve`. A TCP forward passes bytes through, so T3 gets
 no `X-Forwarded-*` or `Tailscale-User-*` headers on the http link; nothing in
 DS9 or T3 reads them today. A sandbox made before this change still has a
 web route on port 80; when DS9 serves T3 there again, it takes that route off
@@ -1423,7 +1425,7 @@ has no T3 server. Make one with ds9 create --t3`.
 
 ```fish
 ds9 pair ds9-hello-world-k3x9q
-ds9 pair ds9-hello-world-k3x9q --device "Work iPad" --cloud
+ds9 pair ds9-hello-world-k3x9q --device "Work iPad" --https --cloud
 ```
 
 Makes a pairing link for a phone or another device, so it can open the
@@ -1432,23 +1434,33 @@ sandbox's T3 threads. `--device` is the name the device gets in T3,
 characters. It prints three things: the pairing URL, an app link, and a QR
 code of the URL. The link works once and expires in 10 minutes.
 
-**The pairing URL is HTTPS**, `https://<name>.<tailnet>.ts.net/pair#token=…`,
-since the phone app may refuse plain HTTP. A create doesn't serve HTTPS, so
-the first `ds9 pair` of a sandbox serves T3 on 443 (`tailscale serve --bg
---https=443 http://127.0.0.1:3773`) and waits up to 180 seconds for that URL
+**The pairing URL is plain http**, `http://<name>.<tailnet>.ts.net/pair#token=…`,
+on the route the laptop's link uses (port 80). It needs no certificate, so
+it never waits for Let's Encrypt. WireGuard encrypts it on the tailnet. The
+laptop asks that URL by the sandbox's address until it answers, then mints
+the code. A sandbox linked before http gets the route on 80 first, as
+`ds9 link` gives it. The Android T3 app pairs over http (checked 2026-12-03:
+use the app's **Scan QR code**; the camera app opens the page in the
+browser instead).
+
+**`--https` pairs over HTTPS**, `https://<name>.<tailnet>.ts.net/pair#token=…`.
+Use it for an iPhone or iPad until iOS is checked over http: its App
+Transport Security may refuse plain http in apps. A create doesn't serve
+HTTPS, so the first `ds9 pair --https` of a sandbox serves T3 on 443
+(`tailscale serve --bg --https=443 http://127.0.0.1:3773`) and waits up to 180 seconds for that URL
 to answer, which takes about 33 seconds for the certificate. The laptop asks
 by the sandbox's address, as a create does. It saves the
 route, so a move serves it again, and later pairs don't wait. Guest sharing
 uses the same route. Each sandbox name that serves HTTPS costs one
 certificate, and the tailnet gets 50 a week. Past that, Let's Encrypt
 refuses until a slot frees (about one every 3 hours 22 minutes), and
-`ds9 pair` times out after 180 seconds. The sandbox's `tailscaled` log
+`ds9 pair --https` times out after 180 seconds. The sandbox's `tailscaled` log
 (`/var/log/ds9-tailscaled.log`, as root) then has a `rateLimited` line with
 the time to retry.
 
 **If 443 serves another port** (`ds9 serve <box> <port>`, or a file from
-before this version), `ds9 pair` refuses rather than take it: `443 on <box>
-serves port <port> (ds9 serve), and ds9 pair needs it for T3. Give it back
+before this version), `ds9 pair --https` refuses rather than take it: `443 on <box>
+serves port <port> (ds9 serve), and ds9 pair --https needs it for T3. Give it back
 to T3, which stops serving port <port>: ds9 serve <box> 3773`. It refuses
 because taking 443 would stop serving that port with no word to anyone.
 
@@ -2028,7 +2040,8 @@ gets `warn(text)` in its options for what it finds and leaves. The entry
 credentials`. `layers: ["t3"]` brings the tailnet layer with it. `ds9/t3`
 also exports `link`, `pair`, `workerUrl`, the `T3` CLI wrapper, `t3Cli(env,
 home)`, which finds the CLI as `ds9` does, and the QR encoder (`encode`,
-`render`). `pair` returns `{ url, appLink }`, and these hold the pairing
+`render`). `pair(deps, box, device, scheme)` pairs over `"http"` unless
+`scheme` is `"https"`. It returns `{ url, appLink }`, and these hold the pairing
 token, so show the person a QR of `url` and keep both out of logs.
 
 ## Checking it against the real services
