@@ -2414,6 +2414,12 @@ Ranked by gain for the work:
    cloud `--t3` create that saves 19 listings (2.7–3.2 s) and 17 gets
    (2.2–2.5 s): about 5 s, and 0.15–0.3 s off every cloud exec elsewhere
    (`exec`, `agent`, `runs`).
+   **Built 2026-12-03** as a name-to-id cache in the cloud backend: a cloud
+   `--t3` create now lists the account once instead of 27 times, about
+   1.7 s faster (29.6 s to 28.0 s, other agents loading the account). The
+   SDK still gets the sandbox by id on every call (about 25 per create,
+   2.2–2.5 s): left for the story "Cache the SDK's cloud sandbox object per
+   id".
 4. **Log into the tailnet next to the workspace steps.** Start the tailnet
    layer's work as soon as the sandbox runs, and the mkdir, clone or upload
    and Git identity beside it. `t3 project add` still waits for the clone.
