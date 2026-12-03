@@ -275,6 +275,19 @@ test("a create's link still unlinks an old link at another address, and links it
   assert.deepEqual(d.calls, ["unlink e1", "link http://ds9-a.tail1.ts.net tok9", "link https://ds9-a.tail1.ts.net tok123"]);
 });
 
+test("a create stopped while its link unlinks an old link makes no new link, and links the old one back", async () => {
+  backend.execAnswers = [minted];
+  const d = deps([OLD]);
+  const listed = d.t3.environments();
+  d.calls.length = 0;
+  let stop = false;
+  const unlink = d.t3.unlink.bind(d.t3);
+  (d.t3 as { unlink: (id: string) => Promise<void> }).unlink = async (id: string) => { await unlink(id); stop = true; };
+  await assert.rejects(link({ t3: d.t3, runner: d.runner.run }, box, { url: "http://ds9-a.tail1.ts.net", code: Promise.resolve("tok9"), listed, stopped: () => stop }),
+    (e: Ds9Error) => e.message.startsWith("the T3 link of ds9-a was stopped"));
+  assert.deepEqual(d.calls, ["unlink e1", "link https://ds9-a.tail1.ts.net tok123"]);
+});
+
 test("link links again when a link exists", async () => {
   backend.execAnswers = [ok(), minted, ok(), minted];
   const d = deps([env("e", "2026-12-01T00:00:00Z")]);

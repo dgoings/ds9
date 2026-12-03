@@ -172,7 +172,9 @@ const time = (e: T3Environment): number => {
 
 // What a create has for the link. It has just checked T3, served its route and had the URL answer, so the link
 // checks none of it again. The code was minted and the laptop's environments listed beside serve and the probe.
-export interface Prepared { url: string; code: Promise<string>; listed: Promise<T3Environment[]> }
+// stopped: true once the create was interrupted. It is checked right before the link call, so an old link unlinked
+// while the interrupt came is linked back and no new link is made to a sandbox being removed.
+export interface Prepared { url: string; code: Promise<string>; listed: Promise<T3Environment[]>; stopped?: () => boolean }
 
 // The id of the link at the URL, the newest when there are several.
 function linkedAt(all: T3Environment[], url: string): string | undefined {
@@ -217,6 +219,7 @@ export async function link(deps: { t3: T3 } & Probe, box: Box, made?: Prepared):
       replaced.push(was);
     }
     const code = await (made?.code ?? timed("link mint code", () => mintToken(box, LINK_LABEL)));
+    if (made?.stopped?.() === true) throw fail(`the T3 link of ${name} was stopped`);
     const printed = await timed("link call", () => deps.t3.link(url, code));
     const environmentId = printed ?? await timed("link list after", async () => {
       const id = linkedAt(await deps.t3.environments(), url);
