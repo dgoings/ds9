@@ -84,7 +84,8 @@ test("environments takes the list once it is whole, and bounds the wait", async 
   const r = new FakeRunner([[[CLI], { stdout: "[]" }]]);
   await new T3(r.run, CLI).environments();
   const opts = r.calls[0]!.opts!;
-  assert.equal(typeof opts.timeoutMs, "number");
+  // T3 checks its links side by side: 3 stopped links still print at 3.2 s. The bound leaves plenty of room above that.
+  assert.ok(opts.timeoutMs !== undefined && opts.timeoutMs >= 30_000, `bound ${opts.timeoutMs}`);
   const done = opts.doneWhen!;
   assert.equal(done(fixture), true);
   assert.equal(done("[]\n"), true);
@@ -94,7 +95,7 @@ test("environments takes the list once it is whole, and bounds the wait", async 
 });
 
 test("a list that times out says so", async () => {
-  const r = new FakeRunner([[[CLI], { code: 124, stderr: "timed out after 15s" }]]);
+  const r = new FakeRunner([[[CLI], { code: 124, stderr: "timed out after 30s" }]]);
   await assert.rejects(new T3(r.run, CLI).environments(), (e: Ds9Error) => e.step === "t3" && /exited 124: timed out/.test(e.message));
 });
 

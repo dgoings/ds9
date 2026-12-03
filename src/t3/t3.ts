@@ -13,10 +13,11 @@ export function t3Cli(env: Record<string, string | undefined>, home: string): st
 // T3 0.1.13's line on a link: "Linked <name> (<environment id>) with full-access access, until <date>." Human-readable
 // text that a later T3 may change, so a caller that finds no id lists the environments instead.
 const LINKED = /^Linked .+ \(([A-Za-z0-9._:-]+)\) with /m;
-// T3 0.1.13's list gives each link 3 s to answer and prints, then stays up until a connection to a link that doesn't
-// answer gives up, about 10 s from its start. So the list is taken once it is whole, and the CLI is stopped. The bound
-// is for a list that never prints.
-const LIST_LIMIT_MS = 15_000;
+// T3 0.1.13's list gives each link 3 s to answer, all at once, and prints, then stays up until a connection to a link
+// that doesn't answer gives up, about 10 s from its start. So the list is taken once it is whole, and the CLI is stopped.
+// The bound is for a list that never prints. With 3 stopped links it still printed at 3.2 s, so 30 s leaves plenty of
+// room. A list that hits it is code 124, and environments() throws: a create's link step fails, and `ds9 rm` warns.
+const LIST_LIMIT_MS = 30_000;
 const wholeList = (stdout: string): boolean => {
   try { return Array.isArray(JSON.parse(stdout)); } catch { return false; }
 };

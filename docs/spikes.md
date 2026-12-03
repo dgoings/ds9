@@ -3778,7 +3778,8 @@ Story DS9-01M8YH9M2954AYGH7R6D8DQ103. T3 0.1.13 on the laptop, branch
 | none | 0.22–0.25 s |
 | one or two that answer, also while a `create --t3` links beside it (120 lists) | 0.23–0.38 s |
 | one to a stopped laptop sandbox (`ds9 stop`) | 10.75–10.77 s, every time (10 lists) |
-| one to a removed sandbox's name | not timed: the name fails to resolve at once (curl: 2 ms) |
+| three to stopped laptop sandboxes | printed at 3.23–3.24 s, exit at 10.75–10.77 s (3 lists) |
+| one to a sandbox removed with `sbx rm`, outside DS9 | printed at 3.22–3.23 s, exit at 10.74–10.76 s (6 lists) |
 
 - **T3 prints the list after 3.2 s and exits at 10.76 s.** T3's list asks
   each link whether it answers, and gives that 3 s (`LIST_PROBE_TIMEOUT`
@@ -3792,15 +3793,28 @@ Story DS9-01M8YH9M2954AYGH7R6D8DQ103. T3 0.1.13 on the laptop, branch
   keeps its link), one mid-move or mid-start, or another agent's. During
   this work another agent's link went unreachable for a while, and a plain
   list took 10.75 s.
+- **T3 checks its links all at once, not in turn.** Three stopped links
+  print at the same 3.2 s as one.
+- **A sandbox removed outside DS9 is the same as a stopped one.** `sbx rm`
+  leaves the node on the tailnet, offline, and the link stays. Only DS9's
+  `rm` unlinks it and removes the node.
 - **Stopping T3 once it has printed is safe.** The list's one write (a
   link's label) happens before it prints. SIGTERM then ends it in 10–20 ms
   (exit 130), and no process is left.
 
 **The fix in DS9.** `T3.environments()` takes the list as soon as the
 output is a whole JSON list, then stops the CLI. The runner got a
-`doneWhen` check for that. The list is also bounded at 15 s, for one that
-never prints. Every list DS9 runs gains: a create's, `ds9 link`, `ds9 rm`
-and the hourly sweep.
+`doneWhen` check for that. A command that exits within 0.2 s of a whole
+list keeps its own exit code; one that stays up is taken as done (code 0)
+and stopped: SIGTERM, then SIGKILL 2 s later if it is still up. The list
+is also bounded at 30 s, for one that never prints. Since T3 checks links
+all at once, a real list prints well inside that. Every list DS9 runs
+gains: a create's, `ds9 link`, `ds9 rm` and the hourly sweep.
+
+A list that hits the bound is code 124 and fails. In a create that fails
+the link step, and so the create. In `ds9 rm` the sandbox is still
+removed, with a warning that names the manual steps: `t3 environment
+list`, then `t3 environment unlink <id>`.
 
 `DS9_TIMING=1 ./bin/ds9 create --t3` on the laptop:
 
@@ -3826,5 +3840,7 @@ unanswering link costs it up to 3.3 s per sandbox. A create still waits
 for its list before the link call, since the list finds an old link to
 unlink first.
 
-Cleanup: every sandbox was named `ds9-live-sl-…` and removed by name with
-`ds9 rm --force`, which unlinked it.
+Cleanup: every sandbox was named `ds9-live-sl-…` or `ds9-spike-sl-…` and
+removed by name with `ds9 rm --force`, which unlinked it. The one removed
+with `sbx rm` was unlinked by its id, and its node removed by a DS9 create
+and `rm` of the same name.

@@ -477,12 +477,20 @@ test("a failed unlink is a warning with the command to run", async () => {
   assert.deepEqual(await layer.removed!(info, false), [
     `couldn't unlink ds9-a from T3 (t3 environment unlink exited 1: busy). Unlink it: ${CLI} environment unlink a1`,
   ]);
-  // A listing that fails says nothing about this sandbox, so it is no warning: most sandboxes have no T3.
-  ({ layer } = setup([[["tailscale"], SUFFIX], [[CLI, "environment", "list"], { code: 2, stderr: "down" }]]));
-  assert.deepEqual(await layer.removed!(info, false), []);
 });
 
-test("removed without the tailnet URL unlinks only an environment of the sandbox's name, and is quiet otherwise", async () => {
+// The list may fail or time out (a list that never prints is stopped after a bound). The sandbox may still have a link,
+// and a stale link slows every later list, so a failed list is a warning with the steps to unlink by hand.
+test("a list that fails or times out in removed is a warning with the steps to unlink", async () => {
+  const steps = `If it has a link, find its id with ${CLI} environment list, then unlink it: ${CLI} environment unlink <id>`;
+  let { runner, layer } = setup([[["tailscale"], SUFFIX], [[CLI, "environment", "list"], { code: 2, stderr: "down" }]]);
+  assert.deepEqual(await layer.removed!(info, false), [`couldn't check T3 for a link to ds9-a (t3 environment list exited 2: down). ${steps}`]);
+  assert.equal(runner.calls.some(c => c.argv[2] === "unlink"), false);
+  ({ layer } = setup([[["tailscale"], SUFFIX], [[CLI, "environment", "list"], { code: 124, stderr: "timed out after 30s" }]]));
+  assert.deepEqual(await layer.removed!(info, false), [`couldn't check T3 for a link to ds9-a (t3 environment list exited 124: timed out after 30s). ${steps}`]);
+});
+
+test("removed without the tailnet URL unlinks only an environment of the sandbox's name", async () => {
   const NO_TAILSCALE: [string[], Partial<RunResult>] = [["tailscale"], { code: 1, stderr: "not logged in" }];
   // No environment of this name: nothing to say.
   let { runner, layer } = setup([NO_TAILSCALE, [[CLI, "environment", "list"], json([env("b1", "https://ds9-b.tail1.ts.net", "2026-12-01T00:00:00Z"), env("x", "https://ds9-ab.tail1.ts.net", "2026-12-01T00:00:00Z")])]]);
@@ -497,9 +505,9 @@ test("removed without the tailnet URL unlinks only an environment of the sandbox
   assert.deepEqual(await layer.removed!(info, false), [
     `couldn't unlink ds9-a from T3 (t3 environment unlink exited 1: busy). Unlink it: ${CLI} environment unlink a1`,
   ]);
-  // A listing that fails too: nothing to say.
+  // A listing that fails too: a warning.
   ({ layer } = setup([NO_TAILSCALE, [[CLI, "environment", "list"], { code: 2, stderr: "down" }]]));
-  assert.deepEqual(await layer.removed!(info, false), []);
+  assert.match((await layer.removed!(info, false)).join("|"), /^couldn't check T3 for a link to ds9-a \(t3 environment list exited 2: down\)\. /);
 });
 
 test("activity reads running and last from the threads", async () => {
