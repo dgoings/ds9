@@ -833,25 +833,36 @@ liveTest("an http-linked T3 sandbox keeps its link across a move to the cloud an
     const made = await ds9cli<{ url?: string }>(["create", "--name", name, "--t3"], { timeoutMs: 20 * MINUTE });
     url = made.url;
     isHttpLink(url);
-    const before = await ds9cli<{ environmentId: string }>(["link", name]);
+    const [before, ...more] = environmentsAt(await t3.environments(), url);
+    assert.ok(before !== undefined && more.length === 0, "t3 environment list doesn't have one link at the sandbox's host after the create");
+    // The link the create made, read without linking again: a new link of the same server would get the same id.
+    let now = [before];
+    const kept = (where: string): void => {
+      assert.equal(now.length, 1, `t3 environment list has ${now.length} links at the sandbox's host ${where}, not one`);
+      assert.equal(now[0]!.environmentId, before.environmentId, `the link's environment changed ${where}`);
+      assert.ok(now[0]!.urls.some(u => u.startsWith("http://")), `the link is not over http ${where}`);
+      assert.equal(now[0]!.expiresAt, before.expiresAt, `the link was made again ${where}`);
+    };
 
     await moveTo(name, "cloud");
     await settleOn(name, "cloud");
-    // In the cloud the http URL answers, and the link is the same environment.
+    // In the cloud the http URL answers, and the same link is there.
     assert.equal(await answers(url), 200, "the sandbox's http URL did not answer 200 from the laptop within 3 minutes of the move to the cloud");
-    const inCloud = await ds9cli<{ environmentId: string; url: string }>(["link", name, "--cloud"]);
-    assert.equal(inCloud.environmentId, before.environmentId, "the link changed across the move to the cloud");
-    assert.equal(inCloud.url, url, "the link's URL changed across the move to the cloud");
+    now = environmentsAt(await t3.environments(), url);
+    kept("after the move to the cloud");
 
     await moveTo(name, "local");
     await settleOn(name, "local");
 
     // The laptop gets an answer from the sandbox's URL: the tailnet daemon and the T3 server came back as runs.
     assert.equal(await answers(url), 200, "the sandbox's URL did not answer 200 from the laptop within 3 minutes of the move back");
+    now = environmentsAt(await t3.environments(), url);
+    kept("after the move back");
 
-    const after = await ds9cli<{ environmentId: string }>(["link", name]);
-    assert.equal(after.environmentId, before.environmentId, "the link changed across the move");
-    assert.equal(environmentsAt(await t3.environments(), url).length, 1, "t3 environment list doesn't have the URL once");
+    // A renewal after the moves keeps the environment and the URL.
+    const after = await ds9cli<{ environmentId: string; url: string }>(["link", name]);
+    assert.equal(after.environmentId, before.environmentId, "ds9 link after the move gave another environment");
+    assert.equal(after.url, url, "ds9 link after the move used another URL");
 
     const services = (await runsOf(name, "--local")).filter(r => r.label?.startsWith("ds9 service: ") === true);
     assert.equal(services.length, 2, `runs lists ${services.length} service runs, not two (tailnet and t3)`);

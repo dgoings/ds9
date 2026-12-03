@@ -942,18 +942,38 @@ test("create --tailnet asks for the layer, and serve prints the URL", async () =
   assert.deepEqual(t.ds9.created[0], { where: "local", name: "ds9-a", layers: ["tailnet"] });
 
   const dns = { exitCode: 0, stdout: '{"Self":{"DNSName":"ds9-a.tail1234.ts.net."}}', stderr: "" };
-  t.ds9.execResults = [t.ds9.execResult, t.ds9.execResult, dns];
+  const noT3 = { exitCode: 1, stdout: "", stderr: "" };
+  t.ds9.execResults = [t.ds9.execResult, t.ds9.execResult, dns, noT3];
   t.out = "";
   assert.equal(await main(["serve", "ds9-a", "3000", "--cloud"], t), 0);
   assert.deepEqual(t.ds9.got.at(-1), ["ds9-a", "cloud"]);
   assert.deepEqual(t.ds9.execed[0]![0], ["tailscale", "serve", "--bg", "--https=443", "http://127.0.0.1:3000"]);
   assert.equal(t.out, "https://ds9-a.tail1234.ts.net\n");
 
-  t.ds9.execResults = [t.ds9.execResult, t.ds9.execResult, dns];
+  t.ds9.execResults = [t.ds9.execResult, t.ds9.execResult, dns, noT3];
   t.out = "";
   assert.equal(await main(["serve", "ds9-a", "3000", "--json"], t), 0);
   assert.deepEqual(JSON.parse(t.out), { name: "ds9-a", port: 3000, url: "https://ds9-a.tail1234.ts.net" });
   assert.equal(t.out.trim().includes("\n"), false);
+  assert.equal(t.err, "");
+});
+
+test("serve on a T3 sandbox warns that ds9 pair needs 443, unless it serves T3's own port", async () => {
+  const dns = { exitCode: 0, stdout: '{"Self":{"DNSName":"ds9-a.tail1234.ts.net."}}', stderr: "" };
+  const WARNING = "ds9-a runs T3, and ds9 pair needs 443 for it: pair refuses while 443 serves port 3000. Give 443 back to T3 with: ds9 serve ds9-a 3773";
+  t.ds9.execResults = [OK, OK, dns, OK];
+  assert.equal(await main(["serve", "ds9-a", "3000"], t), 0);
+  assert.deepEqual(t.ds9.execed[3]![0], ["sh", "-c", "command -v t3"]);
+  assert.equal(t.err, `ds9: warning: ${WARNING}\n`);
+  t.out = ""; t.err = "";
+  t.ds9.execResults = [OK, OK, dns, OK];
+  assert.equal(await main(["serve", "ds9-a", "3000", "--json"], t), 0);
+  assert.deepEqual(JSON.parse(t.out), { name: "ds9-a", port: 3000, url: "https://ds9-a.tail1234.ts.net", warnings: [WARNING] });
+  t.out = ""; t.err = ""; t.ds9.execed = [];
+  t.ds9.execResults = [OK, OK, dns];
+  assert.equal(await main(["serve", "ds9-a", "3773"], t), 0);
+  assert.equal(t.err, "");
+  assert.equal(t.ds9.execed.length, 3);
 });
 test("serve takes a box and a port from 1 to 65535, and checks them before anything is called", async () => {
   for (const args of [["ds9-a"], ["ds9-a", "0"], ["ds9-a", "65536"], ["ds9-a", "1.5"], ["ds9-a", "http"], ["ds9-a", "80", "x"]]) {

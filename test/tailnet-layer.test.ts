@@ -38,6 +38,8 @@ beforeEach(() => {
     mintKey: async () => { apiCalls.push("mintKey"); if (fail.mintKey) throw fail.mintKey; return KEY; },
   } as unknown as TailscaleApi;
   layer = tailnetLayer({ api: async () => (credentials ? api : undefined), kit: "/kits/tailnet", sleep: async ms => { slept.push(ms); } });
+  // An empty routes file, so serve reads it without asking whether it exists.
+  backend.files.set(PORT_FILE, new Uint8Array());
 });
 
 const execs = () => backend.calls.filter(c => c[0] === "exec");
@@ -205,6 +207,25 @@ test("savedRoutes reads one route a line, the old bare port as https 443, and sk
   assert.deepEqual(await savedRoutes(box), [{ scheme: "http", listen: 80, port: 3773 }, { scheme: "https", listen: 443, port: 3000 }]);
   backend.files.set(PORT_FILE, new TextEncoder().encode("3773\n"));
   assert.deepEqual(await savedRoutes(box), [{ scheme: "https", listen: 443, port: 3773 }]);
+});
+
+test("serve with no routes file asks whether it exists, then saves only the new route", async () => {
+  backend.files.delete(PORT_FILE);
+  backend.execAnswers = [{ exitCode: 1, stdout: "", stderr: "" }, ok, ok, SELF_DNS];
+  assert.equal(await serve(box, 3000), "https://ds9-a.tail1234.ts.net");
+  assert.deepEqual(argvs().map(a => a.slice(0, 2)), [["test", "-e"], ["tailscale", "serve"], ["sh", "-c"], ["tailscale", "status"]]);
+  assert.deepEqual(argvs()[0], ["test", "-e", PORT_FILE]);
+  assert.equal((execs()[2]![3] as ExecOptions).input, "https 443 3000\n");
+});
+
+// A read that fails for another reason would lose every saved route when the file is written again.
+test("serve refuses, serving nothing, when the routes file is there but can't be read", async () => {
+  backend.files.set(PORT_FILE, new TextEncoder().encode("http 80 3773\n"));
+  backend.fail.readFile = new Error("timed out");
+  backend.execAnswers = [ok];
+  await assert.rejects(serve(box, 3000), (e: Ds9Error) => e.step === "serve"
+    && e.message === "could not read /home/agent/.ds9/tailnet-serve in ds9-a, so its saved routes would be lost: timed out");
+  assert.deepEqual(argvs(), [["test", "-e", PORT_FILE]]);
 });
 
 test("serve's URL is the sandbox's tailnet name, never its 100.x address", async () => {

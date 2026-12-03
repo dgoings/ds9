@@ -24,6 +24,9 @@ const MINT_LIMIT_MS = 60_000;
 
 const fail = (message: string, command?: string): Ds9Error =>
   new Ds9Error("t3", message, command === undefined ? {} : { command });
+const reason = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+// A message as the start of a longer one: it ends with a stop.
+const sentence = (text: string): string => (/[.?!]$/.test(text) ? text : `${text}.`);
 
 export function checkName(name: string): void {
   if (!NAME.test(name)) throw fail(`"${name}" is not a valid sandbox name: lowercase letters, digits and "-", 2 to 39 characters, starting with a letter or digit`);
@@ -56,20 +59,23 @@ export async function workerUrl(runner: Runner, name: string, scheme: Scheme = "
   return `${scheme}://${name}.${suffix}`;
 }
 
+// A host name without its case or a trailing dot.
+const bare = (host: string): string => host.replace(/\.$/, "").toLowerCase();
+
 // The host of a URL DS9 links to: http or https, on the scheme's own port or T3's. Undefined for any other URL.
 function linkHost(url: string): string | undefined {
   let u: URL;
   try { u = new URL(url); } catch { return undefined; }
   if (u.protocol !== "http:" && u.protocol !== "https:") return undefined;
   if (u.port !== "" && u.port !== String(T3_PORT)) return undefined;
-  return u.hostname.toLowerCase();
+  return bare(u.hostname);
 }
 
 // The scheme, host and port of a URL, so two spellings of one address compare equal. Undefined for a URL that isn't one.
 function address(url: string): string | undefined {
   try {
     const u = new URL(url);
-    return `${u.protocol}//${u.hostname.toLowerCase()}:${u.port || (u.protocol === "https:" ? "443" : "80")}`;
+    return `${u.protocol}//${bare(u.hostname)}:${u.port || (u.protocol === "https:" ? "443" : "80")}`;
   } catch { return undefined; }
 }
 
@@ -137,7 +143,9 @@ const time = (e: T3Environment): number => {
 
 // Links again even where a link exists: that is how one is renewed. A sandbox linked before http gets the http route
 // first. T3 refuses a second link to one server at another address, so a link of the sandbox at another address (https,
-// or T3's own port) is unlinked first, but only once the http URL answers. `replaced` lists those old addresses.
+// or T3's own port) is unlinked first, but only once the http URL answers. `replaced` lists those old addresses. If
+// the http link then fails, the first old address is linked back, so a failure never leaves the sandbox unlinked
+// without saying so.
 export async function link(deps: { t3: T3 } & Probe, box: Box): Promise<{ name: string; url: string; environmentId: string; replaced?: string[] }> {
   const name = box.info.name;
   await ready(box);
@@ -147,20 +155,35 @@ export async function link(deps: { t3: T3 } & Probe, box: Box): Promise<{ name: 
   const old = environmentsAt(await deps.t3.environments(), url).filter(e => !e.urls.some(u => address(u) === here));
   if (served || old.length > 0) await answering(deps, url);
   const replaced: string[] = [];
-  for (const e of old) {
-    const was = e.urls.find(u => sameHost(u, url)) ?? e.urls[0] ?? "";
-    try { await deps.t3.unlink(e.environmentId); } catch (why) {
-      throw fail(`couldn't unlink the old link of ${name} at ${was} (${why instanceof Error ? why.message : String(why)}), so it can't be linked over http. Unlink it: ${deps.t3.cli} environment unlink ${e.environmentId}`);
+  try {
+    for (const e of old) {
+      const was = e.urls.find(u => sameHost(u, url)) ?? e.urls[0] ?? "";
+      try { await deps.t3.unlink(e.environmentId); } catch (why) {
+        // Another link may have unlinked it first: only a link still at that address is a failure.
+        const at = address(was);
+        const still = await deps.t3.environments().then(all => all.some(x => x.urls.some(u => address(u) === at)), () => true);
+        if (still) {
+          throw fail(`couldn't unlink the old link of ${name} at ${was} (${reason(why)}), so it can't be linked over http. Unlink it: ${deps.t3.cli} environment unlink ${e.environmentId}`);
+        }
+      }
+      replaced.push(was);
     }
-    replaced.push(was);
+    const code = await mintToken(box, LINK_LABEL);
+    await deps.t3.link(url, code);
+    const at = environmentsAt(await deps.t3.environments(), url);
+    let best: T3Environment | undefined;
+    for (const e of at) if (best === undefined || time(e) > time(best)) best = e;
+    if (best === undefined) throw fail(`linked ${url}, but it is not in t3 environment list`);
+    return { name, url, environmentId: best.environmentId, ...(replaced.length > 0 ? { replaced } : {}) };
+  } catch (e) {
+    const was = replaced[0];
+    if (was === undefined) throw e;
+    const why = sentence(reason(e));
+    try { await deps.t3.link(was, await mintToken(box, LINK_LABEL)); } catch (again) {
+      throw fail(`${why} The old link at ${was} was unlinked first, and linking it back failed too (${reason(again)}), so ${name} has no T3 link. Link it: ds9 link ${name}`);
+    }
+    throw fail(`${why} The old link at ${was} was unlinked first, and was linked back`);
   }
-  const code = await mintToken(box, LINK_LABEL);
-  await deps.t3.link(url, code);
-  const at = environmentsAt(await deps.t3.environments(), url);
-  let best: T3Environment | undefined;
-  for (const e of at) if (best === undefined || time(e) > time(best)) best = e;
-  if (best === undefined) throw fail(`linked ${url}, but it is not in t3 environment list`);
-  return { name, url, environmentId: best.environmentId, ...(replaced.length > 0 ? { replaced } : {}) };
 }
 
 // The token is only in the result: the URL and the app link. Pairing uses HTTPS on 443, served the first time it is
@@ -168,6 +191,12 @@ export async function link(deps: { t3: T3 } & Probe, box: Box): Promise<{ name: 
 export async function pair(deps: Probe, box: Box, device: string): Promise<{ url: string; appLink: string }> {
   checkDevice(device);
   await ready(box);
+  // 443 may serve a port of the user's (ds9 serve). Pairing doesn't take it back without being told to.
+  const held = (await savedRoutes(box)).find(r => r.listen === PAIR_ROUTE.listen && r.port !== T3_PORT);
+  if (held !== undefined) {
+    const n = box.info.name;
+    throw fail(`443 on ${n} serves port ${held.port} (ds9 serve), and ds9 pair needs it for T3. Give it back to T3, which stops serving port ${held.port}: ds9 serve ${n} ${T3_PORT}`);
+  }
   await servedT3(box, PAIR_ROUTE);
   const base = await workerUrl(deps.runner, box.info.name, "https");
   await answering(deps, base, CERT_PROBE);

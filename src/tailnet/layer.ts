@@ -48,9 +48,20 @@ function routesIn(text: string): Route[] {
   return routes;
 }
 
-// The routes `serve` saved in the sandbox. None when there is no file.
+// The routes `serve` saved in the sandbox. None when there is no file, or it can't be read.
 export async function savedRoutes(box: Box): Promise<Route[]> {
   try { return routesIn(new TextDecoder().decode(await box.files.read(SERVE_FILE))); } catch { return []; }
+}
+
+// The saved routes, for `serve` to write back with its own. None only when there is no file: a read that fails for
+// another reason would lose them all.
+async function routesToKeep(box: Box): Promise<Route[]> {
+  try { return routesIn(new TextDecoder().decode(await box.files.read(SERVE_FILE))); } catch (e) {
+    let missing = false;
+    try { missing = (await box.exec(["test", "-e", SERVE_FILE])).exitCode !== 0; } catch { missing = false; }
+    if (missing) return [];
+    throw new Ds9Error("serve", `could not read ${SERVE_FILE} in ${box.info.name}, so its saved routes would be lost: ${reason(e)}`);
+  }
 }
 
 function parse(text: string): Record<string, unknown> | undefined {
@@ -181,8 +192,10 @@ export async function serve(box: Box, port: number, on: { scheme: Scheme; listen
     if (r.exitCode !== 0) throw new Ds9Error("serve", `${what} failed in ${name}: ${detail(r)}`, { command });
     return r;
   };
+  // Read, then written whole: two serves at once can lose one's line. That risk is accepted: T3's routes come back
+  // through servedT3 at the next link, pair or move, and a user's `ds9 serve` is one command they can run again.
+  const saved = await routesToKeep(box);
   await run(["tailscale", "serve", "--bg", `--${route.scheme}=${route.listen}`, `http://127.0.0.1:${port}`], "tailscale serve");
-  const saved = await savedRoutes(box);
   const at = saved.findIndex(r => r.listen === route.listen);
   if (at < 0) saved.push(route); else saved[at] = route;
   await run(["sh", "-c", SAVE_ROUTES], `saving the route to ${SERVE_FILE}`, saved.map(r => line(r) + "\n").join(""));
