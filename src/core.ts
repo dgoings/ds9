@@ -34,6 +34,10 @@ export interface Layer {
   // Stored secrets of the Docker cloud account a cloud create attaches when the account has them. `missing` is the
   // warning when it hasn't. A sandbox made by the API gets only the secrets attached at create.
   secrets?: { name: string; missing: string }[];
+  // The first step of create, right after the sandbox runs and before its workspace: for what needs neither, such as a
+  // daemon. Every chosen layer's begin runs at once, whatever it needs. Its strings are warnings. A throw fails the
+  // create, once every begin has ended, which removes the sandbox.
+  begin?(box: Box): Promise<string[]>;
   created?(box: Box): Promise<string[]>;                        // the last step of create. Its strings are warnings. A throw fails the create, which removes the sandbox.
   moved?(box: Box): Promise<string[]>;                          // on the arrival of a move
   started?(box: Box): Promise<string[]>;                        // after a stopped sandbox was started. The strings are warnings.
@@ -444,6 +448,15 @@ export function makeDs9(deps: Deps): Ds9 {
         warnings.push(`asked for an open network, but the Docker account's default policy isn't Open, so ${name} is restricted`);
       }
 
+      const sandbox = box(info, warnings);
+      const begins = chosen.filter(([, layer]) => layer.begin !== undefined)
+        .map(([x, layer]) => [x, timed(`${x} begin`, () => layer.begin!.call(layer, sandbox))] as const);
+      const begun = begins.length === 0 ? [] : await step(signal, timed("layers begin", () => Promise.allSettled(begins.map(([, p]) => p))));
+      for (const [i, [x]] of begins.entries()) {
+        const r = begun[i]!;
+        await setUp(discard, name, x, `${x} layer`, async () => { if (r.status === "rejected") throw r.reason; warnings.push(...r.value); });
+      }
+
       const exec = (stepName: string, argv: string[], opts?: ExecOptions, explain?: (why: string) => string) =>
         step(signal, timed(`${stepName} ${argv.slice(0, 2).join(" ")}`, () => setUp(discard, name, stepName, argv.join(" "), () => backend.exec(name, argv, opts), explain)));
       await exec("create", ["mkdir", "-p", WORKDIR], undefined, why => `could not make ${WORKDIR} in ${name}: ${why}`);
@@ -462,7 +475,6 @@ export function makeDs9(deps: Deps): Ds9 {
       }
       const identity = await step(signal, timed("identity", () => giveIdentity(backend, name, options.git)));
       if (identity !== undefined) warnings.push(identity);
-      const sandbox = box(info, warnings);
       for (const [x, layer] of chosen) {
         if (layer.created === undefined) continue;
         const created = layer.created.bind(layer);

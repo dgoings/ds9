@@ -621,40 +621,65 @@ test("createDs9 registers the t3 layer after tailnet, and refuses it without tai
   assert.deepEqual(runner.calls, []);
 });
 
-const SETTINGS_SCRIPT = 'test -e "$1" || { mkdir -p "$(dirname "$1")" && cat > "$1"; }';
-const SETTINGS = ["sh", "-c", SETTINGS_SCRIPT, "sh", T3_SETTINGS_FILE];
 const toCloud = () => {
   box = new Box({ ...info, where: "cloud" }, backend, undefined);
   box.start = (async (argv: string[], opts?: unknown) => { starts.push([argv, opts]); return {}; }) as unknown as Box["start"];
 };
 
-test("created in the cloud writes the settings when they are missing, and starts the server before serve", async () => {
+// A new cloud sandbox is made from an image: it has no kit files and starts no kit command, so nothing runs yet. begin
+// writes T3's settings through the file API, then starts the server with no check, right after the sandbox runs.
+test("begin in the cloud writes the settings through the file API, then starts the server with no check", async () => {
   toCloud();
-  const { layer } = setup([[["curl"], { stdout: "200" }], ...LINK]);
-  respond({ settings: ok(), answers: [no(), ok()] });
-  await layer.created!(box);
-  assert.deepEqual(argvs()[0], SETTINGS);
-  assert.equal((execs()[0]![3] as ExecOptions).input, T3_SETTINGS);
-  assert.deepEqual(argvs()[1], ANSWERS);
+  const { runner, layer } = setup();
+  let writtenFirst = false;
+  box.start = (async (argv: string[], opts?: unknown) => {
+    writtenFirst = backend.calls.some(c => c[0] === "writeFile");
+    starts.push([argv, opts]); return {};
+  }) as unknown as Box["start"];
+  assert.deepEqual(await layer.begin!(box), []);
+  const writes = backend.calls.filter(c => c[0] === "writeFile");
+  assert.deepEqual(writes.map(c => c[2]), [T3_SETTINGS_FILE]);
+  assert.equal(new TextDecoder().decode(writes[0]![3] as Uint8Array), T3_SETTINGS);
+  assert.ok(writtenFirst);
   assert.deepEqual(starts, [[["/usr/local/bin/ds9-t3-serve"], { label: "ds9 service: t3", env: { T3CODE_TELEMETRY_ENABLED: "false" } }]]);
-  assert.ok(at("box settings") < at("box serve"));
+  assert.deepEqual(execs(), []);
+  assert.deepEqual(runner.calls, []);
 });
 
-test("created in the cloud keeps settings that are there", async () => {
-  toCloud();
-  const { layer } = setup([[["curl"], { stdout: "200" }], ...LINK]);
-  respond();
-  await layer.created!(box);
-  assert.deepEqual(argvs()[0], SETTINGS);
-  assert.equal(argvs()[0]!.some(a => a.includes(T3_SETTINGS_FILE) && a !== T3_SETTINGS_FILE), false);
+test("begin on the laptop does nothing: the kit writes the settings and starts the server", async () => {
+  const { layer } = setup([], undefined, async () => TOKEN);
+  assert.deepEqual(await layer.begin!(box), []);
+  assert.deepEqual(backend.calls, []);
   assert.deepEqual(starts, []);
 });
 
-test("a failed settings write in the cloud is a t3 error", async () => {
+test("begin refuses when the laptop has no T3 CLI, and does nothing in the sandbox", async () => {
+  toCloud();
+  installed = false;
+  const { layer } = setup();
+  await assert.rejects(layer.begin!(box), (e: Ds9Error) => e.step === "t3" && e.message === `no T3 CLI at ${CLI}. Install T3 Code, or set DS9_T3_CLI.`);
+  assert.deepEqual(backend.calls, []);
+  assert.deepEqual(starts, []);
+});
+
+test("a failed settings write in the cloud is a t3 error, and starts no server", async () => {
   toCloud();
   const { layer } = setup();
-  respond({ settings: no("read-only") });
-  await assert.rejects(layer.created!(box), (e: Ds9Error) => e.step === "t3" && e.message.includes("read-only"));
+  backend.fail.writeFile = new Error("read-only");
+  await assert.rejects(layer.begin!(box), (e: Ds9Error) => e.step === "t3" && e.message === `could not write ${T3_SETTINGS_FILE} in ds9-a: read-only`);
+  assert.deepEqual(starts, []);
+});
+
+test("created in the cloud writes no settings and starts no server: it waits for the server begin started", async () => {
+  toCloud();
+  const { layer } = setup([[["curl"], { stdout: "200" }], ...LINK]);
+  respond({ answers: [no(), ok()] });
+  assert.deepEqual(await layer.created!(box), []);
+  assert.equal(backend.calls.some(c => c[0] === "writeFile" && c[2] === T3_SETTINGS_FILE), false);
+  assert.equal(argvs().some(a => kind(a) === "settings"), false);
+  assert.deepEqual(starts, []);
+  assert.equal(argvs().filter(a => kind(a) === "answers").length, 2);
+  assert.ok(order.lastIndexOf("box answers") < at("box mint"));
 });
 
 test("created on the laptop writes no settings and starts no server", async () => {

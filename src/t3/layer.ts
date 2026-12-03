@@ -4,7 +4,7 @@ import type { Box } from "../box.ts";
 import type { Layer } from "../core.ts";
 import { Ds9Error } from "../errors.ts";
 import type { Runner } from "../proc.ts";
-import { ensureService, serve } from "../tailnet/layer.ts";
+import { ensureService, serve, startService } from "../tailnet/layer.ts";
 import type { ExecResult } from "../types.ts";
 import { SERVICE } from "../runs.ts";
 import { CLAUDE_SECRET } from "../signin.ts";
@@ -61,7 +61,6 @@ const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
 const ID = /^[0-9a-f-]{36}$/;
 const ADDED = /^Added project ([0-9a-f-]{36}) \(/m;
-const WRITE_SETTINGS = 'test -e "$1" || { mkdir -p "$(dirname "$1")" && cat > "$1"; }';
 // Fixed text: the JSON comes on stdin.
 const SAVE = `mkdir -p /home/agent/.ds9 && cat > ${T3_FILE}.tmp && mv ${T3_FILE}.tmp ${T3_FILE}`;
 
@@ -295,19 +294,26 @@ export function t3Layer(deps: {
     hosts: T3_HOSTS,
     secrets: [{ name: CLAUDE_SECRET, missing: NO_SIGN_IN }],
 
+    // A cloud sandbox is made from an image: it has no kit files and starts no kit command, so in a new one nothing runs
+    // yet. The settings are written first, through the file API (the server reads them when it starts), then the server
+    // is started with no check. On the laptop the kit does both.
+    async begin(box) {
+      if (!deps.t3.installed()) throw new Ds9Error("t3", NO_T3_CLI(deps.t3.cli));
+      if (box.info.where !== "cloud") return [];
+      try { await timed("t3 settings", () => box.files.write(T3_SETTINGS_FILE, T3_SETTINGS)); } catch (e) {
+        throw new Ds9Error("t3", `could not write ${T3_SETTINGS_FILE} in ${box.info.name}: ${reason(e)}`, { cause: e });
+      }
+      await timed("t3 start server", () => startService(box, "t3", SERVER, SERVER_ENV));
+      return [];
+    },
+
     async created(box) {
       if (!deps.t3.installed()) throw new Ds9Error("t3", NO_T3_CLI(deps.t3.cli));
       const warnings: string[] = [];
       try {
-        // A sandbox made from an image has no kit files and starts no kit command. On the laptop the kit does both,
-        // and the server is started again with the Claude token when DS9 has one.
-        if (box.info.where === "cloud") {
-          const w = await timed("t3 settings", () => box.exec(["sh", "-c", WRITE_SETTINGS, "sh", T3_SETTINGS_FILE], { input: T3_SETTINGS }));
-          if (w.exitCode !== 0) throw new Ds9Error("t3", `could not write ${T3_SETTINGS_FILE} in ${box.info.name}: ${detail(w)}`);
-          await timed("t3 start server", () => keep(box));
-        } else {
-          warnings.push(...await timed("t3 server token", () => server(box, true)));
-        }
+        // In the cloud begin has written the settings and started the server. On the laptop the kit did both, and the
+        // server is started again with the Claude token when DS9 has one.
+        if (box.info.where === "local") warnings.push(...await timed("t3 server token", () => server(box, true)));
         await linkCreated(box);
         await timed("t3 project add", () => addProject(box));
       } catch (e) {

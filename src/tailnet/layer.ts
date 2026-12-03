@@ -111,10 +111,16 @@ export function tailnetLayer(deps: { api: () => Promise<TailscaleApi | undefined
     kits: [deps.kit],
     hosts: TAILNET_HOSTS,
 
-    // A sandbox made from an image runs no kit startup commands, so in the cloud the daemon is started as a run.
-    // On the laptop the kit's startup command starts it, and a second start would race it.
+    // A cloud sandbox is made from an image, which runs no kit startup commands, so in a new one nothing runs yet: the
+    // daemon is started as a run, with no check. On the laptop the kit's startup command starts it, and a second start
+    // would race it.
+    async begin(box) {
+      if (box.info.where === "cloud") await timed("tailnet start daemon", () => startService(box, "tailnet", DAEMON));
+      return [];
+    },
+
+    // begin has started the daemon.
     async created(box) {
-      if (box.info.where === "cloud") await timed("tailnet start daemon", () => ensureService(box, "tailnet", DAEMON, ["pgrep", "-x", "tailscaled"]));
       await login(box);
       return [];
     },
@@ -170,8 +176,14 @@ export function tailnetLayer(deps: { api: () => Promise<TailscaleApi | undefined
 // Keeps a daemon of the sandbox going as a run. `running` exits 0 when it is already there. True when a run was started.
 export async function ensureService(box: Box, name: string, argv: string[], running: string[], env?: Record<string, string>): Promise<boolean> {
   if ((await timed(`${name} check running`, () => box.exec(running))).exitCode === 0) return false;
-  await timed(`${name} start run`, () => box.start(argv, { label: SERVICE + name, ...(env === undefined ? {} : { env }) }));
+  await startService(box, name, argv, env);
   return true;
+}
+
+// Starts a daemon of the sandbox as a run, with no check: only where it can't be running yet, since a second start
+// races the first.
+export async function startService(box: Box, name: string, argv: string[], env?: Record<string, string>): Promise<void> {
+  await timed(`${name} start run`, () => box.start(argv, { label: SERVICE + name, ...(env === undefined ? {} : { env }) }));
 }
 
 // Serves a loopback port of the sandbox on the tailnet, over HTTPS on 443 unless told otherwise, and saves the route so

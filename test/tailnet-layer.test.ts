@@ -4,7 +4,7 @@ import { Box } from "../src/box.ts";
 import type { Layer } from "../src/core.ts";
 import { Ds9Error } from "../src/errors.ts";
 import type { TailscaleApi } from "../src/tailnet/api.ts";
-import { DAEMON, ensureService, savedRoutes, serve, TAILNET_HOSTS, tailnetLayer } from "../src/tailnet/layer.ts";
+import { DAEMON, ensureService, savedRoutes, serve, startService, TAILNET_HOSTS, tailnetLayer } from "../src/tailnet/layer.ts";
 import type { BoxInfo, ExecOptions, ExecResult } from "../src/types.ts";
 import { FakeBackend } from "./fakes.ts";
 
@@ -306,16 +306,41 @@ const cloudBox = (): { box: Box; starts: unknown[][] } => {
   return { box: b, starts };
 };
 
-test("created in the cloud starts the daemon before the login, and on the laptop does not", async () => {
+// A new cloud sandbox is made from an image: it starts nothing, so no daemon runs yet. begin starts it with no check, right
+// after the sandbox runs. On the laptop the kit's startup command starts it, and a second start would race it.
+test("begin in the cloud starts the daemon with no check, and on the laptop does nothing", async () => {
   const c = cloudBox();
-  backend.execAnswers = [{ exitCode: 1, stdout: "", stderr: "" }, status("Running")];
-  await layer.created!(c.box);
-  assert.deepEqual(argvs(), [["pgrep", "-x", "tailscaled"], ["tailscale", "status", "--json"]]);
+  assert.deepEqual(await layer.begin!(c.box), []);
+  assert.deepEqual(argvs(), []);
   assert.deepEqual(c.starts, [[DAEMON, { label: "ds9 service: tailnet" }]]);
+  assert.deepEqual(await layer.begin!(box), []);
+  assert.deepEqual(argvs(), []);
+  assert.equal(c.starts.length, 1);
+});
+
+test("a daemon begin can't start fails, naming the sandbox", async () => {
+  const c = cloudBox();
+  c.box.start = (async () => { throw new Error("no runs"); }) as unknown as Box["start"];
+  await assert.rejects(layer.begin!(c.box), (e: Error) => /no runs/.test(e.message));
+});
+
+test("created logs in, and starts no daemon, in the cloud or on the laptop", async () => {
+  const c = cloudBox();
+  backend.execAnswers = [status("Running")];
+  await layer.created!(c.box);
+  assert.deepEqual(argvs(), [["tailscale", "status", "--json"]]);
+  assert.deepEqual(c.starts, []);
   backend.calls.length = 0;
   backend.execAnswers = [status("Running")];
   await layer.created!(box);
   assert.deepEqual(argvs(), [["tailscale", "status", "--json"]]);
+});
+
+test("startService starts a run with no check", async () => {
+  const c = cloudBox();
+  await startService(c.box, "tailnet", DAEMON, { A: "1" });
+  assert.deepEqual(argvs(), []);
+  assert.deepEqual(c.starts, [[DAEMON, { label: "ds9 service: tailnet", env: { A: "1" } }]]);
 });
 
 test("the tailnet layer names its kit's hosts", () => {
