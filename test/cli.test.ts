@@ -1146,8 +1146,24 @@ test("create --t3 asks for the t3 layer and prints the URL", async () => {
   t.out = "";
   t3Io();
   assert.equal(await main(["create", "--name", "ds9-a", "--t3", "--json"], t), 0);
-  assert.deepEqual(JSON.parse(t.out), { name: "ds9-a", where: "local", network: "open", warnings: [], url: URL_A });
+  assert.deepEqual(JSON.parse(t.out), { name: "ds9-a", where: "local", network: "open", warnings: [], url: URL_A, environmentId: "env-1" });
   assert.equal(t.out.trim().includes("\n"), false);
+});
+// A T3 thread that starts a thread in the sandbox (delegate_task) names it by these two ids. A cloud sandbox's link is
+// labelled with its sbx id, not its name, so the caller can't find the environment by name.
+const PROJECT = "34f105b4-6926-46fb-bc3c-53c983899923";
+test("create --t3 --json gives the T3 environment id and project id", async () => {
+  t3Io();
+  t.ds9.files.set("/home/agent/.ds9/t3.json", JSON.stringify({ projectId: PROJECT }) + "\n");
+  assert.equal(await main(["create", "--cloud", "--name", "ds9-a", "--t3", "--json"], t), 0);
+  assert.deepEqual(JSON.parse(t.out), { name: "ds9-a", where: "cloud", network: "open", warnings: [], url: URL_A, environmentId: "env-1", projectId: PROJECT });
+});
+test("create --t3 --json leaves out an id it can't find, and still succeeds", async () => {
+  // No link at the URL, and no project: a sandbox with no checkout gets none.
+  const { cli } = t3Io();
+  t.runner = new FakeRunner([[["tailscale", "status", "--json"], { stdout: STATUS }], [[cli, "environment", "list"], { stdout: "[]" }]]).run;
+  assert.equal(await main(["create", "--name", "ds9-a", "--t3", "--json"], t), 0);
+  assert.deepEqual(JSON.parse(t.out), { name: "ds9-a", where: "local", network: "open", warnings: [], url: URL_A });
 });
 test("create --cloud --t3 --json carries the warning that threads can't sign in, on its one line", async () => {
   t3Io();

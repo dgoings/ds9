@@ -1137,8 +1137,30 @@ T3: http://ds9-hello-world-k3x9q.tail1234.ts.net
 ```
 
 ```json
-{"name":"ds9-hello-world-k3x9q","where":"local","network":"open","warnings":[],"url":"http://ds9-hello-world-k3x9q.tail1234.ts.net"}
+{"name":"ds9-hello-world-k3x9q","where":"local","network":"open","warnings":[],"url":"http://ds9-hello-world-k3x9q.tail1234.ts.net","environmentId":"<uuid>","projectId":"<uuid>"}
 ```
+
+`environmentId` is the sandbox's link in the laptop's T3, and `projectId` is
+the T3 project of `/home/agent/workspace`. A T3 thread on the laptop starts a
+thread in the sandbox with them: `delegate_task` with `target:
+{environmentId, projectId}`. It needs them from here, because the laptop's
+T3 labels a cloud sandbox's link with its `sbx` id, not its name. A sandbox
+with no checkout has no project, so `projectId` is left out; so is an id
+the create can't read.
+
+From a terminal, the sandbox's own T3 CLI starts a thread, and needs only
+the name:
+
+```fish
+ds9 exec ds9-hello-world-k3x9q -- t3 thread start --title "Fix the tests" --wait --json /home/agent/workspace "Fix the failing tests"
+ds9 exec ds9-hello-world-k3x9q -- t3 thread send --wait --json <threadId> "Now push it"
+```
+
+Without `--wait` it prints the thread id and returns. Such a thread runs in
+full access. A thread on the laptop in auto mode can read it, but can't
+settle it. The laptop's `t3 thread` can't start a thread in a linked
+sandbox. See `docs/spikes.md`, "A T3 thread in a linked sandbox, and the
+sidebar".
 
 **Why plain HTTP.** An HTTPS link waits about 33 seconds for a Let's
 Encrypt certificate on every create. Inside the tailnet, WireGuard already
