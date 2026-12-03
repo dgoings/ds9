@@ -3197,8 +3197,10 @@ Claude to `delegate_task` (`canRunChildTask` true).
 
 ### 1. Does the thread show in the laptop's sidebar?
 
-**No, not as a thread of its own.** The laptop's T3 keeps no record of a
-thread in a linked sandbox:
+**The laptop's T3 server doesn't list them. Whether the app's sidebar does
+is not known until the check below.** The sidebar is drawn by the desktop
+app, which already handles linked environments (the card's link names one),
+and nobody looked at the window. What the server reports:
 
 - `t3_thread_list` on the laptop, all projects with subagents, didn't list
   it while it ran or after. `t3_thread_search` for its title found nothing.
@@ -3207,9 +3209,9 @@ thread in a linked sandbox:
 - The calling thread on the laptop got a **subagent item** in its timeline,
   titled as the delegation, with the status and the reply ("pong"), and a
   `t3-thread://v2/<sandbox environment>/<thread>` link. The follow-up got a
-  second such item. So the laptop shows the work as a sub-agent card inside
-  the calling thread, not in the sidebar.
-- A thread started with the sandbox's CLI shows nowhere on the laptop.
+  second such item. So the server shows the work as a sub-agent card inside
+  the calling thread.
+- The laptop's server doesn't list a thread started with the sandbox's CLI.
   Only a read of that environment finds it.
 
 Laptop and cloud behaved the same. Live status: `delegate_task` returned
@@ -3241,9 +3243,11 @@ Without `--wait` it prints the thread id and returns.
   project, but needs the environment first.
 
 So `ds9 create --t3 --json` now prints `environmentId` and `projectId` (this
-branch). It reads the link from `t3 environment list --json` by the
-sandbox's URL, as `ds9 link` does, and the project from
-`/home/agent/.ds9/t3.json`. A sandbox with no checkout has no project, as
+branch). The environment id is the one the create's link found, by the
+sandbox's URL in `t3 environment list --json`, so there is no second list.
+If it is missing, the create warns. The project comes from
+`/home/agent/.ds9/t3.json`. `ds9 link --json` gives both too, for a sandbox
+made before this or a lost output. A sandbox with no checkout has no project, as
 the first pass found, so `projectId` is left out. Checked live on two laptop
 sandboxes, with and without a checkout: the ids matched the laptop's links
 and the sandbox's project list.
@@ -3262,10 +3266,13 @@ Not tested with the laptop closed. What was tested:
   unlink`). A thread started in the sandbox then still ran and replied.
   After `ds9 link`, 5 s, the laptop listed it under the same environment id.
 
-So a cloud thread doesn't need the laptop's T3: the server is in the
-sandbox, and Claude signs in through Docker's proxy. Not tested: the laptop
-asleep or closed; whether the calling thread gets its completion when the
-child ends while the laptop is away; whether the sidebar catches up.
+So a cloud thread of a few seconds doesn't need the laptop's T3: the server
+is in the sandbox, and Claude signs in through Docker's proxy. The laptop's
+T3 kept running in these tests; an unlink is not the laptop being away. Not
+tested: the laptop asleep or closed; a thread of several minutes; whether
+the cloud sandbox's time limit or idle stop ends a thread while no laptop
+renews it; whether the calling thread gets its completion when the child
+ends while the laptop is away; whether the sidebar catches up.
 
 ### 5. Results and follow-ups
 
@@ -3296,9 +3303,9 @@ in auto mode, could read it but not settle it
    show anywhere in the app?
 5. `ds9 rm --force <name>`.
 
-If the card opens the thread, the app reaches linked environments, and the
-gap is only the sidebar. If nothing opens it, the app shows these threads
-nowhere.
+If a new thread shows in the sidebar, nothing is blocked. If not, but the
+card opens the thread, the app reaches linked environments, and the gap is
+only the sidebar. If nothing opens it, the app shows these threads nowhere.
 
 ### Decision
 
@@ -3308,15 +3315,30 @@ nowhere.
   send` for a follow-up.
 - **`ds9 create --t3 --json` prints `environmentId` and `projectId`**
   (done on this branch). The terminal route needs only the name.
-- **The sidebar doesn't show these threads.** The laptop's T3 keeps no
-  record of them. A delegated thread appears only as a sub-agent card in
-  the thread that started it; a terminal-started one appears nowhere. This
-  blocks "watch sandbox work in the sidebar" as asked. Per the story, stop
-  here and ask Dylan before building the other stories in this group. The
-  check above says whether the card at least opens the thread. Pairing the
-  desktop app straight to the sandbox (`ds9 pair`) may put the sandbox in
-  the sidebar as an environment of its own; that was not tried, and HTTPS on
-  a new sandbox times out today.
+- **The laptop's T3 server doesn't list these threads. Whether the app's
+  sidebar does is not known until the check above.** The server shows a
+  delegated thread only as a sub-agent card in the thread that started it,
+  and doesn't list a terminal-started one. If the check finds no thread in
+  the sidebar, that blocks "watch sandbox work in the sidebar" as asked. Per
+  the story, stop here and ask Dylan before building the other stories in
+  this group.
+- **Other ways into the sidebar, for Dylan to choose from.** None was tried.
+  - A wrapper thread on the laptop (not tried). An ordinary laptop T3 thread
+    whose only job is `delegate_task` to the sandbox. That thread is in the
+    sidebar today, with its title and status, and holds the sub-agent card
+    that links to the sandbox's thread. It needs no new T3 feature, so it is
+    the obvious stopgap. `ds9` itself could start it.
+  - Adding the sandbox to the desktop app over plain HTTP (not tried).
+    `docs/usage.md` says plain HTTP doesn't affect the desktop app's link,
+    so the app can likely reach the sandbox's tailnet URL directly. Then the
+    HTTPS timeout on new sandboxes doesn't block this route, as it does
+    `ds9 pair`.
+  - A laptop project that runs in a linked environment (not tried). Check
+    whether T3 supports one. If it does, its threads are laptop sidebar
+    threads.
+  - Asking T3 upstream (not tried) for a sidebar that merges the threads of
+    linked environments. `delegatedFrom` and the v2 thread links already
+    exist.
 - Not covered: Dylan's 12-02 comment, how a phone's T3 app (not its
   browser) pairs from a link sent in a chat.
 
@@ -3328,4 +3350,6 @@ unlinked them. The one link removed by hand (the cloud sandbox's, for the
 test above) was linked again by `ds9 link`, then removed by `ds9 rm`. `ds9
 ls` and the laptop's links showed none of them after. The delegated threads
 settled themselves. The four CLI-started threads ended `completed` and went
-with their sandboxes.
+with their sandboxes, unsettled. That departs from the brief, which said to
+settle every thread. The laptop's thread was refused, and T3's CLI (0.1.13)
+has no command to settle a thread, so the sandbox's CLI couldn't either.
