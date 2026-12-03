@@ -1,7 +1,7 @@
 import { ClientKits, pat, Sandboxes, type ClientCreateOptions, type KitLaunchOptions, type Sandbox } from "@docker/sandboxes";
 import { TemplateGone } from "../errors.ts";
 import type { ExecResult } from "../types.ts";
-import type { CloudApi, CloudCreate, CloudSandbox, CloudSecret } from "./api.ts";
+import type { CloudApi, CloudCreate, CloudSandbox, CloudSecret, OAuthSecretInput } from "./api.ts";
 
 const MIB = 1024 * 1024;
 const RETRY = /precondition|conflict|hibernat|stopping/i;
@@ -103,6 +103,21 @@ export function secretRow(s: { name: string; displayName?: unknown; serviceType?
 export function effectiveMode(effective: { mode?: unknown; allowNetworks?: readonly { network?: unknown }[] } | undefined): string {
   if (effective?.allowNetworks?.some(a => a.network === "**") === true) return "allowAll";
   return String(effective?.mode);
+}
+
+type SecretRowInput = Parameters<typeof secretRow>[0];
+// The part of the SDK client's secrets that saveSecret uses.
+export interface SecretsClient {
+  create(input: OAuthSecretInput): PromiseLike<SecretRowInput>;
+  get(id: string): PromiseLike<{ update(input: { serviceType: string; oauth: OAuthSecretInput["oauth"] }): PromiseLike<SecretRowInput> }>;
+}
+
+// A new secret, or with an id an update in place: the id stays, so a sandbox the secret is attached to takes the new
+// material. The name is not sent again.
+export async function saveSecretWith(secrets: SecretsClient, input: OAuthSecretInput, id?: string): Promise<CloudSecret> {
+  if (id === undefined) return secretRow(await secrets.create(input));
+  const current = await secrets.get(id);
+  return secretRow(await current.update({ serviceType: input.serviceType, oauth: input.oauth }));
 }
 
 export function sdkApi(docker: { username: string; token: string }): CloudApi {
@@ -245,12 +260,7 @@ export function sdkApi(docker: { username: string; token: string }): CloudApi {
       return out;
     },
 
-    // An update keeps the secret's id, so a sandbox it is attached to takes the new material.
-    async saveSecret(input, id) {
-      if (id === undefined) return secretRow(await client.secrets.create(input));
-      const current = await client.secrets.get(id);
-      return secretRow(await current.update({ serviceType: input.serviceType, oauth: input.oauth }));
-    },
+    saveSecret: (input, id) => saveSecretWith(client.secrets, input, id),
 
     async removeSecret(id) {
       await (await client.secrets.get(id)).delete();

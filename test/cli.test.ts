@@ -1149,6 +1149,14 @@ test("create --t3 asks for the t3 layer and prints the URL", async () => {
   assert.deepEqual(JSON.parse(t.out), { name: "ds9-a", where: "local", network: "open", warnings: [], url: URL_A });
   assert.equal(t.out.trim().includes("\n"), false);
 });
+test("create --cloud --t3 --json carries the warning that threads can't sign in, on its one line", async () => {
+  t3Io();
+  t.ds9.warnings = ["T3 threads in this sandbox can't sign in to Claude: the Docker cloud account has no Claude sign-in stored by DS9. Run ds9 claude store; cloud sandboxes made after that can sign in"];
+  assert.equal(await main(["create", "--cloud", "--name", "ds9-a", "--t3", "--json"], t), 0);
+  assert.equal(t.out.trim().includes("\n"), false);
+  assert.match(JSON.parse(t.out).warnings[0], /can't sign in to Claude.*ds9 claude store/);
+  assert.equal(t.err, "");
+});
 test("create --t3 without a T3 CLI is refused before the create", async () => {
   const { cli } = t3Io(false);
   assert.equal(await main(["create", "--name", "ds9-a", "--t3"], t), 1);

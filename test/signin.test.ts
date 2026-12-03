@@ -127,6 +127,14 @@ test("rm removes only DS9's secret and the record", async () => {
   assert.equal(readRecord(home), undefined);
 });
 
+test("rm without the cloud says the cloud isn't set up, and keeps the record", async () => {
+  await signIns().store(TOKEN);
+  const s = claudeSignIns({ home, runner: new FakeRunner().run, now: () => NOW });
+  await assert.rejects(s.remove(), (e: Ds9Error) => e.step === "claude" && /the cloud isn't set up/.test(e.message));
+  // The record goes with the secret: without it, a cloud run would be refused for a sign-in still stored.
+  assert.notEqual(readRecord(home), undefined);
+});
+
 test("status says what is stored where, and whether it matches the token, with no token in it", async () => {
   api.secretList = [{ id: "secrets/s1", displayName: CLAUDE_SECRET, serviceType: "anthropic" }];
   await signIns().store(TOKEN);
