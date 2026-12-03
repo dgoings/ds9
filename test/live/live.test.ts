@@ -752,7 +752,7 @@ async function certificateAsked(name: string): Promise<string> {
 
 // Every check that needs HTTPS shares this one sandbox. A certificate is fetched once per new name, and Let's Encrypt
 // allows 50 a week for the whole tailnet, so each https check on a sandbox of its own would cost one more.
-liveTest("a --t3 sandbox is linked over http with no certificate, pairs and serves over https, moves an https link to http, and leaves no link or node (the steps from pair on need a free certificate)",
+liveTest("a --t3 sandbox is linked and paired over http with no certificate, pairs and serves over https, moves an https link to http, and leaves no link or node (the steps from pair --https on need a free certificate)",
   { tailnet: true, t3: true }, async t => {
   const name = liveName();
   const api = new TailscaleApi(async () => tailnet!);
@@ -775,16 +775,25 @@ liveTest("a --t3 sandbox is linked over http with no certificate, pairs and serv
     // The create and the link serve only http, so tailscaled has not asked for a certificate.
     assert.equal(await certificateAsked(name), "none", "tailscaled asked for a certificate though only http is served");
 
-    // The first pair serves https on 443 and waits for its certificate. The token is never printed or kept: only the
-    // start of the URL is checked.
+    // ds9 pair is over http on the link's route, with no certificate. The token is never printed or kept: only the
+    // start of the URL is checked, and the pairing page is fetched without the fragment that holds it.
+    const http0 = Date.now();
+    const overHttp = await ds9cli<{ url: string }>(["pair", name]);
+    t.diagnostic(`pair over http: ${Math.round((Date.now() - http0) / 1000)}s`);
+    const httpStart = `${url}/pair#token=`;
+    assert.ok(overHttp.url.startsWith(httpStart) && overHttp.url.length > httpStart.length, "pair's url is not the http worker URL, /pair#token= and a token");
+    assert.equal(await answers(`${url}/pair`, 30_000), 200, "the http pairing page did not answer 200 from the laptop within 30 seconds");
+    assert.equal(await certificateAsked(name), "none", "tailscaled asked for a certificate for a pair over http");
+
+    // The first pair --https serves https on 443 and waits for its certificate. Only the start of the URL is checked.
     const pair0 = Date.now();
-    const paired = await ds9cli<{ url: string }>(["pair", name]);
-    t.diagnostic(`first pair: ${Math.round((Date.now() - pair0) / 1000)}s`);
+    const paired = await ds9cli<{ url: string }>(["pair", name, "--https"]);
+    t.diagnostic(`first pair --https: ${Math.round((Date.now() - pair0) / 1000)}s`);
     const start = `${url.replace(/^http:/, "https:")}/pair#token=`;
-    assert.ok(paired.url.startsWith(start) && paired.url.length > start.length, "pair's url is not the https worker URL, /pair#token= and a token");
+    assert.ok(paired.url.startsWith(start) && paired.url.length > start.length, "pair --https's url is not the https worker URL, /pair#token= and a token");
     const pair1 = Date.now();
-    await ds9cli<{ url: string }>(["pair", name]);
-    t.diagnostic(`second pair: ${Math.round((Date.now() - pair1) / 1000)}s`);
+    await ds9cli<{ url: string }>(["pair", name, "--https"]);
+    t.diagnostic(`second pair --https: ${Math.round((Date.now() - pair1) / 1000)}s`);
 
     // A link made over https, as DS9 did before http. T3 refuses a second link to one server at another address, so ds9
     // link unlinks the https one first.

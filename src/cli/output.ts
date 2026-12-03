@@ -32,7 +32,7 @@ export const USAGE = `Usage: ds9 <command> [flags]
   ds9 sweep uninstall [--dry-run]
   ds9 serve <box> <port> [--cloud|--local]
   ds9 link <box> [--cloud|--local]
-  ds9 pair <box> [--device D] [--cloud|--local]
+  ds9 pair <box> [--device D] [--https] [--cloud|--local]
   ds9 claude store|status|rm
   ds9 thread <box> "<prompt>" [--model M] [--effort E] [--title T] [--wait] [--cloud|--local]
   ds9 thread <box> [flags] -- "<prompt>"

@@ -655,7 +655,7 @@ const sweep: Command = {
   },
 };
 
-// Serves a port of a sandbox on the tailnet over HTTPS. On a T3 sandbox that takes 443 from ds9 pair, which says so.
+// Serves a port of a sandbox on the tailnet over HTTPS. On a T3 sandbox that takes 443 from ds9 pair --https, which says so.
 const serve: Command = {
   options: { ...side, ...json },
   plan: p => {
@@ -669,7 +669,7 @@ const serve: Command = {
       const url = await serveIt(b, port);
       const warnings = [...b.warnings];
       if (port !== T3_PORT && await hasT3(b).catch(() => false)) {
-        warnings.push(`${name} runs T3, and ds9 pair needs 443 for it: pair refuses while 443 serves port ${port}. Give 443 back to T3 with: ds9 serve ${name} ${T3_PORT}`);
+        warnings.push(`${name} runs T3, and ds9 pair --https needs 443 for it: pair --https refuses while 443 serves port ${port}. Give 443 back to T3 with: ds9 serve ${name} ${T3_PORT}`);
       }
       out(p.io, p.values, { name, port, url, ...(warnings.length > 0 ? { warnings } : {}) }, `${url}\n`);
       warn(p.io, p.values, warnings);
@@ -706,9 +706,10 @@ const linkCommand: Command = {
   },
 };
 
-// Mints a single-use pairing URL for a phone or other device. The token is in the result and nowhere else.
+// Mints a single-use pairing URL for a phone or other device, over plain http unless --https asks for the certificate
+// route (for iOS, which is unchecked over http). The token is in the result and nowhere else.
 const pairCommand: Command = {
-  options: { ...side, device: { type: "string" }, ...json },
+  options: { ...side, device: { type: "string" }, https: { type: "boolean" }, ...json },
   plan: p => {
     const name = box(p);
     const w = where(p.values);
@@ -716,7 +717,7 @@ const pairCommand: Command = {
     try { checkDevice(device); } catch (e) { throw new UsageError(e instanceof Error ? e.message : String(e)); }
     return async ds9 => {
       const b = await ds9.get(name, w);
-      const { url, appLink } = await pairIt({ runner: p.io.runner ?? spawnRunner }, b, device);
+      const { url, appLink } = await pairIt({ runner: p.io.runner ?? spawnRunner }, b, device, flag(p.values, "https") ? "https" : "http");
       // Pairing changes nothing in the server: a laptop server without the Claude token is only a warning.
       const warnings = [...b.warnings, ...await checkServerToken(b)];
       const matrix = encode(new TextEncoder().encode(url));
