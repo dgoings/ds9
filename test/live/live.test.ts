@@ -735,24 +735,40 @@ async function unlinkAt(url: string | undefined): Promise<void> {
   } catch (e) { console.error(`could not list T3 environments: ${(e as Error).message}`); }
 }
 
-liveTest("a sandbox made with --t3 is linked, pairs, and is unlinked when removed", { tailnet: true, t3: true }, async () => {
+// A T3 link URL: plain http on the sandbox's tailnet name, with no port and never a 100.x address.
+function isHttpLink(url: string | undefined): asserts url is string {
+  assert.ok(typeof url === "string" && url !== "", "create --t3 printed no url");
+  assert.match(url, /^http:\/\/[a-z0-9-]+\.[a-z0-9.-]+\.ts\.net$/, `the T3 url ${url} is not http://<name>.<tailnet>.ts.net`);
+}
+
+liveTest("a sandbox made with --t3 is linked over http, pairs over https, and is unlinked when removed", { tailnet: true, t3: true }, async t => {
   const name = liveName();
   let url: string | undefined;
   let removed = false;
   try {
+    const made0 = Date.now();
     const made = await ds9cli<{ url?: string }>(["create", "--name", name, "--t3", "--repo", "dgoings/ds9"], { timeoutMs: 20 * MINUTE });
+    t.diagnostic(`create --t3: ${Math.round((Date.now() - made0) / 1000)}s`);
     url = made.url;
-    assert.ok(typeof url === "string" && url !== "", "create --t3 printed no url");
+    isHttpLink(url);
     const linked = environmentsAt(await t3.environments(), url);
-    assert.equal(linked.length, 1, `t3 environment list has ${linked.length} environments at the sandbox's URL, not one`);
+    assert.equal(linked.length, 1, `t3 environment list has ${linked.length} environments at the sandbox's host, not one`);
+    assert.ok(linked[0]!.urls.some(u => u.startsWith("http://")), "the T3 link is not over http");
 
     const again = await ds9cli<{ name: string; url: string; environmentId: string }>(["link", name]);
     assert.equal(again.environmentId, linked[0]!.environmentId, "link returned another environment");
+    assert.equal(again.url, url, "link used another URL than create");
 
-    // The token is never printed or kept: only the start of the URL is checked.
+    // The first pair serves https on 443 and waits for its certificate. The token is never printed or kept: only the
+    // start of the URL is checked.
+    const pair0 = Date.now();
     const paired = await ds9cli<{ url: string }>(["pair", name]);
-    const start = `${url.replace(/\/+$/, "")}/pair#token=`;
-    assert.ok(paired.url.startsWith(start) && paired.url.length > start.length, "pair's url is not the worker URL, /pair#token= and a token");
+    t.diagnostic(`first pair: ${Math.round((Date.now() - pair0) / 1000)}s`);
+    const start = `${url.replace(/^http:/, "https:")}/pair#token=`;
+    assert.ok(paired.url.startsWith(start) && paired.url.length > start.length, "pair's url is not the https worker URL, /pair#token= and a token");
+    const pair1 = Date.now();
+    await ds9cli<{ url: string }>(["pair", name]);
+    t.diagnostic(`second pair: ${Math.round((Date.now() - pair1) / 1000)}s`);
 
     await ds9cli(["rm", name, "--force"]);
     removed = true;
@@ -763,17 +779,23 @@ liveTest("a sandbox made with --t3 is linked, pairs, and is unlinked when remove
   }
 }, 20 * MINUTE);
 
-liveTest("a T3 sandbox keeps its link across a move to the cloud and back", { cloud: true, tailnet: true, t3: true }, async () => {
+liveTest("an http-linked T3 sandbox keeps its link across a move to the cloud and back", { cloud: true, tailnet: true, t3: true }, async () => {
   const name = liveName();
   let url: string | undefined;
   try {
     const made = await ds9cli<{ url?: string }>(["create", "--name", name, "--t3"], { timeoutMs: 20 * MINUTE });
     url = made.url;
-    assert.ok(typeof url === "string" && url !== "", "create --t3 printed no url");
+    isHttpLink(url);
     const before = await ds9cli<{ environmentId: string }>(["link", name]);
 
     await moveTo(name, "cloud");
     await settleOn(name, "cloud");
+    // In the cloud the http URL answers, and the link is the same environment.
+    assert.equal(await answers(url), 200, "the sandbox's http URL did not answer 200 from the laptop within 3 minutes of the move to the cloud");
+    const inCloud = await ds9cli<{ environmentId: string; url: string }>(["link", name, "--cloud"]);
+    assert.equal(inCloud.environmentId, before.environmentId, "the link changed across the move to the cloud");
+    assert.equal(inCloud.url, url, "the link's URL changed across the move to the cloud");
+
     await moveTo(name, "local");
     await settleOn(name, "local");
 
@@ -871,7 +893,7 @@ liveTest("cloud: a restricted --t3 sandbox made in the cloud is linked, pushes, 
     }
     t.diagnostic(`create --cloud --t3 --restricted: ${Math.round((Date.now() - made0) / 1000)}s`);
     url = made.url;
-    assert.ok(typeof url === "string" && url !== "", "create --cloud --t3 printed no url");
+    isHttpLink(url);
     const linked = environmentsAt(await t3.environments(), url);
     assert.equal(linked.length, 1, `t3 environment list has ${linked.length} environments at the sandbox's URL, not one`);
 
@@ -910,7 +932,7 @@ liveTest("cloud: a T3 sandbox made in the cloud moves to the laptop and keeps it
     const made = await ds9cli<{ url?: string }>(["create", "--cloud", "--t3", "--name", name], { timeoutMs: 30 * MINUTE });
     t.diagnostic(`create --cloud --t3: ${Math.round((Date.now() - made0) / 1000)}s`);
     url = made.url;
-    assert.ok(typeof url === "string" && url !== "", "create --cloud --t3 printed no url");
+    isHttpLink(url);
     const before = await ds9cli<{ environmentId: string }>(["link", name, "--cloud"]);
 
     const move0 = Date.now();

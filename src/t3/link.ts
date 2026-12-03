@@ -1,9 +1,19 @@
 import type { Box } from "../box.ts";
 import { Ds9Error } from "../errors.ts";
 import type { Runner } from "../proc.ts";
+import { savedRoutes, serve, type Scheme } from "../tailnet/layer.ts";
 import type { T3, T3Environment } from "./t3.ts";
 
 export const T3_PORT = 3773;
+// The laptop links to T3 over plain HTTP on the tailnet: WireGuard already encrypts it, and there is no certificate to wait for.
+export const T3_ROUTE = { scheme: "http", listen: 80 } as const;
+// `ds9 pair` and guest sharing use HTTPS on 443, served the first time it is asked for.
+export const PAIR_ROUTE = { scheme: "https", listen: 443 } as const;
+// How the laptop asks a URL until it answers 200: the curl limit in seconds and the sleep between tries.
+export interface Probe { runner: Runner; sleep?: (ms: number) => Promise<void>; now?: () => Date }
+export const SHORT_PROBE = { limitS: 2, everyMs: 500 } as const;
+export const CERT_PROBE = { limitS: 5, everyMs: 3_000 } as const;
+const PROBE_FOR_MS = 180_000;
 export const NO_T3_CLI = (path: string): string => `no T3 CLI at ${path}. Install T3 Code, or set DS9_T3_CLI.`;
 
 const NAME = /^[a-z0-9][a-z0-9-]{1,38}$/;
@@ -23,7 +33,9 @@ export function checkDevice(label: string): void {
   if (!DEVICE.test(label)) throw fail(`"${label.replace(/[^\x20-\x7e]/g, "?")}" is not a valid device name: letters, digits, space, ".", "_" and "-", 1 to 40 characters, starting with a letter or digit`);
 }
 
-export async function workerUrl(runner: Runner, name: string): Promise<string> {
+// The sandbox's URL on the tailnet, always by its MagicDNS name and never its 100.x address: off the tailnet an address
+// in that shared range could reach someone else in clear. Plain http unless https is asked for.
+export async function workerUrl(runner: Runner, name: string, scheme: Scheme = "http"): Promise<string> {
   const argv = ["tailscale", "status", "--json"];
   const r = await runner(argv);
   let status: Record<string, unknown> | undefined;
@@ -37,23 +49,54 @@ export async function workerUrl(runner: Runner, name: string): Promise<string> {
     throw fail(`tailscale has no node on this laptop (state ${String(status["BackendState"])})`);
   }
   const magic = status["MagicDNSSuffix"];
-  if (typeof magic === "string" && magic !== "") return `https://${name}.${magic}`;
+  if (typeof magic === "string" && magic !== "") return `${scheme}://${name}.${magic}`;
   const dns = (self as Record<string, unknown>)["DNSName"];
   const suffix = typeof dns === "string" ? dns.replace(/\.$/, "").split(".").slice(1).join(".") : "";
   if (suffix === "") throw fail("tailscale on this laptop has no tailnet name");
-  return `https://${name}.${suffix}`;
+  return `${scheme}://${name}.${suffix}`;
 }
 
-function normal(url: string): string {
-  try {
-    const u = new URL(url);
-    return `${u.protocol}//${u.host}${u.pathname.replace(/\/+$/, "")}${u.search}`;
-  } catch { return url.replace(/\/+$/, ""); }
+// The host of a URL DS9 links to: http or https, on the scheme's own port or T3's. Undefined for any other URL.
+function linkHost(url: string): string | undefined {
+  let u: URL;
+  try { u = new URL(url); } catch { return undefined; }
+  if (u.protocol !== "http:" && u.protocol !== "https:") return undefined;
+  if (u.port !== "" && u.port !== String(T3_PORT)) return undefined;
+  return u.hostname.toLowerCase();
 }
 
+// Whether a linked URL is at the same sandbox as `url`, by either scheme.
+export function sameHost(linked: string, url: string): boolean {
+  const wanted = linkHost(url);
+  return wanted !== undefined && linkHost(linked) === wanted;
+}
+
+// The environments linked to the URL's host, by either scheme. So a link made before http, or on T3's own port, is found.
 export function environmentsAt(all: T3Environment[], url: string): T3Environment[] {
-  const wanted = normal(url);
-  return all.filter(e => e.urls.some(u => normal(u) === wanted));
+  return all.filter(e => e.urls.some(u => sameHost(u, url)));
+}
+
+// Asks the URL from the laptop until it answers 200, for up to 180 seconds. The time curl takes counts.
+export async function answering(deps: Probe, url: string, timing: { limitS: number; everyMs: number } = SHORT_PROBE): Promise<void> {
+  const sleep = deps.sleep ?? ((ms: number) => new Promise<void>(r => setTimeout(r, ms)));
+  const now = deps.now ?? (() => new Date());
+  const argv = ["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", String(timing.limitS), `${url}/`];
+  const end = now().getTime() + PROBE_FOR_MS;
+  for (;;) {
+    let code = "";
+    try { code = (await deps.runner(argv)).stdout.trim(); } catch { code = ""; }
+    if (code === "200") return;
+    if (now().getTime() >= end) throw fail(`timed out after ${PROBE_FOR_MS / 1000}s waiting for T3 at ${url}`, argv.join(" "));
+    await sleep(timing.everyMs);
+  }
+}
+
+// Serves T3's port on the route unless that route is saved already. True when it served.
+export async function servedT3(box: Box, on: { scheme: Scheme; listen: number }): Promise<boolean> {
+  const saved = await savedRoutes(box);
+  if (saved.some(r => r.scheme === on.scheme && r.listen === on.listen && r.port === T3_PORT)) return false;
+  await serve(box, T3_PORT, on);
+  return true;
 }
 
 export async function hasT3(box: Box): Promise<boolean> {
@@ -84,11 +127,12 @@ const time = (e: T3Environment): number => {
   return Number.isNaN(t) ? -Infinity : t;
 };
 
-// Links again even where a link exists: that is how one is renewed.
-export async function link(deps: { t3: T3; runner: Runner }, box: Box): Promise<{ name: string; url: string; environmentId: string }> {
+// Links again even where a link exists: that is how one is renewed. A sandbox linked before http gets the http route first.
+export async function link(deps: { t3: T3 } & Probe, box: Box): Promise<{ name: string; url: string; environmentId: string }> {
   const name = box.info.name;
   await ready(box);
   const url = await workerUrl(deps.runner, name);
+  if (await servedT3(box, T3_ROUTE)) await answering(deps, url);
   const code = await mintToken(box, LINK_LABEL);
   await deps.t3.link(url, code);
   const at = environmentsAt(await deps.t3.environments(), url);
@@ -98,11 +142,14 @@ export async function link(deps: { t3: T3; runner: Runner }, box: Box): Promise<
   return { name, url, environmentId: best.environmentId };
 }
 
-// The token is only in the result: the URL and the app link.
-export async function pair(deps: { runner: Runner }, box: Box, device: string): Promise<{ url: string; appLink: string }> {
+// The token is only in the result: the URL and the app link. Pairing uses HTTPS on 443, served the first time it is
+// asked for; that first pair waits for the certificate.
+export async function pair(deps: Probe, box: Box, device: string): Promise<{ url: string; appLink: string }> {
   checkDevice(device);
   await ready(box);
-  const base = await workerUrl(deps.runner, box.info.name);
+  await servedT3(box, PAIR_ROUTE);
+  const base = await workerUrl(deps.runner, box.info.name, "https");
+  await answering(deps, base, CERT_PROBE);
   const token = await mintToken(box, device);
   const url = `${base}/pair#token=${token}`;
   return { url, appLink: "t3code://pair?pairingUrl=" + encodeURIComponent(url) };

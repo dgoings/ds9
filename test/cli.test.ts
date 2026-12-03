@@ -98,12 +98,21 @@ class FakeDs9 {
   moveFails: Error | undefined;
   swept: SweepResult = { actions: [], warnings: [] };
   sweeps: ({ dryRun?: boolean } | undefined)[] = [];
+  // Files in the sandbox. T3's two routes are saved, so link and pair serve nothing.
+  files: Map<string, string> = new Map([["/home/agent/.ds9/tailnet-serve", "http 80 3773\nhttps 443 3773\n"]]);
 
   private box(info: BoxInfo): Box {
     const self = this;
     return {
       info, warnings: this.warnings,
       exec: async (argv: string[], opts: ExecOptions = {}) => { self.execed.push([argv, opts]); return self.execResults.shift() ?? self.execResult; },
+      files: {
+        read: async (path: string) => {
+          const text = self.files.get(path);
+          if (text === undefined) throw new Error(`no such file: ${path}`);
+          return new TextEncoder().encode(text);
+        },
+      },
       network: {
         reached: async () => self.reachedAnswer,
         blocked: async () => { if (self.blockedFails) throw new Error("log unreadable"); return self.blockedAnswers.shift() ?? []; },
@@ -1088,7 +1097,8 @@ test("usage lists the four forms", () => {
 
 // The T3 commands: the laptop's tailscale and T3 CLI are a FakeRunner, and the T3 CLI file is a real empty file unless dropped.
 const STATUS = JSON.stringify({ Self: { DNSName: "ds9-a.tail1234.ts.net." }, MagicDNSSuffix: "tail1234.ts.net" });
-const URL_A = "https://ds9-a.tail1234.ts.net";
+const URL_A = "http://ds9-a.tail1234.ts.net";
+const PAIR_A = "https://ds9-a.tail1234.ts.net";
 function t3Io(installed = true): { runner: FakeRunner; cli: string } {
   const home = mkdtempSync(join(tmpdir(), "ds9-cli-t3-"));
   const cli = join(home, "t3");
@@ -1096,6 +1106,7 @@ function t3Io(installed = true): { runner: FakeRunner; cli: string } {
   const runner = new FakeRunner([
     [["tailscale", "status", "--json"], { stdout: STATUS }],
     [[cli, "environment", "list"], { stdout: JSON.stringify([{ environmentId: "env-1", urls: [URL_A] }]) }],
+    [["curl"], { stdout: "200" }],
   ]);
   t.runner = runner.run;
   t.home = home;
@@ -1142,7 +1153,7 @@ test("link without a T3 CLI is refused", async () => {
   assert.equal(await main(["link", "ds9-a"], t), 1);
   assert.equal(t.err, `ds9 link: no T3 CLI at ${cli}. Install T3 Code, or set DS9_T3_CLI.\n`);
 });
-const URL_TOKEN = `${URL_A}/pair#token=tok123`;
+const URL_TOKEN = `${PAIR_A}/pair#token=tok123`;
 const APP_LINK = "t3code://pair?pairingUrl=" + encodeURIComponent(URL_TOKEN);
 const qrOf = (color: boolean): string => render(encode(new TextEncoder().encode(URL_TOKEN)), color);
 test("pair prints the URL, the app link and a QR", async () => {
