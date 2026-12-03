@@ -2493,3 +2493,215 @@ grew by 8.6 s. That run reused the name just removed, which may have slowed
 the laptop's lookup (see "The certificate wait"); not checked. Run 4 put
 the same template back in the record. All four sandboxes were removed by
 name.
+
+## Skipping the certificate wait (2026-12-02)
+
+For the story "Spike: skip the Let's Encrypt wait for T3". Branch
+`ds9/cert-spike`. `sbx` 0.54.1, T3 0.1.13 on the laptop and in the kit,
+Tailscale 1.104.4 in the sandbox and 1.104.2 on the laptop. Every sandbox
+was named `ds9-spike-…`.
+
+### Plain HTTP on the tailnet: it works
+
+**The laptop's T3 links over plain HTTP.** `t3 environment link
+http://<name>.<tailnet>.ts.net:3773 --pairing-code <code> --access
+full-access` exited 0 in 0.5 s. The list showed the link `reachable`, with
+the http URL and an expiry 30 days on. The T3 CLI and server have no
+HTTPS rule and no flag for it. The link command's help names "Tailscale,
+LAN or loopback" addresses.
+
+**Three ways reach T3 with no certificate.** All three answered 200 from
+the laptop at once:
+
+- **T3's own port, with nothing served.** In userspace mode, `tailscaled`
+  hands a tailnet connection to the node's IP and port straight to
+  `127.0.0.1:<port>` (see "Serve can be bypassed on 127.0.0.1"). So
+  `http://<name>.<tailnet>.ts.net:3773` answers as soon as the node is on
+  the tailnet. This is true today for every `--t3` sandbox.
+- **`tailscale serve --bg --http=80 http://127.0.0.1:3773`.** The laptop
+  got 200 from `http://<name>.<tailnet>.ts.net` 1.0 s after the `serve`. A
+  link to that URL, with no port, worked too.
+- **`tailscale serve --bg --tcp=9090 tcp://127.0.0.1:3773`.** Also 200.
+
+All need a tailnet policy that lets the laptop reach that port. The policy
+in `docs/setup.md` allows only `tag:sbx:443`; this tailnet's policy allows
+more, so the tests passed here.
+
+**End to end from the laptop over HTTP: yes.** Read through the laptop's
+T3 (its agent tools, given the link's environment id): the sandbox's
+environment (label, version 0.1.13, linux/arm64), its project list (the
+project made in the sandbox), and its thread list (empty). The same worked
+for a cloud sandbox made over HTTP.
+
+**When it answers.** On the laptop, the first request after the tailnet
+login failed for 4.5–8 s: the name resolved at once, but the connection
+didn't open until the laptop had the new node (connect time 0, then
+0.1 s). In the cloud the steps in between (writing settings, starting the
+server) cover that time: the connection opened at once, T3 answered 503
+for about 2 s while it started, then 200.
+
+**What a browser loses over HTTP.** From T3's own client code and the
+served headers:
+
+- Notifications: off. T3 says "Notifications need a supported browser over
+  HTTPS, or the desktop app. Sound only is still available."
+- Copy buttons: fall back to "Press ⌘C to copy".
+- Guest sharing: broken. Its cookie is always `Secure`, so a browser
+  won't keep it over http.
+- Sign-in: works. The session cookie is `Secure` only on https requests.
+- Web locks: T3 falls back when it isn't a secure context.
+- No service worker, no HSTS header. WebSockets are plain `ws://`, which an
+  http page may open. The served page sends `frame-ancestors 'none'` and
+  `access-control-allow-origin: *`.
+- The desktop app is not a browser page. Its links work (shown above).
+
+### Timings
+
+`DS9_TIMING=1`, the create step's own line. The http runs used the
+spike switch below. The cloud runs had the template in the record.
+
+| Create | Today (HTTPS) | Plain HTTP |
+|---|---|---|
+| `--t3`, laptop | 46.8 s, 47.3 s | 22.8 s, 17.7 s |
+| `--cloud --t3` | 59.8 s | 27.7 s, 27.2 s |
+
+| Step | Laptop, HTTPS | Laptop, HTTP | Cloud, HTTPS | Cloud, HTTP |
+|---|---|---|---|---|
+| `tailscale serve` | 0.4–0.5 s | none | 1.6 s | none |
+| wait for 200 | 33.7–33.8 s | 8.2 s, 5.3 s | 33.1 s | 2.6 s, 2.4 s |
+| link | 1.8–1.9 s | 1.6 s | 3.9 s | 3.2–3.4 s |
+
+The first laptop HTTP run used today's probe (5 s limit, 3 s sleep). The
+others used a 2 s limit and a 0.5 s sleep. So a plain HTTP `--t3` create
+takes about 18–23 s on the laptop and 27 s in the cloud, against 47 s and
+60 s. That is about 25–32 s saved on every create.
+
+**The spike switch.** `DS9_SPIKE_T3_HTTP=1` makes `workerUrl` give
+`http://<name>.<tailnet>.ts.net:3773`, and a `--t3` create skip `serve`
+and wait for that URL with the shorter probe. It is committed and off by
+default, so the phone check below can use it. `ds9 rm` and `ds9 pair`
+need the switch set too: `rm` finds the link by its exact URL, so without
+the switch it would leave an http link behind. The story has to match a
+sandbox's link by either scheme.
+
+### The phone: a check for Dylan
+
+Not tested: the iPhone could not be used here. iOS blocks plain HTTP in an
+app unless the app allows it, so this is the open question. On the laptop,
+in the worktree, with Node 26 on the PATH:
+
+1. `DS9_SPIKE_T3_HTTP=1 ./bin/ds9 create --t3 --name ds9-spike-phone`.
+2. Make sure the phone's Tailscale is connected.
+3. `DS9_SPIKE_T3_HTTP=1 ./bin/ds9 pair ds9-spike-phone --device iphone`.
+   It shows a QR of an `http://…:3773/pair#token=…` URL.
+4. In the T3 app on the phone, pair a new environment and scan that QR
+   with the app's own scanner (the Camera app would open Safari instead).
+5. Write down what happens: does it pair? If not, the exact error.
+6. If it pairs: does the environment show? Start a thread, send "say hi",
+   and see whether the reply streams in. Close and reopen the app: still
+   connected?
+7. Optional: run `pair` again and open the URL in Safari on the phone.
+   Does T3's web page load and pair? (Notifications and copy buttons are
+   expected not to work.)
+8. Clean up: remove the environment in the phone's T3 app, then
+   `DS9_SPIKE_T3_HTTP=1 ./bin/ds9 rm --force ds9-spike-phone` (the switch
+   lets `rm` find the http link).
+
+If the app refuses http, the laptop can still link over HTTP, and the
+phone keeps today's HTTPS route (`ds9 serve` on 443, the first request
+waits for the certificate once).
+
+### DS9's own certificate authority
+
+**`tailscale serve` can't use our certificate.** Its flags are `--https`,
+`--http`, `--tcp`, `--tls-terminated-tcp` and others; none takes a
+certificate or key. `--tls-terminated-tcp` uses Tailscale's own
+certificate. `tailscale cert` only fetches one. **T3's server can't
+either:** `t3 serve` has no certificate or key flag, and its code serves
+only plain HTTP. So TLS would need a proxy in the kit, with `tailscale
+serve --tcp=443 tcp://127.0.0.1:<proxy port>`.
+
+**Tried, with a throwaway CA.** Made with `openssl` in a scratch folder:
+an EC P-256 CA, constrained to `.<tailnet>.ts.net`. The leaf's key was
+made in the sandbox; only its signing request came out and the
+certificate went back in. Signing took about 10 ms. A `socat` TLS proxy in
+the sandbox forwarded to T3.
+
+- `curl` without the CA failed (exit 60). With `--cacert`: 200.
+- Node 26 `fetch`: fails without the CA, 200 with `NODE_EXTRA_CA_CERTS`.
+- A leaf for `example.com` signed by that CA failed `openssl verify`
+  ("permitted subtree violation"), as it should.
+- **T3's Electron (Node 24.22) rejected a CA that also constrained IP
+  addresses** ("unsupported name constraint type"). With the DNS
+  constraint only, it got 200. So a DS9 CA can constrain names, not IPs.
+- **The link failed behind the `socat` proxy:** "This server only issues
+  tokens for http://<name>…/mcp". T3 learns that a request came over
+  HTTPS only from `X-Forwarded-Proto: https`. `tailscale serve --https`
+  must send it, since links work through it today. A raw TLS proxy
+  doesn't, so the proxy has to speak HTTP (and pass WebSockets) to add it.
+- The T3 CLI with `NODE_EXTRA_CA_CERTS` did reach the sandbox over TLS.
+  But the desktop app's own server, which probes links and makes the agent
+  calls, runs without that variable. Not tried further: giving it the CA
+  means changing how the app starts, or trusting the CA in the keychain
+  with T3 reading the system store.
+
+**What trusting a DS9 CA would take:**
+
+- **Mac, desktop app:** add the CA to the login keychain and trust it for
+  SSL. The app's web side (Chromium) then trusts it. The app's Node side
+  doesn't read the keychain unless T3 turns on Node's system CA store
+  (`--use-system-ca`), or the app is started with `NODE_EXTRA_CA_CERTS`
+  (a `launchctl setenv` for every app the user starts).
+- **Mac, `ds9` and the T3 CLI:** `NODE_EXTRA_CA_CERTS` in their
+  environment; `curl --cacert` for DS9's own probe.
+- **iPhone:** install the CA as a configuration profile (AirDrop or a
+  download), then turn on full trust in Settings → General → About →
+  Certificate Trust Settings. Once per device.
+- **A teammate:** each of their devices does the same for each CA they
+  should trust. A CA per person means trusting each other's; one shared
+  CA means sharing its key.
+- **The key:** in the laptop's login keychain, as DS9's other secrets
+  are. Every create signs a leaf with it, so a create from anywhere else
+  (a portal, a second laptop) needs the key there too. It could sign for
+  any name in the tailnet's `ts.net` domain, so a leak is serious, and the
+  name constraint only helps where the client checks it.
+- **Ongoing:** a proxy daemon per sandbox that a move or a start must
+  bring back, and leaves to renew.
+
+It would remove the wait as plain HTTP does, but with all of the above.
+Not worth it while plain HTTP works for the laptop.
+
+### Carrying the certificate across a move
+
+Not tried. `tailscaled` keeps the certificate and its key in
+`/var/lib/tailscale/certs/` (`<name>.<tailnet>.ts.net.crt` and `.key`),
+on the state volume that a move to the cloud doesn't carry. Carrying that
+folder (or the whole state) should keep the certificate, since a move
+keeps the name. Over plain HTTP the question goes away for the link.
+
+### Recommendation
+
+**Link T3 over plain HTTP on the tailnet.** Serve T3 with `tailscale serve
+--bg --http=80 http://127.0.0.1:3773` and link the laptop to
+`http://<name>.<tailnet>.ts.net`. Use `serve`, not T3's bare port: the
+bare port works only through the userspace forward to 127.0.0.1, which an
+earlier spike found to be a way round `serve` and may be closed, and the
+port `serve` saves lets a move serve it again (over http, after the
+change). Probe with a 2 s limit and a 0.5 s sleep, by the node's IP if
+the name lookup gives trouble. `docs/setup.md` adds `tag:sbx:80` to the
+policy rule. `rm`, upkeep and the link lookup match a sandbox's link
+under either scheme, so links made before the change are still found.
+`ds9 pair` keeps HTTPS on 443 until Dylan's phone check shows the app
+pairs over http; until then the phone waits for the certificate once,
+when it first pairs, and no create waits. This takes a `--t3` create from
+about 47 s to 18–23 s on the laptop and from 60 s to 27 s in the cloud.
+
+### Cleanup
+
+Sandboxes made and removed by name: `ds9-spike-http1`, `ds9-spike-h2`,
+`ds9-spike-h3`, `ds9-spike-b1`, `ds9-spike-b2`, `ds9-spike-c1`,
+`ds9-spike-c2`, `ds9-spike-cb1` and `ds9-spike-p80`. `ds9 ls` showed none
+after. Links: the two made by hand (to `ds9-spike-http1` and
+`ds9-spike-p80`) were unlinked by id. `ds9 rm` unlinked the rest. The
+laptop's T3 had no link after. The throwaway CAs' private keys were
+deleted; nothing was installed or trusted outside the scratch folder.
