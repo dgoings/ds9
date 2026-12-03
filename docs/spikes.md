@@ -3595,11 +3595,23 @@ of its own files. Such a sandbox has no node proxy until it is made again.
 
 ### 4. A cloud sandbox
 
-Not checked. Creating a cloud sandbox for the check was refused by the
-agent's permission check, so this needs a person or a run with that
-permission. Expected: Docker's cloud proxy can't resolve a `ts.net` name,
-which only MagicDNS answers, nor route to 100.64.0.0/10. The cloud side is
-unchanged until that is checked.
+Checked 2026-12-03, after the merge, with one cloud `--tailnet` sandbox
+(`ds9-spike-pxc`, removed). A cloud sandbox has no `HTTP(S)_PROXY` set;
+its traffic goes out through Docker's cloud network. Target: the laptop's
+T3 server on port 3773, which listens on every address, by tailnet IP and
+by MagicDNS name. `curl -m 8`:
+
+| Path | By IP | By name |
+|---|---|---|
+| ordinary (Docker's cloud network) | refused (000) | refused (000) |
+| `--noproxy '*'` | refused (000) | refused (000) |
+| the node's proxy, `127.0.0.1:1055` | refused (000) | refused (000) |
+| control: `https://example.com/` | 200 | |
+
+The node's proxy was listening and reached the internet (200), so its
+refusal is the policy's (no `tag:sbx` -> members). Docker's cloud network
+has no path to the tailnet, so cloud sandboxes need no deny, and DS9 adds
+none.
 
 ### Review fixes
 

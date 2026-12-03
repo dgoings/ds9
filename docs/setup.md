@@ -261,8 +261,10 @@ What this allows and what it doesn't:
   Tailscale ranges are denied. An exit node's default route is left out:
   with the laptop on an exit node, a sandbox's internet traffic leaves
   through that node, as the laptop, as it already does without one.
-- **The cloud.** Whether a cloud sandbox's proxy can reach the tailnet is
-  not checked yet.
+- **The cloud.** A cloud sandbox's ordinary traffic can't reach the
+  tailnet: Docker's cloud network has no route to it and doesn't resolve
+  `ts.net` names. Its own node, which the policy governs, is its only way
+  in. So DS9 adds no deny to cloud sandboxes.
 - **Teammates.** With only your devices on the tailnet, members means you.
   When others join, every member reaches every sandbox. Per-person tags
   would fix that; DS9 doesn't do it yet.
