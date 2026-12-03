@@ -1303,8 +1303,8 @@ test("pair colors the QR only on a terminal", async () => {
 test("pair --device is passed on, and a bad one is a usage error", async () => {
   t3Io();
   t.ds9.execResults = [OK, OK, MINT];
-  assert.equal(await main(["pair", "ds9-a", "--device", "Dylan iPad"], t), 0);
-  assert.deepEqual(t.ds9.execed[2]![0], ["t3", "pair", "--label", "Dylan iPad", "--ttl", "10m"]);
+  assert.equal(await main(["pair", "ds9-a", "--device", "Work iPad"], t), 0);
+  assert.deepEqual(t.ds9.execed[2]![0], ["t3", "pair", "--label", "Work iPad", "--ttl", "10m"]);
   t.ds9.got = [];
   assert.equal(await main(["pair", "ds9-a", "--device", "bad/name"], t), 2);
   assert.match(t.err, /not a valid device name/);

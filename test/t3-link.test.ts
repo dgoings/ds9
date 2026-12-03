@@ -325,6 +325,15 @@ test("the probe by address resolves the URL's own name to it, on the URL's port,
   ]);
 });
 
+// curl takes an IPv6 address in --resolve inside brackets, as nodeAddress gives it.
+test("the probe by an IPv6 address puts the bracketed address in --resolve", async () => {
+  const r = new FakeRunner([[["curl"], { stdout: "200" }]]);
+  await answering({ runner: r.run }, "http://ds9-a.tail1.ts.net", undefined, "[fd7a:115c:a1e0::1]");
+  assert.deepEqual(r.calls.map(c => c.argv), [
+    ["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", "2", "--resolve", "ds9-a.tail1.ts.net:80:[fd7a:115c:a1e0::1]", "http://ds9-a.tail1.ts.net/"],
+  ]);
+});
+
 test("pair asks the https URL by the sandbox's address, and the URL it gives keeps the name", async () => {
   backend.execAnswers = [ok(), NODE, minted];
   const r = new FakeRunner([[["tailscale"], SUFFIX], [["curl"], { stdout: "200" }]]);

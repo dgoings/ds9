@@ -239,12 +239,14 @@ export function tailnetLayer(deps: {
     // A cloud sandbox is made from an image, which runs no kit startup commands, so in a new one nothing runs yet: the
     // daemon is started as a run, with no check. On the laptop the kit's startup command starts it, and a second start
     // would race it. The login, a beside layer, waits for the begins.
-    async begin(box) {
-      if (box.info.where === "cloud") await timed("tailnet start daemon", () => startService(box, "tailnet", DAEMON));
+    async begin(box, stop) {
+      if (box.info.where !== "cloud") return [];
+      if (stop?.aborted === true) throw new Ds9Error("tailnet", `the tailnet daemon start in ${box.info.name} was stopped`);
+      await timed("tailnet start daemon", () => startService(box, "tailnet", DAEMON));
       return [];
     },
 
-    created: box => created(box),
+    created: (box, stop) => created(box, undefined, stop),
     ahead(name) {
       const work = early(name);
       return { created: (box, signal) => created(box, work, signal), drop: work.drop };
@@ -306,9 +308,9 @@ export async function ensureService(box: Box, name: string, argv: string[], runn
 }
 
 // Starts a daemon of the sandbox as a run, with no check: only where it can't be running yet, since a second start
-// races the first.
+// races the first. It runs in /, which every sandbox has: a create starts it beside the step that makes the workspace.
 export async function startService(box: Box, name: string, argv: string[], env?: Record<string, string>): Promise<void> {
-  await timed(`${name} start run`, () => box.start(argv, { label: SERVICE + name, ...(env === undefined ? {} : { env }) }));
+  await timed(`${name} start run`, () => box.start(argv, { label: SERVICE + name, cwd: "/", ...(env === undefined ? {} : { env }) }));
 }
 
 // Serves a loopback port of the sandbox on the tailnet, over HTTPS on 443 unless told otherwise, and saves the route so
