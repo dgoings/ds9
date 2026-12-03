@@ -1,5 +1,6 @@
 // The live suite: real sandboxes, real services. It runs only when DS9_LIVE=1 (npm run test:live).
-// Every sandbox is named ds9-live-<5 random> and is removed in a finally.
+// Every sandbox is named ds9-live-<5 random> and is removed in a finally. DS9_LIVE_PREFIX replaces "ds9-live-", so
+// runs side by side can tell their sandboxes apart: it must start with "ds9-" and end in "-".
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -28,7 +29,8 @@ import type { Box } from "../../src/box.ts";
 const live = process.env.DS9_LIVE === "1";
 const MINUTE = 60_000;
 const ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
-const liveName = (): string => "ds9-live-" + Array.from({ length: 5 }, () => ALPHABET[Math.floor(Math.random() * ALPHABET.length)]).join("");
+const LIVE_PREFIX = /^ds9-[a-z0-9-]{0,20}-$/.test(process.env.DS9_LIVE_PREFIX ?? "") ? process.env.DS9_LIVE_PREFIX! : "ds9-live-";
+const liveName = (): string => LIVE_PREFIX + Array.from({ length: 5 }, () => ALPHABET[Math.floor(Math.random() * ALPHABET.length)]).join("");
 const sh = promisify(execFile);
 
 // The same lookups the CLI makes: the environment variables, then the keychain items. None of them is ever printed.

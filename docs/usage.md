@@ -1783,7 +1783,8 @@ token, so show the person a QR of `url` and keep both out of logs.
 
 `npm test` runs the unit tests with fakes. The live tests are listed as
 skipped. `npm run test:live` runs them for real: it makes sandboxes named
-`ds9-live-<5 characters>` on the laptop and in the cloud, takes a while, and
+`ds9-live-<5 characters>` on the laptop and in the cloud (`DS9_LIVE_PREFIX`,
+such as `ds9-live-ab-`, replaces `ds9-live-`), takes a while, and
 needs `sbx` signed in and the Docker token. The agent tests also need the
 Claude token. The tailnet and T3 tests need the Tailscale client and
 Tailscale running on the laptop. The T3 tests also need the T3 CLI, with
