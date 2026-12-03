@@ -315,12 +315,12 @@ test("the tailnet layer starts its daemon when none runs", async () => {
   assert.equal(await ensureService(b, "tailnet", DAEMON, ["pgrep", "-x", "tailscaled"]), false);
   assert.deepEqual(starts, []);
   assert.equal(await ensureService(b, "tailnet", DAEMON, ["pgrep", "-x", "tailscaled"], { A: "1" }), true);
-  assert.deepEqual(starts, [[DAEMON, { label: "ds9 service: tailnet", env: { A: "1" } }]]);
+  assert.deepEqual(starts, [[DAEMON, { label: "ds9 service: tailnet", cwd: "/", env: { A: "1" } }]]);
   assert.deepEqual(DAEMON, ["sudo", "-n", "/usr/local/bin/ds9-tailscaled"]);
   backend.execAnswers = [pgrep(1)];
   starts.length = 0;
   await ensureService(b, "tailnet", DAEMON, ["pgrep", "-x", "tailscaled"]);
-  assert.deepEqual(starts, [[DAEMON, { label: "ds9 service: tailnet" }]]);
+  assert.deepEqual(starts, [[DAEMON, { label: "ds9 service: tailnet", cwd: "/" }]]);
 });
 
 test("started starts the daemon only where tailscale is and no daemon runs, and does nothing else", async () => {
@@ -333,7 +333,7 @@ test("started starts the daemon only where tailscale is and no daemon runs, and 
   backend.calls = [];
   backend.execAnswers = [ok, pgrep(1)];
   assert.deepEqual(await layer.started!(b), []);
-  assert.deepEqual(starts, [[DAEMON, { label: "ds9 service: tailnet" }]]);
+  assert.deepEqual(starts, [[DAEMON, { label: "ds9 service: tailnet", cwd: "/" }]]);
   assert.deepEqual(argvs(), [["sh", "-c", "command -v tailscale >/dev/null"], ["pgrep", "-x", "tailscaled"]]);
   assert.deepEqual(apiCalls, []);
 
@@ -369,7 +369,7 @@ test("begin in the cloud starts the daemon with no check, and on the laptop does
   const c = cloudBox();
   assert.deepEqual(await layer.begin!(c.box), []);
   assert.deepEqual(argvs(), []);
-  assert.deepEqual(c.starts, [[DAEMON, { label: "ds9 service: tailnet" }]]);
+  assert.deepEqual(c.starts, [[DAEMON, { label: "ds9 service: tailnet", cwd: "/" }]]);
   assert.deepEqual(await layer.begin!(box), []);
   assert.deepEqual(argvs(), []);
   assert.equal(c.starts.length, 1);
@@ -397,7 +397,7 @@ test("startService starts a run with no check", async () => {
   const c = cloudBox();
   await startService(c.box, "tailnet", DAEMON, { A: "1" });
   assert.deepEqual(argvs(), []);
-  assert.deepEqual(c.starts, [[DAEMON, { label: "ds9 service: tailnet", env: { A: "1" } }]]);
+  assert.deepEqual(c.starts, [[DAEMON, { label: "ds9 service: tailnet", cwd: "/", env: { A: "1" } }]]);
 });
 
 test("the tailnet layer names its kit's hosts", () => {

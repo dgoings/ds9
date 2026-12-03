@@ -186,7 +186,11 @@ export class FakeBackend implements Backend {
     if (data === undefined) throw new Error(`no such file: ${path}`);
     return data;
   }
-  async writeFile(name: string, path: string, data: Uint8Array): Promise<void> { this.note("writeFile", name, path, data); this.files.set(path, data); }
+  async writeFile(name: string, path: string, data: Uint8Array): Promise<void> {
+    this.note("writeFile", name, path, data);
+    await this.held("writeFile", name, path, data);
+    this.files.set(path, data);
+  }
   async stop(name: string): Promise<void> { this.note("stop", name); this.setStatus(name, "stopped"); }
   async start(name: string): Promise<void> { this.note("start", name); this.setStatus(name, "running"); }
   async renew(name: string, ttlMs: number): Promise<void> { this.note("renew", name, ttlMs); }

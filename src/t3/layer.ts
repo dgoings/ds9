@@ -77,18 +77,20 @@ const portCheck = (box: Box, script: string): Promise<ExecResult> => box.exec(["
 // Starts the T3 server as a run when nothing answers on its port.
 const keep = (box: Box): Promise<boolean> => ensureService(box, "t3", SERVER, ANSWERS, SERVER_ENV);
 
-export interface ServerTokenDeps {
+// stopped: true once the wait for the server is no longer wanted, as after the create failed.
+interface Wait { sleep?: (ms: number) => Promise<void>; now?: () => Date; stopped?: () => boolean }
+export interface ServerTokenDeps extends Wait {
   claudeToken: () => Promise<string | undefined>;
-  sleep?: (ms: number) => Promise<void>; now?: () => Date;
 }
 
-// Whether the T3 server answers on its port in the sandbox, asked every half second for up to 30 seconds.
-async function answers(box: Box, deps: { sleep?: (ms: number) => Promise<void>; now?: () => Date }): Promise<boolean> {
+// Whether the T3 server answers on its port in the sandbox, asked every half second for up to 30 seconds, or until
+// the wait is stopped.
+async function answers(box: Box, deps: Wait): Promise<boolean> {
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>(r => setTimeout(r, ms)));
   const now = deps.now ?? (() => new Date());
   const end = now().getTime() + ANSWER_WAIT_MS;
   while ((await box.exec(ANSWERS)).exitCode !== 0) {
-    if (now().getTime() >= end) return false;
+    if (now().getTime() >= end || deps.stopped?.() === true) return false;
     await sleep(ANSWER_EVERY_MS);
   }
   return true;
@@ -207,11 +209,13 @@ export function t3Layer(deps: {
     return parsed.filter((t): t is Row => typeof t === "object" && t !== null);
   }
 
-  const tokenDeps = (claudeToken: () => Promise<string | undefined>): ServerTokenDeps => ({ claudeToken, sleep, now });
+  const tokenDeps = (claudeToken: () => Promise<string | undefined>, stopped?: () => boolean): ServerTokenDeps =>
+    ({ claudeToken, sleep, now, ...(stopped === undefined ? {} : { stopped }) });
   // The T3 server of a started or moved sandbox: on the laptop with the token when DS9 has one. Its strings are warnings.
-  async function server(box: Box, created = false): Promise<string[]> {
+  // stopped ends the wait for a restarted server early.
+  async function server(box: Box, created = false, stopped?: () => boolean): Promise<string[]> {
     if (box.info.where === "cloud" || deps.claudeToken === undefined) { if (!created) await keep(box); return []; }
-    return giveServerToken(box, tokenDeps(deps.claudeToken), { created });
+    return giveServerToken(box, tokenDeps(deps.claudeToken, stopped), { created });
   }
 
   // A laptop server that runs without the token, as after a restart DS9 didn't do, is restarted with it when DS9 can
@@ -267,17 +271,18 @@ export function t3Layer(deps: {
   // on the laptop the T3 server is started again with the Claude token; once the server answers (`t3 pair` needs it
   // up) the code is minted, then the project added; and the laptop lists its environments and reads the URL, and the
   // sandbox gives its address for the probe. A failure waits for the rest to end, so nothing runs on after the create
-  // has failed. A code minted for a link that then doesn't happen lives in the sandbox's T3 server, which the failed
+  // has failed; a wait for the server there ends on its next pass. A code minted for a link that then doesn't happen lives in the sandbox's T3 server, which the failed
   // create removes; if that removal fails too, the code expires on its own after 10 minutes. Its strings are warnings.
-  async function setUpCreated(box: Box): Promise<string[]> {
+  async function setUpCreated(box: Box, stop?: AbortSignal): Promise<string[]> {
     const name = box.info.name;
     const warnings: string[] = [];
     let failed = false;
+    const stopped = (): boolean => failed || stop?.aborted === true;
     const code = (async () => {
       // In the cloud begin has written the settings and started the server. On the laptop the kit did both.
-      if (box.info.where === "local") warnings.push(...await timed("t3 server token", () => server(box, true)));
+      if (box.info.where === "local") warnings.push(...await timed("t3 server token", () => server(box, true, stopped)));
       return timed("t3 mint code", async () => {
-        if (!(await answers(box, { sleep, now }))) throw new Ds9Error("t3", `the T3 server in ${name} did not answer on port ${T3_PORT} within ${ANSWER_WAIT_MS / 1000}s`);
+        if (!(await answers(box, { sleep, now, stopped }))) throw new Ds9Error("t3", `the T3 server in ${name} did not answer on port ${T3_PORT} within ${ANSWER_WAIT_MS / 1000}s`);
         return mintToken(box, LINK_LABEL);
       });
     })();
@@ -309,21 +314,24 @@ export function t3Layer(deps: {
 
     // A cloud sandbox is made from an image: it has no kit files and starts no kit command, so in a new one nothing runs
     // yet. The settings are written first, through the file API (the server reads them when it starts), then the server
-    // is started with no check. On the laptop the kit does both.
-    async begin(box) {
+    // is started with no check. On the laptop the kit does both. Once stop fires, the server is not started.
+    async begin(box, stop) {
       if (!deps.t3.installed()) throw new Ds9Error("t3", NO_T3_CLI(deps.t3.cli));
       if (box.info.where !== "cloud") return [];
+      const go = (): void => { if (stop?.aborted === true) throw new Ds9Error("t3", `the T3 server start in ${box.info.name} was stopped`); };
+      go();
       try { await timed("t3 settings", () => box.files.write(T3_SETTINGS_FILE, T3_SETTINGS)); } catch (e) {
         throw new Ds9Error("t3", `could not write ${T3_SETTINGS_FILE} in ${box.info.name}: ${reason(e)}`, { cause: e });
       }
+      go();
       await timed("t3 start server", () => startService(box, "t3", SERVER, SERVER_ENV));
       return [];
     },
 
-    async created(box) {
+    async created(box, stop) {
       if (!deps.t3.installed()) throw new Ds9Error("t3", NO_T3_CLI(deps.t3.cli));
       try {
-        return await setUpCreated(box);
+        return await setUpCreated(box, stop);
       } catch (e) {
         if (e instanceof Ds9Error && e.step === "t3") throw e;
         const command = e instanceof Ds9Error ? e.command : undefined;

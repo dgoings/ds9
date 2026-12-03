@@ -234,6 +234,45 @@ test("a T3 server that never answers fails the create after 30 seconds, and mint
   assert.equal(order.includes("box mint"), false);
 });
 
+// A create that fails waits for the steps beside it, so a wait for the T3 server ends soon after the failure, not after
+// its 30 seconds (61 asks).
+test("a failed serve ends the wait for the T3 server soon after, in the cloud and in the laptop's token restart", async () => {
+  toCloud();
+  let { layer } = setup([[[CLI, "environment", "list"], json([])]]);
+  respond({ answers: no(), serve: no("serve refused") });
+  await assert.rejects(layer.created!(box), (e: Ds9Error) => e.step === "t3" && /serve refused/.test(e.message));
+  assert.ok(order.filter(o => o === "box answers").length < 10, `${order.filter(o => o === "box answers").length} answers`);
+  assert.equal(order.includes("box mint"), false);
+
+  box = new Box(info, backend, undefined);
+  box.start = (async (argv: string[], opts?: unknown) => { starts.push([argv, opts]); return {}; }) as unknown as Box["start"];
+  order = [];
+  ({ layer } = setup([[[CLI, "environment", "list"], json([])]], undefined, async () => TOKEN));
+  respond({ has: exit(2), answers: no(), serve: no("serve refused") });
+  await assert.rejects(layer.created!(box), (e: Ds9Error) => e.step === "t3" && /serve refused/.test(e.message));
+  assert.deepEqual(starts, [withToken]);
+  assert.ok(order.filter(o => o === "box answers").length < 10, `${order.filter(o => o === "box answers").length} answers`);
+  assert.equal(order.includes("box mint"), false);
+});
+
+test("an interrupt ends the wait for the T3 server soon after", async () => {
+  toCloud();
+  const { layer } = setup([[[CLI, "environment", "list"], json([])]]);
+  const ctl = new AbortController();
+  const serve = backend.hold("exec", args => kind(args[1] as string[]) === "serve");
+  respond({ answers: no() });
+  const done = layer.created!(box, ctl.signal);
+  done.catch(() => {});
+  await serve.reached;
+  ctl.abort();
+  for (let i = 0; i < 5; i++) await flush();
+  const asked = order.filter(o => o === "box answers").length;
+  serve.release(new Error("gone"));
+  await assert.rejects(done);
+  assert.ok(asked < 10, `${asked} answers`);
+  assert.equal(order.includes("box mint"), false);
+});
+
 test("created lists again when the link's output has no id", async () => {
   const { runner, layer } = setup([[["curl"], { stdout: "200" }], [["tailscale"], SUFFIX], [[CLI, "environment", "list"], json([])],
     [[CLI, "environment", "link"], { stdout: "ok\n" }], [[CLI, "environment", "list"], json([env("e1", URL_A, "2026-12-30T00:00:00Z")])]]);
@@ -485,7 +524,7 @@ test("activity reads running and last from the threads", async () => {
 });
 
 test("started and moved start the T3 server when the port does not answer, and not when it does", async () => {
-  const want = [["/usr/local/bin/ds9-t3-serve"], { label: "ds9 service: t3", env: { T3CODE_TELEMETRY_ENABLED: "false" } }];
+  const want = [["/usr/local/bin/ds9-t3-serve"], { label: "ds9 service: t3", cwd: "/", env: { T3CODE_TELEMETRY_ENABLED: "false" } }];
   let { layer } = setup();
   backend.execAnswers = [ok(), no()];
   assert.deepEqual(await layer.started!(box), []);
@@ -692,7 +731,7 @@ test("begin in the cloud writes the settings through the file API, then starts t
   assert.deepEqual(writes.map(c => c[2]), [T3_SETTINGS_FILE]);
   assert.equal(new TextDecoder().decode(writes[0]![3] as Uint8Array), T3_SETTINGS);
   assert.ok(writtenFirst);
-  assert.deepEqual(starts, [[["/usr/local/bin/ds9-t3-serve"], { label: "ds9 service: t3", env: { T3CODE_TELEMETRY_ENABLED: "false" } }]]);
+  assert.deepEqual(starts, [[["/usr/local/bin/ds9-t3-serve"], { label: "ds9 service: t3", cwd: "/", env: { T3CODE_TELEMETRY_ENABLED: "false" } }]]);
   assert.deepEqual(execs(), []);
   assert.deepEqual(runner.calls, []);
 });

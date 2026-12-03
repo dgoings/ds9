@@ -1346,7 +1346,7 @@ laptop, the sandbox is made from it, and the create links it to the laptop's
 T3 Code as it does for a laptop sandbox. A cloud sandbox made from a
 template runs no kit command and has no kit files, so right after it runs,
 DS9 writes T3's settings file and starts the T3 server as a service run,
-beside the start of `tailscaled`, before the workspace and the tailnet
+beside the start of `tailscaled` and the workspace steps, before the tailnet
 login. Nothing runs yet in a new sandbox, so neither start checks first.
 The first build of that kit set
 takes about 90 seconds (see "Kits in the cloud"). The create attaches the
