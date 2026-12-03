@@ -146,9 +146,12 @@ In the cloud, DS9 lists the Docker account's secrets. A run goes on when
 there is no Claude sign-in, or only the one `ds9 claude store` stored from
 the token you have now (see "Claude in T3 threads"): that one is your token.
 It stops when the sign-in was stored from another token, when this laptop
-has no record of storing it, or when another Claude sign-in is there, and
-says what to run. An account whose secrets can't be listed is not checked.
-This holds for every cloud sandbox, with the sign-in attached or not.
+has no record of storing it, when the sign-in changed after this laptop
+stored it (see "Two laptops, one account"), or when another Claude sign-in
+is there, and says what to run. An account whose secrets can't be listed is
+not checked: the run goes on, and warns `couldn't check for a stored Claude
+sign-in in the Docker cloud account (<why>)`. This holds for every cloud
+sandbox, with the sign-in attached or not.
 
 ## Claude in T3 threads
 
@@ -177,23 +180,60 @@ laptop can't store this kind of sign-in. So when DS9 starts the T3 server of
 a laptop sandbox, it gives the server the token, in memory, as
 `CLAUDE_CODE_OAUTH_TOKEN`, and the threads inherit it. That happens at
 `ds9 create --t3`, at `ds9 start`, and on arrival after a move to the
-laptop. The kit starts the server without the token, so DS9 stops that one
-first. A server that holds a token is left alone. The token is never in a
-file or a command line. It lives in the server process while it runs, so a
-thread can read it. The server is then one of DS9's runs, kept going by a
-process on the laptop: if the laptop sleeps, the sandbox stops (see "Runs").
+laptop, and at `ds9 link`. The kit starts the server without the token, so
+DS9 stops that one first. A server that holds a token is left alone. DS9
+finds the server by the port it listens on, 3773, not by its name. After it
+starts the server, it waits up to 30 seconds for the port to answer and
+checks that the process on it has the token. If another server took the
+port first, or none answers, the command warns and says what to run.
+
+The token is never in a file or a command line. It lives in two processes
+while the server runs. One is the server in the sandbox, so a thread can
+read it. The other is the `sbx exec` on the laptop that keeps the server
+going: its environment holds the token, and any process of your user on the
+laptop can read it (`ps eww`). The server is one of DS9's runs, kept going
+by that process: if the laptop sleeps, the sandbox stops (see "Runs").
 With no token on the laptop, the create warns that threads can't sign in;
 store one, then `ds9 stop <box>` and `ds9 start <box>`.
+
+**A restart DS9 didn't do loses the token.** The laptop slept or restarted,
+Docker or `sbx` restarted, or a command other than `ds9 start` started the
+sandbox: then the kit starts the server again, without the token, and
+threads can't sign in. Nothing in T3 says so. DS9 finds it in these places:
+
+- `ds9 start` and `ds9 link` give the server the token again.
+- `ds9 pair` warns: `T3 threads in <box> can't sign in to Claude: its T3
+  server runs without the Claude token, as after a restart DS9 didn't do.
+  Run ds9 stop <box>, then ds9 start <box>`.
+- The hourly sweep (see "upkeep" under `ds9 sweep`) restarts the server
+  with the token when it can read the token and no T3 thread is running.
+  When a thread runs, or the threads or the token can't be read, it warns
+  instead.
+
+To fix it by hand: `ds9 stop <box>`, then `ds9 start <box>`. Restarting the
+server stops a thread that is running.
 
 **The token's year.** DS9 doesn't know when the token was made. The stored
 sign-in says it lasts 300 days from the day DS9 stored it. When you renew
 the token with `claude setup-token`, run `ds9 claude store` again. Until
-you do, `ds9 agent` in the cloud refuses to run, and says so.
+you do, `ds9 agent` in the cloud refuses to run, and says so. A running
+laptop T3 server keeps the old token: `ds9 start` leaves a server that has a
+token alone. So after the new store, run `ds9 stop <box>` and
+`ds9 start <box>` for each laptop T3 sandbox.
 
 **Teammates.** Each person stores their own token, in their own Docker
 account, from their own laptop: `ds9 claude store`. The record of the store
 is kept on that laptop. Nobody shares a sign-in, and a sandbox only ever has
 the sign-in of the account that made it.
+
+**Two laptops, one account.** The stored sign-in belongs to the account, and
+the record to the laptop. A store from a second laptop replaces the first
+laptop's token in `ds9-claude`. The record keeps the time the Docker API
+gave the sign-in at this laptop's store, so the first laptop notices:
+`ds9 agent` in the cloud refuses, and `ds9 claude status` says the sign-in
+changed after this laptop stored it. Store again from the laptop whose token
+cloud threads should use. A record from before DS9 kept that time has only
+the hash, so it can't tell: run `ds9 claude store` once to add it.
 
 ### `ds9 claude store`, `ds9 claude status`, `ds9 claude rm`
 
@@ -206,8 +246,9 @@ the Docker cloud account as `ds9-claude`, an `anthropic` secret of the OAuth
 kind: the token as its first access token, a refresh token that is only a
 placeholder, Claude Code's public client id, and an expiry 300 days out. The
 token travels in the API request only. It is never on a command line, in a
-file or in the output. A second store updates `ds9-claude` in place, so
-sandboxes that have it get the new token.
+file or in the output. A second store updates `ds9-claude` in place, under
+the same id. Whether cloud sandboxes that already have it attached then use
+the new token was not measured; a sandbox made after the store does.
 
 ```
 Stored the Claude sign-in ds9-claude in the Docker cloud account. It lasts until 2027-09-29: store the token again when you renew it.
@@ -224,9 +265,11 @@ store refuses, names it, and says how to remove it. It needs the Docker
 token (see "The Docker token").
 
 `ds9 claude status` says what is stored in the cloud account, the date of
-the store, whether your token now matches it, and whether `sbx` on the
-laptop holds a sign-in. `ds9 claude rm` removes `ds9-claude` and the record,
-and nothing else.
+the store, whether your token now matches it, whether the cloud's sign-in is
+still the one this laptop stored (`"fromHere"` in `--json`), and whether
+`sbx` on the laptop holds a sign-in. `ds9 claude rm` removes `ds9-claude`
+and the record, and nothing else. Without the cloud set up it fails and
+keeps the record.
 
 ## The GitHub secret
 
@@ -237,8 +280,9 @@ cloud account. One command stores it:
 gh auth token | sbx --cloud secret set github
 ```
 
-You run it once. DS9 never stores a secret and never reads its value. The
-secret shows in the account as `docker-sbx:github`. The token is the one
+You run it once. DS9 never stores this secret and never reads its value.
+(The one secret DS9 stores is the Claude sign-in, with `ds9 claude store`.)
+The secret shows in the account as `docker-sbx:github`. The token is the one
 `gh` holds, so it reaches every repo you can reach.
 
 A sandbox moved to the cloud takes the secret by itself. A sandbox made in
@@ -900,8 +944,16 @@ rounded down, and a sandbox exactly at a limit counts.
   not on its side.
 - **upkeep:** each layer's care of a running sandbox that no action above
   stopped or removed. The T3 layer renews a sandbox's T3 link when it
-  expires within 7 days (see `ds9 create --t3`). A failed upkeep is a
-  warning.
+  expires within 7 days (see `ds9 create --t3`). For a linked laptop T3
+  sandbox, it also gives a T3 server that lost the Claude token the token
+  again (see "A restart DS9 didn't do loses the token"): `restarted the T3
+  server of <box> with the Claude token`. An `sbx exec` in a sandbox counts
+  as use (measured: it sets `sbx`'s last use, and starts a stopped
+  sandbox), so an hourly check inside would keep a sandbox from ever going
+  idle. So it first looks on the laptop for the `sbx exec` that holds a
+  server DS9 started with the token, and runs nothing in the sandbox while
+  that is there. What it finds and leaves is a warning. A failed upkeep is
+  a warning.
 
 A name running on both sides gets no action and a warning. The sweep reads a
 sandbox's runs (one command, with a 60 second limit) only when it is past a
@@ -1164,8 +1216,10 @@ ds9 link ds9-hello-world-k3x9q --cloud
 ```
 
 Links a T3 sandbox to the laptop's T3 Code again. That is also how a link
-is renewed: a new link expires 30 days on. The sandbox must be
-running, and made with `--t3`:
+is renewed: a new link expires 30 days on. On the laptop it first gives a T3
+server that lost the Claude token the token again (see "A restart DS9 didn't
+do loses the token"); a problem there is a warning (`"warnings"` in
+`--json`). The sandbox must be running, and made with `--t3`:
 
 ```
 Linked ds9-hello-world-k3x9q to T3 as <environmentId>.
@@ -1211,7 +1265,9 @@ token, so do not paste them into a chat, an issue or a file. On a terminal
 the QR is drawn in color. With `--json`: `{"url":"...","appLink":"...","qr":"..."}`,
 where `qr` is the QR as text.
 
-The sandbox must be running, and made with `--t3`, as for `ds9 link`.
+The sandbox must be running, and made with `--t3`, as for `ds9 link`. On the
+laptop, a T3 server without the Claude token is a warning (`"warnings"` in
+`--json`); `ds9 pair` changes nothing in the server.
 
 ### `ds9 kit build --push`
 
@@ -1432,9 +1488,10 @@ server for the T3 layer. It starts one when a sandbox is started or arrives
 from a move, and only where the daemon is not already running. This is
 needed because a sandbox moved to the laptop runs none of its kits' startup
 commands. `ds9 runs` shows service runs. A move does not list them under
-`interrupted`, and the sweep does not count them as a run going. Each service
-keeps one record: a run's record travels with a move but its process does
-not, so a new run of a service removes the records of its runs that ended.
+`interrupted`, and the sweep does not count them as a run going. A run's
+record travels with a move but its process does not, so a new run of a
+service removes the records of its runs that were lost. Its runs that exited
+are kept, with their logs, which say why they ended.
 
 **Input to a cloud sandbox goes through `sbx` on the laptop.** The API can't
 pass stdin to a command. A command given input in a cloud sandbox (the
@@ -1690,8 +1747,13 @@ const box = await ds9.create({ where: "local", repo: "octocat/Hello-World", laye
 `t3` may also take `claudeToken: () => Promise<string | undefined>`. With
 it, the layer gives a laptop T3 server the token (see "Claude in T3
 threads"); without it, a laptop T3 server runs as the kit starts it. The
-entry `createDs9` returns has `claude`, with `store(token)`, `status(token)`
-and `remove()`, what `ds9 claude` runs.
+library's `link` and `pair` don't touch the token: `ds9/t3` exports what
+`ds9 link` and `ds9 pair` run for it. `giveServerToken(box, { claudeToken })`
+gives a laptop server without the token the token, and `checkServerToken(box)`
+only says so. Both resolve to warnings and never throw. A layer's `upkeep`
+gets `warn(text)` in its options for what it finds and leaves. The entry
+`createDs9` returns has `claude`, with `store(token)`, `status(token)` and
+`remove()`, what `ds9 claude` runs.
 
 `createDs9` has the T3 layer only when it is given `t3`, and `t3` needs
 `tailnet`: without it `createDs9` throws `the t3 layer needs tailnet

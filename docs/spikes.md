@@ -2786,3 +2786,28 @@ after. Links: the two made by hand (to `ds9-spike-http1` and
 `ds9-spike-p80`) were unlinked by id. `ds9 rm` unlinked the rest. The
 laptop's T3 had no link after. The throwaway CAs' private keys were
 deleted; nothing was installed or trusted outside the scratch folder.
+
+## An exec counts as use, and the stored sign-in's time stays put (2026-12-03)
+
+Two small measurements for the review of the T3 sign-in story.
+
+**An `sbx exec` sets a laptop sandbox's last use.** A plain laptop sandbox,
+`ds9-live-clock`, made at 16:57:05 UTC. `sbx ls --json` gave
+`last_used_at` 16:57:08 and `running`. 90 seconds later, with nothing
+attached, it read `stopped`, `last_used_at` unchanged. Then `sbx exec
+ds9-live-clock sh -c true` printed `sandbox ds9-live-clock — started`, and
+`last_used_at` was 16:58:54, the time of the exec. So an exec both starts a
+stopped laptop sandbox and refreshes its last use. An hourly check run in
+the sandbox would keep the sweep's 4-hour idle stop from ever coming. The T3
+upkeep looks on the laptop first for that reason.
+
+The same sandbox has `/proc/net/tcp` and `ss`, but neither `awk` nor
+`pgrep`. The T3 layer's port checks use `/proc` and plain `sh`.
+
+**The stored sign-in's `updatedAt` is the store's time.** The Docker API's
+`ds9-claude` secret read `updatedAt` 14:51:09.446Z; the laptop's record
+says the store was at 14:51:09.139Z. Cloud T3 threads used the sign-in for
+hours in between, so use doesn't change it. The record keeps it, to notice a
+store from another laptop.
+
+Removed: `ds9-live-clock`, by name. `ds9 ls` showed no `ds9-live-` sandbox.
