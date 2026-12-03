@@ -55,6 +55,7 @@ const NO_SIGN_IN = "T3 threads in this sandbox can't sign in to Claude: the Dock
 const LIST_LIMIT_MS = 30_000;
 const ANSWER_WAIT_MS = 30_000;
 const ANSWER_EVERY_MS = 500;
+const START_TRIES = 3;
 // The laptop's processes, to find the sbx exec that holds a server DS9 started with the token (see SbxCli.spawn).
 const PS = ["ps", "-A", "-o", "args="];
 const HOUR_MS = 3_600_000;
@@ -98,15 +99,22 @@ async function answers(box: Box, deps: Wait): Promise<boolean> {
 
 // Starts the T3 server with the token, then waits for its port to answer and checks the process on it is the one with
 // the token. `was`: what SERVER_HAS_TOKEN said, 1 (a server without it, stopped first) or 2 (none). Its strings are warnings.
+// On a start the kit's startup command starts a server without the token at the same time, and either can take the
+// port; DS9's run exits when it loses. So a server without the token on the port then is stopped, and DS9's started
+// again, up to START_TRIES times. The kit's command runs once per start, so a second try is enough.
 async function restartWithToken(box: Box, deps: ServerTokenDeps, token: string, was: number): Promise<string[]> {
   const name = box.info.name;
-  if (was === 1) {
-    const stopped = await portCheck(box, SERVER_STOP);
-    if (stopped.exitCode !== 0) return [`could not stop the T3 server in ${name} to give it the Claude token (${detail(stopped)}), so T3 threads there can't sign in to Claude. Run ds9 stop ${name}, then ds9 start ${name}`];
+  for (let tries = 1; ; tries++) {
+    if (was === 1) {
+      const stopped = await portCheck(box, SERVER_STOP);
+      if (stopped.exitCode !== 0) return [`could not stop the T3 server in ${name} to give it the Claude token (${detail(stopped)}), so T3 threads there can't sign in to Claude. Run ds9 stop ${name}, then ds9 start ${name}`];
+    }
+    await box.start(SERVER, { label: SERVICE + "t3", env: { ...SERVER_ENV, CLAUDE_CODE_OAUTH_TOKEN: token } });
+    if (!(await answers(box, deps))) return [`the T3 server DS9 started in ${name} with the Claude token did not answer on port ${T3_PORT} within ${ANSWER_WAIT_MS / 1000}s`];
+    was = (await portCheck(box, SERVER_HAS_TOKEN)).exitCode;
+    if (was === 0) return [];
+    if (was !== 1 || tries >= START_TRIES || deps.stopped?.() === true) return [NOT_OURS(name)];
   }
-  await box.start(SERVER, { label: SERVICE + "t3", env: { ...SERVER_ENV, CLAUDE_CODE_OAUTH_TOKEN: token } });
-  if (!(await answers(box, deps))) return [`the T3 server DS9 started in ${name} with the Claude token did not answer on port ${T3_PORT} within ${ANSWER_WAIT_MS / 1000}s`];
-  return (await portCheck(box, SERVER_HAS_TOKEN)).exitCode === 0 ? [] : [NOT_OURS(name)];
 }
 
 // sbx on the laptop takes no OAuth sign-in, so a laptop T3 server holds the Claude token in its environment, and its
@@ -293,10 +301,21 @@ export function t3Layer(deps: {
     const beside: Promise<unknown>[] = [code, project, listed, laptopUrl, at];
     // Handled here, so one that fails while serve or the probe runs is not an unhandled rejection. Each is awaited below.
     for (const p of beside) p.catch(() => {});
+    // An interrupted create removes the sandbox: nothing is served or linked once stop fires.
+    const go = (what: string): void => { if (stop?.aborted === true) throw new Ds9Error("t3", `the T3 ${what} of ${name} was stopped`); };
     try {
+      go("serve");
       const url = await timed("t3 tailscale serve", () => serve(box, T3_PORT, T3_ROUTE));
       await timed("t3 wait http 200", async () => answering(probe, url, SHORT_PROBE, await at));
-      box.t3Environment = (await timed("t3 link", async () => link({ ...probe, t3: deps.t3 }, box, { url: await laptopUrl, code, listed }))).environmentId;
+      box.t3Environment = (await timed("t3 link", async () => {
+        // The code is awaited before link() unlinks anything, so a failed mint leaves old links alone. link() checks
+        // the stop again right before its link call, after any unlink.
+        const laptop = await laptopUrl;
+        await listed;
+        await code;
+        go("link");
+        return link({ ...probe, t3: deps.t3 }, box, { url: laptop, code, listed, stopped: () => stop?.aborted === true });
+      })).environmentId;
       await timed("t3 project", () => project);
     } catch (e) {
       failed = true;

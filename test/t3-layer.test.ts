@@ -273,6 +273,32 @@ test("an interrupt ends the wait for the T3 server soon after", async () => {
   assert.equal(order.includes("box mint"), false);
 });
 
+// A create interrupted before or during the T3 steps removes the sandbox: a link made after that would point at nothing.
+test("a create interrupted before its T3 steps serves nothing and links nothing", async () => {
+  const { runner, layer } = setup([[["curl"], { stdout: "200" }], ...LINK]);
+  respond();
+  const ctl = new AbortController();
+  ctl.abort();
+  await assert.rejects(layer.created!(box, ctl.signal), (e: Ds9Error) => e.step === "t3" && /stopped/.test(e.message));
+  assert.equal(order.includes("box serve"), false);
+  assert.equal(runner.calls.some(c => c.argv[1] === "environment" && c.argv[2] === "link"), false);
+});
+
+test("a create interrupted while serve runs links nothing", async () => {
+  const { runner, layer } = setup([[["curl"], { stdout: "200" }], ...LINK]);
+  const ctl = new AbortController();
+  const serve = backend.hold("exec", args => kind(args[1] as string[]) === "serve");
+  respond();
+  const done = layer.created!(box, ctl.signal);
+  done.catch(() => {});
+  await serve.reached;
+  ctl.abort();
+  serve.release();
+  await assert.rejects(done, (e: Ds9Error) => e.step === "t3" && /stopped/.test(e.message));
+  assert.equal(runner.calls.some(c => c.argv[1] === "environment" && c.argv[2] === "link"), false);
+  assert.equal(box.t3Environment, undefined);
+});
+
 test("created lists again when the link's output has no id", async () => {
   const { runner, layer } = setup([[["curl"], { stdout: "200" }], [["tailscale"], SUFFIX], [[CLI, "environment", "list"], json([])],
     [[CLI, "environment", "link"], { stdout: "ok\n" }], [[CLI, "environment", "list"], json([env("e1", URL_A, "2026-12-30T00:00:00Z")])]]);
@@ -838,17 +864,46 @@ test("a server that holds the token is left alone, and with none running one is 
   assert.equal(argvs().some(a => a.join(" ") === STOP.join(" ")), false);
 });
 
-// The kit's startup command and DS9 can both find the port free. If the kit's server takes it, DS9's run exits.
-test("a server on the port without the token after DS9 started one is a warning that says what to run", async () => {
+// The kit's startup command and DS9 can both find the port free. If the kit's server takes it, DS9's run exits. Seen
+// on ds9 start: about 1 start in 10.
+test("on start, a server that took the port before DS9's is stopped, and DS9's started again with the token", async () => {
   const { layer } = setup([], undefined, async () => TOKEN);
-  backend.execAnswers = [ok(), exit(2), ok(), exit(1)];
+  backend.execAnswers = [ok(), exit(2), ok(), exit(1), ok(), ...CONFIRMED];
+  assert.deepEqual(await layer.started!(box), []);
+  assert.deepEqual(argvs(), [["sh", "-c", "command -v t3"], HAS, ANSWERS, HAS, STOP, ANSWERS, HAS]);
+  assert.deepEqual(starts, [withToken, withToken]);
+  tokenOnlyInStarts();
+});
+
+test("a server that keeps taking the port from DS9's is a warning after 3 tries that says what to run", async () => {
+  const { layer } = setup([], undefined, async () => TOKEN);
+  backend.execAnswers = [ok(), exit(2), ok(), exit(1), ok(), ok(), exit(1), ok(), ok(), exit(1)];
   const [w, ...more] = await layer.started!(box);
   assert.deepEqual(more, []);
   assert.match(w!, /T3 threads in ds9-a can't sign in to Claude/);
   assert.match(w!, /another server took the port/);
   assert.match(w!, /ds9 stop ds9-a/);
-  assert.deepEqual(argvs(), [["sh", "-c", "command -v t3"], HAS, ANSWERS, HAS]);
+  assert.deepEqual(argvs(), [["sh", "-c", "command -v t3"], HAS, ANSWERS, HAS, STOP, ANSWERS, HAS, STOP, ANSWERS, HAS]);
+  assert.equal(starts.length, 3);
   assert.equal(w!.includes(TOKEN), false);
+});
+
+test("a server that took the port and won't stop is a warning, and DS9 starts no other", async () => {
+  const { layer } = setup([], undefined, async () => TOKEN);
+  backend.execAnswers = [ok(), exit(2), ok(), exit(1), no("busy")];
+  const [w] = await layer.started!(box);
+  assert.match(w!, /could not stop the T3 server in ds9-a/);
+  assert.equal(starts.length, 1);
+});
+
+test("a create that fails while DS9's server lost the port starts no other", async () => {
+  backend.execAnswers = [exit(2), ok(), exit(1)];
+  let stopped = false;
+  box.start = (async (argv: string[], opts?: unknown) => { starts.push([argv, opts]); stopped = true; return {}; }) as unknown as Box["start"];
+  const [w] = await giveServerToken(box, { claudeToken: async () => TOKEN, sleep: async () => {}, stopped: () => stopped });
+  assert.match(w!, /another server took the port/);
+  assert.deepEqual(argvs(), [HAS, ANSWERS, HAS]);
+  assert.equal(starts.length, 1);
 });
 
 test("a server DS9 started that doesn't answer in 30 seconds is a warning", async () => {
