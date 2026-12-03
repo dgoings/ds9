@@ -1432,7 +1432,9 @@ server for the T3 layer. It starts one when a sandbox is started or arrives
 from a move, and only where the daemon is not already running. This is
 needed because a sandbox moved to the laptop runs none of its kits' startup
 commands. `ds9 runs` shows service runs. A move does not list them under
-`interrupted`, and the sweep does not count them as a run going.
+`interrupted`, and the sweep does not count them as a run going. Each service
+keeps one record: a run's record travels with a move but its process does
+not, so a new run of a service removes the records of its runs that ended.
 
 **Input to a cloud sandbox goes through `sbx` on the laptop.** The API can't
 pass stdin to a command. A command given input in a cloud sandbox (the

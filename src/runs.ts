@@ -31,6 +31,9 @@ const REMOVE = 'rm -rf "$1"';
 // time any file under the runs folder changed, in seconds. A service run (see SERVICE) counts for neither. stat -c is GNU's and stat -f is BSD's: the sandbox has the first.
 const ACTIVITY = 'o=$(for d in "$1"/*/; do [ -d "$d" ] || continue; grep -q \'"label":"ds9 service: \' "${d}meta.json" 2>/dev/null && continue; s=$(sh -c "$2" ds9-run "${d%/}"); if [ "$s" = running ] || [ "$s" = starting ]; then echo yes; fi; find "$d" -type f -exec sh -c \'for f; do stat -c %Y "$f" 2>/dev/null || stat -f %m "$f"; done\' ds9-run {} + 2>/dev/null; done); if echo "$o" | grep -q yes; then echo yes; else echo no; fi; echo "$o" | grep -v yes | sort -n | tail -1; true';
 const LIST = 'for m in "$1"/*/meta.json; do [ -f "$m" ] && { cat "$m"; echo; }; done; true';
+// "$1" is the runs folder, "$2" a record's label as its JSON reads, and "$3" the STATE script. Removes the folder of each run
+// with that label that is neither running nor starting.
+const PRUNE = 'for d in "$1"/*/; do [ -f "${d}meta.json" ] || continue; grep -qF -- "$2" "${d}meta.json" || continue; case "$(sh -c "$3" ds9-run "${d%/}")" in running|starting) ;; *) rm -rf "${d%/}" ;; esac; done; true';
 
 const ACTIVITY_LIMIT_MS = 60_000;
 const ID = /^[a-z0-9-]{1,64}$/;
@@ -144,6 +147,12 @@ export async function startProc(target: Target, argv: string[], opts: StartOptio
     argv, cwd: opts.cwd ?? DEFAULT_CWD, startedAt: new Date().toISOString(),
   };
   const dir = `${target.runs}/${id}`;
+  // A service keeps one record: a run's folder travels with a move and its process does not, so starting a service again
+  // removes the records of its runs that ended. Best effort: a record left behind is only listed.
+  if (opts.label !== undefined && isService(opts)) {
+    const needle = JSON.stringify({ label: opts.label }).slice(1, -1);
+    try { await target.exec(["sh", "-c", PRUNE, "ds9-run", target.runs, needle, STATE], { cwd: "/" }); } catch { /* listed, not removed */ }
+  }
   const made = await target.exec(["sh", "-c", PREPARE, "ds9-run", dir], { cwd: "/" });
   if (made.exitCode !== 0) throw new Ds9Error("start", `could not make the run folder in ${target.name}: ${(made.stderr || made.stdout).trim().slice(-500)}`);
   const giveUp = async (err: Ds9Error): Promise<never> => {
