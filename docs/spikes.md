@@ -3557,12 +3557,20 @@ stop, so a DS9 stop is never undone by a later exec in the same process.
 On a 403 or a 404 from a kept object, the object is dropped and the
 sandbox got again: a 404 there is `SandboxGone`, so a gone sandbox's name
 is still looked up once more. The backend's `forget` (a move) drops the
-object too.
+object too, and so does a listing that no longer shows the name.
+
+Calls use a kept object only if it was got while the sandbox ran. An
+object got while it was stopped would refuse exec and files even after a
+start from outside this process, so the next call gets the sandbox again.
+A call on a stopped sandbox (network rules, renew) still costs one get,
+as before. A get that began before a stop, an rm or a `forget` keeps
+nothing when it answers.
 
 One thing left as it is: if something outside the process stops the
 sandbox (its time limit, or `sbx`), an exec through the kept object wakes
 it, where a fresh get would have refused. A DS9 process is short, so the
-window is small.
+window is small. A program that uses DS9 as a library keeps the objects as
+long as it runs; it can call `forget` to drop one.
 
 ### Timings
 

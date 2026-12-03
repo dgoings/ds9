@@ -138,7 +138,19 @@ export function sdkApiOn(client: Sandboxes): CloudApi {
   // made about 25 of them. An object stays good for exec, files, network rules and renew across a stop and a start;
   // stop, start and delete send its etag, which any change makes stale, so they always get the sandbox afresh
   // (docs/spikes.md, "The SDK's sandbox object across a stop and a start").
+  // Calls use a kept object only if it was got while the sandbox ran: the SDK refuses exec and files through one got
+  // while it was not running, even once it runs again. Such an object is got afresh instead; create's is kept for
+  // waitRunning.
   const kept = new Map<string, Sandbox>();
+  // Bumped by stop, remove and forget: a get that began before one of them keeps nothing when it answers.
+  const era = new Map<string, number>();
+  const drop = (id: string): void => {
+    kept.delete(id);
+    era.set(id, (era.get(id) ?? 0) + 1);
+  };
+  const keep = (id: string, s: Sandbox, since: number): void => {
+    if ((era.get(id) ?? 0) === since) kept.set(id, s);
+  };
 
   const fresh = async (id: string): Promise<Sandbox> => {
     try { return await client.get(id); } catch (e) {
@@ -151,10 +163,11 @@ export function sdkApiOn(client: Sandboxes): CloudApi {
   // sandbox: the endpoint then refuses a credential (403) and other calls answer 404. So on a 403 or a 404 the object
   // is dropped and the sandbox got again: a 404 there is SandboxGone, else the first error stands. fn is never run twice.
   const using = async <T>(id: string, fn: (s: Sandbox) => Promise<T>): Promise<T> => {
+    const since = era.get(id) ?? 0;
     const known = kept.get(id);
-    if (known === undefined) {
+    if (known === undefined || String(known.status) !== "running") {
       const s = await fresh(id);
-      kept.set(id, s);
+      keep(id, s, since);
       return fn(s);
     }
     try { return await fn(known); } catch (e) {
@@ -162,7 +175,7 @@ export function sdkApiOn(client: Sandboxes): CloudApi {
       kept.delete(id);
       let again: Sandbox;
       try { again = await fresh(id); } catch (g) { throw isSandboxGone(g) ? g : e; }
-      kept.set(id, again);
+      keep(id, again, since);
       throw e;
     }
   };
@@ -194,13 +207,14 @@ export function sdkApiOn(client: Sandboxes): CloudApi {
 
     async waitRunning(id: string): Promise<CloudSandbox> {
       // The object create kept is the one waited on, and the running sandbox it gives is kept.
+      const since = era.get(id) ?? 0;
       const s = kept.get(id) ?? await fresh(id);
       let up: Sandbox;
       try { up = running(await s.waitUntilRunning()); } catch (e) {
         kept.delete(id);
         throw e;
       }
-      kept.set(id, up);
+      keep(id, up, since);
       return summary(up);
     },
 
@@ -255,25 +269,27 @@ export function sdkApiOn(client: Sandboxes): CloudApi {
 
     // A stopped sandbox's kept object would still exec, and an exec wakes the sandbox: so none is kept after a stop.
     async stop(id) {
-      kept.delete(id);
+      drop(id);
       await (await fresh(id)).stop();
       await (await fresh(id)).waitUntilStopped();
     },
 
     async start(id) {
-      kept.delete(id);
+      drop(id);
+      const since = era.get(id) ?? 0;
       await (await fresh(id)).start();
-      kept.set(id, running(await (await fresh(id)).waitUntilRunning()));
+      keep(id, running(await (await fresh(id)).waitUntilRunning()), since);
     },
 
     async renew(id, timeoutMs) {
       try { await using(id, s => s.renewTimeout({ timeoutMs })); } catch (e) {
+        if (isSandboxGone(e)) throw e;
         throw new Error(serverMessage(e), { cause: e });
       }
     },
 
     async remove(id, opts) {
-      kept.delete(id);
+      drop(id);
       const deadline = Date.now() + 90_000;
       for (;;) {
         try {
@@ -319,7 +335,7 @@ export function sdkApiOn(client: Sandboxes): CloudApi {
     saveSecret: (input, id) => saveSecretWith(client.secrets, input, id),
 
     forget(id) {
-      kept.delete(id);
+      drop(id);
     },
 
     async removeSecret(id) {
