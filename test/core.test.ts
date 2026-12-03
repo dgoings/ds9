@@ -529,8 +529,9 @@ test("a recorded template that is gone is forgotten, built again, recorded, and 
   const b = builder();
   const r = memoryRecord([[["./k"], {}, "images/tmpl_old"]]);
   failCreates(cloud, gone());
-  const box = await makeDs9({ local, cloud, buildKits: b.buildKits, kitTemplates: r.kitTemplates }).create({ where: "cloud", name: "ds9-a", kits: ["./k"] });
+  const box = await makeDs9({ local, cloud, buildKits: b.buildKits, kitTemplates: r.kitTemplates }).create({ where: "cloud", name: "ds9-a", kits: ["./k"], git: { email: "a@b.c" } });
   assert.deepEqual(creates(cloud).map(s => s.base), ["images/tmpl_old", "images/tmpl_x"]);
+  assert.deepEqual(box.warnings, ["the recorded template images/tmpl_old is gone from the cloud, so the kits were built again"]);
   assert.deepEqual(b.calls, [[["./k"], { name: "ds9-a" }]]);
   assert.deepEqual(r.calls, ["find", "forget", "save images/tmpl_x"]);
   assert.equal(r.get(["./k"]), "images/tmpl_x");
@@ -583,6 +584,19 @@ test("an interrupt during the rebuild waits for it and makes nothing", async () 
   ctl.abort();
   finish({ template: "images/tmpl_x", warnings: [] });
   await assert.rejects(p, (e: unknown) => e instanceof Ds9Error && e.step === "interrupted" && e.message === "interrupted before a sandbox was made");
+  assert.equal(creates(cloud).length, 1);
+  assert.equal(cloud.calls.some(c => c[0] === "remove"), false);
+});
+test("an interrupt while the gone template is forgotten builds nothing and makes nothing", async () => {
+  const b = builder();
+  const r = memoryRecord([[["./k"], {}, "images/tmpl_old"]]);
+  failCreates(cloud, gone());
+  const ctl = new AbortController();
+  const forget = r.kitTemplates.forget;
+  r.kitTemplates.forget = async (kits, size) => { ctl.abort(); await forget(kits, size); };
+  const p = makeDs9({ local, cloud, buildKits: b.buildKits, kitTemplates: r.kitTemplates }).create({ where: "cloud", name: "ds9-a", kits: ["./k"], signal: ctl.signal });
+  await assert.rejects(p, (e: unknown) => e instanceof Ds9Error && e.step === "interrupted" && e.message === "interrupted before a sandbox was made");
+  assert.deepEqual(b.calls, []);
   assert.equal(creates(cloud).length, 1);
   assert.equal(cloud.calls.some(c => c[0] === "remove"), false);
 });

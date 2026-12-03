@@ -1111,6 +1111,8 @@ sandbox from it.
   notices a new T3 release. For a newer T3, remove the template
   (`sbx --cloud template ls`, then `sbx --cloud template rm <id>`), then run
   `ds9 kit build --push --t3`. A change to a kit file also gives a new build.
+  A newer `claude` base agent or `sbx` is not noticed either: remove the
+  template and run `ds9 kit build --push` for those too.
 - `sbx` and the Docker token must be signed in to the same Docker account.
 - A kit that declares its agent context as both `agent-context@1` and `@2` is
   refused in the cloud (`agent-context: selected @1 and @2 requests cannot

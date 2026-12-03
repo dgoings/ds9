@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { kitSetKey, kitTemplates, RECORD_FILE } from "../src/local/kitrecord.ts";
+import { kitSetKey, kitTemplates, RECORD_FILE, TEMPLATE_PLATFORM } from "../src/local/kitrecord.ts";
 
 // A temp DS9 home, and two kit folders in it: never the real ~/.ds9.
 function setup() {
@@ -19,14 +19,14 @@ function setup() {
   return { root, home, base, t3, file: join(home, RECORD_FILE) };
 }
 const parts = (kits: string[], over: Partial<{ account: string; cpus: number; memoryGb: number; platform: string }> = {}) =>
-  ({ account: "dylan", base: "claude", kits, cpus: 2, memoryGb: 4, platform: "linux/arm64", ...over });
+  ({ account: "acct-a", base: "claude", kits, cpus: 2, memoryGb: 4, platform: "linux/arm64", ...over });
 
 test("the key is the same for the same kits, account, size and platform, and differs when any of them changes", async () => {
   const { base, t3 } = setup();
   const key = await kitSetKey(parts([base, t3]));
   assert.match(key!, /^[0-9a-f]{64}$/);
   assert.equal(await kitSetKey(parts([base, t3])), key);
-  assert.notEqual(await kitSetKey(parts([base, t3], { account: "someone" })), key);
+  assert.notEqual(await kitSetKey(parts([base, t3], { account: "acct-b" })), key);
   assert.notEqual(await kitSetKey(parts([base, t3], { cpus: 4 })), key);
   assert.notEqual(await kitSetKey(parts([base, t3], { memoryGb: 8 })), key);
   assert.notEqual(await kitSetKey(parts([base, t3], { platform: "linux/amd64" })), key);
@@ -55,7 +55,7 @@ test("a kit that isn't a folder on this laptop has no key", async () => {
 
 test("a template saved is found again; forgotten, it is gone; the file is written whole and nothing is left beside it", async () => {
   const { home, base, t3, file } = setup();
-  const record = kitTemplates({ home, account: "dylan", platform: "linux/arm64" });
+  const record = kitTemplates({ home, account: "acct-a" });
   assert.equal(await record.find([base, t3], {}), undefined);
   await record.save([base, t3], {}, "images/tmpl_abc");
   assert.equal(await record.find([base, t3], {}), "images/tmpl_abc");
@@ -63,13 +63,16 @@ test("a template saved is found again; forgotten, it is gone; the file is writte
   assert.equal(await record.find([base, t3], { cpus: 2, memoryGb: 4 }), "images/tmpl_abc");
   assert.equal(await record.find([base, t3], { cpus: 4, memoryGb: 8 }), undefined);
   // Another account on the same laptop has its own templates.
-  assert.equal(await kitTemplates({ home, account: "other", platform: "linux/arm64" }).find([base, t3], {}), undefined);
+  assert.equal(await kitTemplates({ home, account: "acct-b" }).find([base, t3], {}), undefined);
   const saved = JSON.parse(readFileSync(file, "utf8"));
   assert.equal(saved.version, 1);
   const entries = Object.values(saved.templates) as { template: string; kits: string[]; savedAt: string }[];
   assert.equal(entries.length, 1);
   assert.deepEqual([entries[0]!.template, entries[0]!.kits], ["images/tmpl_abc", [base, t3]]);
-  assert.equal(JSON.stringify(saved).includes("dylan"), false);
+  assert.equal(JSON.stringify(saved).includes("acct-a"), false);
+  // The key names the template's platform, linux/arm64, whatever this laptop is.
+  assert.equal(TEMPLATE_PLATFORM, "linux/arm64");
+  assert.deepEqual(Object.keys(saved.templates), [await kitSetKey(parts([base, t3]))]);
   await record.save([base], { cpus: 4, memoryGb: 8 }, "images/tmpl_big");
   await record.forget([base, t3], {});
   assert.equal(await record.find([base, t3], {}), undefined);
@@ -79,7 +82,7 @@ test("a template saved is found again; forgotten, it is gone; the file is writte
 
 test("a missing, unreadable or malformed record file is treated as empty", async () => {
   const { home, base, file } = setup();
-  const record = kitTemplates({ home, account: "dylan", platform: "linux/arm64" });
+  const record = kitTemplates({ home, account: "acct-a" });
   assert.equal(await record.find([base], {}), undefined); // no home folder at all
   mkdirSync(home, { recursive: true });
   for (const text of ["", "{", "null", "[]", '{"version":1}', '{"version":1,"templates":[]}', '{"version":2,"templates":{}}']) {
@@ -103,7 +106,7 @@ test("a missing, unreadable or malformed record file is treated as empty", async
 
 test("kits with no key are neither found nor saved", async () => {
   const { home, base } = setup();
-  const record = kitTemplates({ home, account: "dylan", platform: "linux/arm64" });
+  const record = kitTemplates({ home, account: "acct-a" });
   await record.save([base, "org/kit:1"], {}, "images/tmpl_abc");
   assert.equal(await record.find([base, "org/kit:1"], {}), undefined);
   assert.throws(() => readFileSync(join(home, RECORD_FILE)));

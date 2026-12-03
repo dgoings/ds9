@@ -15,8 +15,8 @@ const KEY = /^[0-9a-f]{64}$/;
 // What a template is built from. A template belongs to one Docker account and has the size and platform it was built at.
 export interface KeyParts { account: string; base: string; kits: string[]; cpus: number; memoryGb: number; platform: string }
 
-// The platform this laptop builds templates for.
-export const laptopPlatform = (): string => `linux/${process.arch === "x64" ? "amd64" : process.arch}`;
+// The platform of every kit-set template: kits in the cloud are built as arm64, and --arch amd64 is refused with them.
+export const TEMPLATE_PLATFORM = "linux/arm64";
 
 // A hash of every file in a kit folder, by its path in the folder, in a stable order. A link is its target's text.
 async function folderHash(dir: string): Promise<string> {
@@ -84,9 +84,9 @@ async function store(home: string, file: string, record: RecordFile): Promise<vo
 
 // The record in <home>/kit-templates.json for one Docker account. Two creates that save at once may lose one entry,
 // which costs only a build the next time.
-export function kitTemplates(opts: { home: string; account: string; platform?: string }): KitTemplates {
+export function kitTemplates(opts: { home: string; account: string }): KitTemplates {
   const file = join(opts.home, RECORD_FILE);
-  const platform = opts.platform ?? laptopPlatform();
+  const platform = TEMPLATE_PLATFORM;
   const key = (kits: string[], size: { cpus?: number; memoryGb?: number }): Promise<string | undefined> =>
     kitSetKey({ account: opts.account, base: BUILD_BASE, kits, cpus: size.cpus ?? BUILD_CPUS, memoryGb: size.memoryGb ?? BUILD_MEMORY_GB, platform });
   return {

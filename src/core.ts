@@ -408,6 +408,8 @@ export function makeDs9(deps: Deps): Ds9 {
         // The recorded template is gone, and the refused create made nothing: forget it, build it again, and try once more.
         made = undefined;
         warnings.push(...await noted(() => record!.forget(kits, size)));
+        if (aborted(signal)) throw notMade();
+        warnings.push(`the recorded template ${spec.base} is gone from the cloud, so the kits were built again`);
         const again: CreateSpec = { ...spec, base: await buildTemplate() };
         made = name;
         try { info = await timed("backend create", () => backend.create(again)); } catch (e2) { createFailed = true; throw e2; }

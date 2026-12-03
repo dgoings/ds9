@@ -277,7 +277,7 @@ test("createDs9 keeps the record in DS9_HOME: kit build --push fills it, and a c
 
     const again = setup();
     again.api.images["sandboxes/s1"] = "images/tmpl_abc";
-    const ds9 = createDs9({ docker: { username: "u", token: "t" }, cloudApi: again.api, runner: again.runner.run });
+    const ds9 = createDs9({ docker: { username: "acct-a", token: "t" }, cloudApi: again.api, runner: again.runner.run });
     await ds9.buildKits({ kits: [kit], name: "ds9-a" });
     const record = JSON.parse(readFileSync(join(home, "kit-templates.json"), "utf8"));
     assert.deepEqual(Object.values(record.templates).map(e => (e as { template: string }).template), ["images/tmpl_abc"]);

@@ -2466,8 +2466,10 @@ real id, `images/tmpl_001mzzzzzzzzzzzzzzzzzzzzzzzzzz`.
   (such as `'cpus' can only be specified with 'imageRef'`) are not that.
 
 **Not tried:** a template of another Docker account. There is no second
-account here. The record is keyed by the account, so DS9 never names
-another account's template from it. If the API answers such a create with
+account here. The record is keyed by the Docker token's account, and `sbx`
+builds under the account it is signed in to. So DS9 never names another
+account's template from the record, as long as `sbx` and the Docker token
+use the same account (which `docs/usage.md` already requires). If the API answers such a create with
 the same `unknown template` error, the create builds again and retries, as
 for a missing one. If it answers with another error, the create fails as
 before.
