@@ -295,9 +295,17 @@ sandbox. The result's `remoteChild.threadId` is its id; `childThreadId` is
 null. The calling thread gets a sub-agent card
 with the status, a link that opens the sandbox's thread, and the reply when
 it ends. `t3_thread_send` to that thread sends a follow-up, and
-`t3_thread_read` with the `environmentId` reads it. Dylan checked this on
-2026-12-03: he opened the card's link, watched the steps, and wrote in the
-thread's chat.
+`t3_thread_read` with the `environmentId` reads it. Checked on 2026-12-03:
+the card's link opened the sandbox's thread, the steps showed live, and the
+chat took a message.
+
+The thread runs in the calling thread's runtime mode, unless
+`delegate_task` names another. On 2026-12-03 that was `auto`, and the agent
+ran a shell command without asking. A question the agent asks with a
+question card (`AskUserQuestion`) holds its run open, and the calling
+thread gets no completion until someone answers it, in the sandbox's
+thread or with `t3_pending_request`. So the task text says not to ask
+(see the skill's task recipe).
 
 The laptop's T3 server doesn't list a sandbox's threads in its own thread
 list. The card in the calling thread is the way in.
@@ -312,8 +320,12 @@ linked environment.
 it. DS9 keeps no copy. What stays:
 
 - From a T3 thread: the calling thread keeps the sub-agent card and the
-  final reply. So `ds9 rm` loses only the sandbox's copy of the steps. Put
-  the result in the calling thread's own reply before the removal.
+  final reply. Put the result in the calling thread's own reply before the
+  removal.
+- Turns written in the sandbox's thread itself, such as a follow-up typed
+  in its chat, and the replies to them, are only in the sandbox. `ds9 rm`
+  removes them, and stops a run that is going. Read the thread before the
+  removal.
 - From a terminal: what `ds9 thread status` or `--wait` printed. Read the
   result before `ds9 rm`.
 
@@ -1231,18 +1243,20 @@ T3: http://ds9-hello-world-k3x9q.tail1234.ts.net
 `environmentId` is the sandbox's link in the laptop's T3, and `projectId` is
 the T3 project of `/home/agent/workspace`. A T3 thread on the laptop starts a
 thread in the sandbox with them: `delegate_task` with `target:
-{environmentId, projectId}`. It needs them from DS9, because the laptop's
+{environmentId, projectId, model}` (the sandbox's project has no default
+model). It needs them from DS9, because the laptop's
 T3 labels a cloud sandbox's link with its `sbx` id, not its name. A sandbox
 with no checkout has no project, so `projectId` is left out. If the create
 can't tell the environment id, it is left out with a warning. The ids are
 only in `--json`. To get both later, for an older sandbox or a lost
 output, run `ds9 link <box> --json`.
 
-From a terminal, the sandbox's own T3 CLI starts a thread, and needs only
-the name:
+From a terminal, `ds9 thread` starts a thread in the sandbox (see
+`ds9 thread`). It runs the sandbox's own T3 CLI, which needs only the
+name, and a model:
 
 ```fish
-ds9 exec ds9-hello-world-k3x9q -- t3 thread start --title "Fix the tests" --wait --json /home/agent/workspace "Fix the failing tests"
+ds9 exec ds9-hello-world-k3x9q -- t3 thread start --title "Fix the tests" --provider claudeAgent --model claude-opus-5-5 --wait --json /home/agent/workspace "Fix the failing tests"
 ds9 exec ds9-hello-world-k3x9q -- t3 thread send --wait --json <threadId> "Now push it"
 ```
 
@@ -1415,7 +1429,8 @@ Starts a T3 thread in a T3 sandbox, from a plain terminal. It runs
 `t3 thread start` in the sandbox, in the project of `/home/agent/workspace`,
 on Claude. Flags: `--model` (default `claude-opus-5-5`; the sandbox's
 project has no default model, so DS9 names one), `--effort`, `--title`, and
-`--wait`. A prompt that starts with `-` goes after `--`.
+`--wait`. A prompt that starts with `-` goes after `--`, and a title that
+starts with `-` takes `=`: `--title=-wip`.
 
 Without `--wait` it returns as soon as the thread starts:
 
@@ -1430,19 +1445,35 @@ app opens it was not checked. With `--json`:
 `{"thread":"mcp:…","box":"…","where":"local","run":"run:…","link":"https://…"}`.
 If the link can't be read, the start still counts, and a warning says so.
 
-With `--wait` it waits for the reply and prints it. It exits 1 when the run
-failed, and 2 when the agent waits for an answer, as T3 does. `--json` adds
-`status`, `reply` and `error`.
+With `--wait` it waits for the reply and prints it. `--json` adds `status`,
+`reply` and `error`. A run that failed, or one that waits for an answer,
+still exits 0: `status` says which (`failed`, `waiting`). Without
+`--json` the error goes to stderr. Exit 1 is for DS9's own failures, which print
+`{"ok":false,...}` with `--json`.
+
+T3 prints the thread id only when a waited run ends. If the wait is cut
+short (an interrupt, a dropped connection), the thread may go on without
+anyone having its id. The error says so. To find it:
+
+```fish
+ds9 exec ds9-hello-world-k3x9q -- t3 thread list --project /home/agent/workspace --json
+```
 
 `ds9 thread send <box> <thread> "<message>"` sends a follow-up. A busy
 thread gets it as its next turn. It takes `--wait`.
 
 `ds9 thread status <box> <thread>` prints the status, the link, and the
-last reply when the last message is the agent's. With `--json`:
-`{"box":"…","where":"…","thread":"…","title":"…","status":"completed","link":"…","reply":"…"}`.
+last reply when the last message is the agent's, and the thread's error on
+stderr. With `--json`:
+`{"box":"…","where":"…","thread":"…","title":"…","status":"completed","link":"…","reply":"…"}`,
+plus `error` when there is one.
 
+A stopped sandbox is refused with `<box> is stopped. Start it first: ds9
+start <box>`: an exec would start a laptop sandbox, but not its T3 server.
 A sandbox without T3 is refused with `<box> has no T3 server. Make one with
-ds9 create --t3`. A sandbox without a checkout has no project, and T3
+ds9 create --t3`. On the laptop, a start or a send warns when the sandbox's
+T3 server runs without the Claude token, as `ds9 pair` does: the thread
+then can't sign in (see "Claude in T3 threads"). A sandbox without a checkout has no project, and T3
 refuses the start with its own message. A thread started this way runs in
 full access. The laptop's T3 server doesn't list it; read it with
 `ds9 thread status`, or open its link.

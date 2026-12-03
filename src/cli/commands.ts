@@ -761,11 +761,12 @@ const thread: Command = {
         if (first === "status") {
           const s = await threadState(b, id);
           out(p.io, v, { box: name, where: b.info.where, ...s }, threadText(name, s, false, b.info.where));
+          if (!flag(v, "json") && s.error !== undefined) p.io.stderr(`ds9 thread: ${s.error}\n`);
           warn(p.io, v, b.warnings);
           return 0;
         }
         const r = await sendThread(b, id, message!, { wait: flag(v, "wait") });
-        return printRun(p, name, b.info.where, r, b.warnings, false);
+        return printRun(p, name, b.info.where, r, [...b.warnings, ...await checkServerToken(b)], false);
       };
     }
     const prompt = oneMessage(args, p.rest);
@@ -783,17 +784,21 @@ const thread: Command = {
       try { link = (await threadState(b, r.thread)).link; } catch (e) {
         warnings.push(`couldn't read the link of thread ${r.thread}: ${e instanceof Error ? e.message : String(e)}`);
       }
+      // A laptop T3 server that lost the Claude token starts the thread, and the thread then can't sign in.
+      warnings.push(...await checkServerToken(b));
       return printRun(p, first, b.info.where, { ...r, ...(link === undefined ? {} : { link }) }, warnings, true);
     };
   },
 };
 function printRun(p: Parsed, name: string, w: Where, r: ThreadRun & { link?: string }, warnings: string[], started: boolean): number {
-  const { exitCode, error, thread: id, ...rest } = r;
+  const { exitCode: _, error, thread: id, ...rest } = r;
   out(p.io, p.values, { thread: id, box: name, where: w, ...rest, ...(error === undefined ? {} : { error }), ...(warnings.length > 0 ? { warnings } : {}) },
     threadText(name, r, started, w));
   if (!flag(p.values, "json") && error !== undefined) p.io.stderr(`ds9 thread: ${error}\n`);
   warn(p.io, p.values, warnings);
-  return exitCode;
+  // A run that failed or waits for an answer is a result, and status says which. Exit 1 is for DS9's own failures,
+  // which print {"ok":false,...} with --json.
+  return 0;
 }
 
 // The Claude sign-in DS9 stores in the Docker cloud account for T3 threads. See src/signin.ts.

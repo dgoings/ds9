@@ -28,7 +28,7 @@ test("startThread runs t3 thread start in the workspace project, with Claude and
 test("startThread passes the title, model, effort and wait", async () => {
   const b = fakeBox([ok({ threadId: T, runId: "run:1", status: "completed", reply: "pong", error: null })]);
   const r = await startThread(b, { prompt: "p", title: "Fix", model: "claude-haiku-5-5", effort: "low", wait: true });
-  assert.deepEqual(b.execed[0]![0], ["t3", "thread", "start", "--title", "Fix", "--provider", "claudeAgent", "--model", "claude-haiku-5-5",
+  assert.deepEqual(b.execed[0]![0], ["t3", "thread", "start", "--title=Fix", "--provider", "claudeAgent", "--model", "claude-haiku-5-5",
     "--option", "effort=low", "--wait", "--json", "--", "/home/agent/workspace", "p"]);
   assert.deepEqual(r, { thread: T, run: "run:1", status: "completed", reply: "pong", exitCode: 0 });
 });
@@ -82,4 +82,54 @@ test("threadState leaves out a reply while the latest message is the prompt", as
 test("threadState of an unknown thread fails with T3's message", async () => {
   const b = fakeBox([{ exitCode: 1, stdout: "", stderr: "Thread nosuch is no longer available.\n" }]);
   await assert.rejects(threadState(b, "nosuch"), /t3 thread show exited 1 in ds9-a: Thread nosuch is no longer available\./);
+});
+
+// ---- review fixes
+
+test("a title is passed as one --title= argument, so one that starts with - is not read as a flag", async () => {
+  const b = fakeBox([ok({ threadId: T, runId: "run:1" })]);
+  await startThread(b, { prompt: "p", title: "-wip" });
+  assert.deepEqual(b.execed[0]![0].slice(3, 4), ["--title=-wip"]);
+});
+
+test("a sandbox that is not running is refused with the command that starts it, before any exec", async () => {
+  for (const where of ["local", "cloud"] as const) {
+    const b = fakeBox([]);
+    Object.assign(b, { info: { ...b.info, where, status: "stopped" } });
+    const side = where === "cloud" ? "--cloud" : "--local";
+    const refused = (e: Ds9Error) => e.step === "thread" && e.message === `ds9-a is stopped. Start it first: ds9 start ds9-a ${side}`;
+    await assert.rejects(startThread(b, { prompt: "p" }), refused);
+    await assert.rejects(sendThread(b, T, "m"), refused);
+    await assert.rejects(threadState(b, T), refused);
+    assert.equal(b.execed.length, 0);
+  }
+});
+
+test("a waited start that fails without a result says how to find a thread it may have started", async () => {
+  const b = fakeBox([{ exitCode: 1, stdout: "", stderr: "socket hang up" }]);
+  await assert.rejects(startThread(b, { prompt: "p", wait: true }),
+    (e: Ds9Error) => /socket hang up/.test(e.message) && e.message.endsWith("The thread may have started: list the threads with ds9 exec ds9-a --local -- t3 thread list --project /home/agent/workspace --json"));
+  const thrown = fakeBox([]);
+  thrown.exec = async () => { throw new Error("exec timed out"); };
+  await assert.rejects(startThread(thrown, { prompt: "p", wait: true }), (e: Ds9Error) => e.step === "thread" && /exec timed out\. The thread may have started/.test(e.message));
+});
+
+test("a start without --wait that fails says nothing about a thread that may have started", async () => {
+  const b = fakeBox([{ exitCode: 1, stdout: "", stderr: "Pass modelSelection" }]);
+  await assert.rejects(startThread(b, { prompt: "p" }), (e: Ds9Error) => !/may have started/.test(e.message));
+});
+
+test("a run that waits for an answer keeps T3's result", async () => {
+  const b = fakeBox([{ exitCode: 2, stdout: JSON.stringify({ threadId: T, runId: "run:1", status: "waiting", reply: "Should I force-push?", error: null }), stderr: "" }]);
+  assert.deepEqual(await startThread(b, { prompt: "p", wait: true }), { thread: T, run: "run:1", status: "waiting", reply: "Should I force-push?", exitCode: 2 });
+});
+
+test("a start that exits 0 without JSON, such as cut-short cloud output, is an error", async () => {
+  const b = fakeBox([{ exitCode: 0, stdout: '{"threadId":"mcp', stderr: "" }]);
+  await assert.rejects(startThread(b, { prompt: "p" }), (e: Ds9Error) => e.step === "thread" && e.message === "t3 thread start in ds9-a did not print JSON");
+});
+
+test("threadState keeps the thread's error, and reads a missing status as unknown", async () => {
+  const b = fakeBox([ok({ thread: { threadId: T, error: "sign-in failed" }, messages: [], error: null })]);
+  assert.deepEqual(await threadState(b, T), { thread: T, status: "unknown", error: "sign-in failed" });
 });
