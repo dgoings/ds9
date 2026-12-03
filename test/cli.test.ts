@@ -1106,6 +1106,7 @@ function t3Io(installed = true): { runner: FakeRunner; cli: string } {
   const runner = new FakeRunner([
     [["tailscale", "status", "--json"], { stdout: STATUS }],
     [[cli, "environment", "list"], { stdout: JSON.stringify([{ environmentId: "env-1", urls: [URL_A] }]) }],
+    [[cli, "environment", "list"], { stdout: JSON.stringify([{ environmentId: "env-1", urls: [URL_A] }]) }],
     [["curl"], { stdout: "200" }],
   ]);
   t.runner = runner.run;

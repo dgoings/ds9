@@ -7,7 +7,7 @@ import type { Runner } from "../proc.ts";
 import { ensureService, serve } from "../tailnet/layer.ts";
 import type { ExecResult } from "../types.ts";
 import { timed } from "../timing.ts";
-import { answering, environmentsAt, hasT3, link, NO_T3_CLI, sameHost, servedT3, T3_PORT, T3_ROUTE, workerUrl } from "./link.ts";
+import { answering, environmentsAt, hasT3, link, NO_T3_CLI, servedT3, T3_PORT, T3_ROUTE, workerUrl } from "./link.ts";
 import type { T3 } from "./t3.ts";
 
 export const T3_FILE = "/home/agent/.ds9/t3.json"; // { "projectId": "<uuid>" }
@@ -41,7 +41,6 @@ type Row = Record<string, unknown>;
 const reason = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 const detail = (r: ExecResult): string => r.stderr.trim() || r.stdout.trim() || `exit ${r.exitCode}`;
 const hostOf = (url: string): string => { try { return new URL(url).hostname.toLowerCase(); } catch { return ""; } };
-const schemeOf = (url: string): string => { try { return new URL(url).protocol.replace(/:$/, ""); } catch { return ""; } };
 const span = (ms: number): string => {
   const hours = Math.floor(ms / HOUR_MS);
   return hours >= 24 ? `${Math.floor(hours / 24)}d` : `${hours}h`;
@@ -229,23 +228,9 @@ export function t3Layer(deps: {
       if (left > RENEW_WITHIN_DAYS * DAY_MS) return [];
       const when = left > 0 ? `it expires in ${span(left)}` : `it expired ${span(-left)} ago`;
       if (dryRun) return [`would renew the T3 link of ${name} (${when})`];
+      // A link made over https before is unlinked by link() and made again over http.
       const renewed = await link({ ...probe, t3: deps.t3 }, box);
-      const said = [`renewed the T3 link of ${name} (${when})`];
-      // A link made under the old scheme would sit beside the new one until it expired.
-      const scheme = schemeOf(renewed.url);
-      for (const e of linked) {
-        if (e.environmentId === renewed.environmentId) continue;
-        const old = e.urls.filter(u => sameHost(u, renewed.url));
-        if (old.length === 0 || old.some(u => schemeOf(u) === scheme)) continue;
-        const was = schemeOf(old[0]!);
-        try {
-          await deps.t3.unlink(e.environmentId);
-          said.push(`unlinked the old ${was} T3 link of ${name} (${e.environmentId})`);
-        } catch (why) {
-          said.push(`couldn't unlink the old ${was} T3 link of ${name} (${reason(why)}). Unlink it: ${deps.t3.cli} environment unlink ${e.environmentId}`);
-        }
-      }
-      return said;
+      return [`renewed the T3 link of ${name} (${when})`, ...(renewed.replaced ?? []).map(u => `unlinked the old T3 link of ${name} at ${u}`)];
     },
   };
 }

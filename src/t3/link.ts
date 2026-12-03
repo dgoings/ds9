@@ -65,6 +65,14 @@ function linkHost(url: string): string | undefined {
   return u.hostname.toLowerCase();
 }
 
+// The scheme, host and port of a URL, so two spellings of one address compare equal. Undefined for a URL that isn't one.
+function address(url: string): string | undefined {
+  try {
+    const u = new URL(url);
+    return `${u.protocol}//${u.hostname.toLowerCase()}:${u.port || (u.protocol === "https:" ? "443" : "80")}`;
+  } catch { return undefined; }
+}
+
 // Whether a linked URL is at the same sandbox as `url`, by either scheme.
 export function sameHost(linked: string, url: string): boolean {
   const wanted = linkHost(url);
@@ -127,19 +135,32 @@ const time = (e: T3Environment): number => {
   return Number.isNaN(t) ? -Infinity : t;
 };
 
-// Links again even where a link exists: that is how one is renewed. A sandbox linked before http gets the http route first.
-export async function link(deps: { t3: T3 } & Probe, box: Box): Promise<{ name: string; url: string; environmentId: string }> {
+// Links again even where a link exists: that is how one is renewed. A sandbox linked before http gets the http route
+// first. T3 refuses a second link to one server at another address, so a link of the sandbox at another address (https,
+// or T3's own port) is unlinked first, but only once the http URL answers. `replaced` lists those old addresses.
+export async function link(deps: { t3: T3 } & Probe, box: Box): Promise<{ name: string; url: string; environmentId: string; replaced?: string[] }> {
   const name = box.info.name;
   await ready(box);
   const url = await workerUrl(deps.runner, name);
-  if (await servedT3(box, T3_ROUTE)) await answering(deps, url);
+  const served = await servedT3(box, T3_ROUTE);
+  const here = address(url);
+  const old = environmentsAt(await deps.t3.environments(), url).filter(e => !e.urls.some(u => address(u) === here));
+  if (served || old.length > 0) await answering(deps, url);
+  const replaced: string[] = [];
+  for (const e of old) {
+    const was = e.urls.find(u => sameHost(u, url)) ?? e.urls[0] ?? "";
+    try { await deps.t3.unlink(e.environmentId); } catch (why) {
+      throw fail(`couldn't unlink the old link of ${name} at ${was} (${why instanceof Error ? why.message : String(why)}), so it can't be linked over http. Unlink it: ${deps.t3.cli} environment unlink ${e.environmentId}`);
+    }
+    replaced.push(was);
+  }
   const code = await mintToken(box, LINK_LABEL);
   await deps.t3.link(url, code);
   const at = environmentsAt(await deps.t3.environments(), url);
   let best: T3Environment | undefined;
   for (const e of at) if (best === undefined || time(e) > time(best)) best = e;
   if (best === undefined) throw fail(`linked ${url}, but it is not in t3 environment list`);
-  return { name, url, environmentId: best.environmentId };
+  return { name, url, environmentId: best.environmentId, ...(replaced.length > 0 ? { replaced } : {}) };
 }
 
 // The token is only in the result: the URL and the app link. Pairing uses HTTPS on 443, served the first time it is

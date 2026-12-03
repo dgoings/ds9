@@ -1030,9 +1030,13 @@ running sandbox. For a sandbox that was stopped past that, start it and run
 
 **A sandbox linked over HTTPS** (made before this version) moves to http
 when its link is renewed. `ds9 link`, the sweep's renewal and a move each
-serve the http route first if it isn't saved. After a renewal over http,
-the sweep unlinks the old https link of the same sandbox, so the two don't
-sit side by side until the old one expires.
+serve the http route first if it isn't saved. T3 refuses a second link to
+one sandbox at another address ("already linked at another address"), so
+`ds9 link` and the sweep's renewal unlink the old https link first, but
+only once the http URL answers, and then link over http. The environment
+keeps its id. The sweep reports `unlinked the old T3 link of <box> at
+https://…`. If the http URL never answers (a policy without port 80), the
+renewal fails and the https link is kept.
 
 **After a move** the T3 server is started where it is not running, the
 arrival waits for T3 at its http URL with the short probe, and each
@@ -1064,7 +1068,9 @@ running, and made with `--t3`:
 Linked ds9-hello-world-k3x9q to T3 as <environmentId>.
 ```
 
-With `--json`: `{"name":"...","url":"http://...","environmentId":"..."}`.
+With `--json`: `{"name":"...","url":"http://...","environmentId":"..."}`,
+and `"replaced":["https://..."]` when it unlinked a link of the sandbox at
+another address first (see "A sandbox linked over HTTPS").
 A stopped sandbox is refused with `<box> is stopped. Start it first: ds9
 start <box> --local` (or `--cloud`). One without T3 is refused with `<box>
 has no T3 server. Make one with ds9 create --t3`.

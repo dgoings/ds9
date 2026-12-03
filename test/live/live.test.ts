@@ -779,6 +779,53 @@ liveTest("a sandbox made with --t3 is linked over http, pairs over https, and is
   }
 }, 20 * MINUTE);
 
+// Links the sandbox over https by hand, as DS9 did before http, after unlinking what is at its host. The pairing code is
+// minted in the sandbox and goes only to the T3 CLI: it is never printed, and no message quotes the output it is in.
+async function linkOverHttps(name: string, url: string): Promise<void> {
+  for (const e of environmentsAt(await t3.environments(), url)) await t3.unlink(e.environmentId);
+  const minted = await ds9cli<{ exitCode: number; stdout: string; stderr?: string }>(["exec", name, "--local", "--", "t3", "pair", "--label", "live-https", "--ttl", "10m"]);
+  const code = /^Token:\s*(\S+)/m.exec(`${minted.stdout}\n${minted.stderr ?? ""}`)?.[1];
+  assert.ok(minted.exitCode === 0 && code !== undefined, "could not mint a pairing code in the sandbox");
+  await t3.link(url.replace(/^http:/, "https:"), code);
+}
+
+liveTest("a sandbox linked over https moves to http on ds9 link, and rm finds an https link", { tailnet: true, t3: true }, async () => {
+  const name = liveName();
+  let url: string | undefined;
+  let removed = false;
+  try {
+    const made = await ds9cli<{ url?: string }>(["create", "--name", name, "--t3"], { timeoutMs: 20 * MINUTE });
+    url = made.url;
+    isHttpLink(url);
+    const first = environmentsAt(await t3.environments(), url);
+    // The first pair serves https on 443, which the old link needs.
+    await ds9cli(["pair", name]);
+
+    await linkOverHttps(name, url);
+    const old = environmentsAt(await t3.environments(), url);
+    assert.equal(old.length, 1, `t3 environment list has ${old.length} environments at the sandbox's host, not one`);
+    assert.ok(old[0]!.urls.every(u => u.startsWith("https://")), "the hand-made link is not over https");
+
+    // T3 refuses a second link to one server at another address, so ds9 link unlinks the https one first.
+    const moved = await ds9cli<{ url: string; environmentId: string; replaced?: string[] }>(["link", name]);
+    assert.equal(moved.url, url, "ds9 link did not link the http URL");
+    assert.deepEqual(moved.replaced, [url.replace(/^http:/, "https:")], "ds9 link did not report the https link it replaced");
+    const now = environmentsAt(await t3.environments(), url);
+    assert.equal(now.length, 1, `t3 environment list has ${now.length} environments at the sandbox's host after ds9 link, not one`);
+    assert.ok(now[0]!.urls.some(u => u.startsWith("http://")) && !now[0]!.urls.some(u => u.startsWith("https://")), "the link is not over http only");
+    assert.equal(now[0]!.environmentId, first[0]!.environmentId, "the environment changed");
+
+    // rm finds a link made over https.
+    await linkOverHttps(name, url);
+    await ds9cli(["rm", name, "--force"]);
+    removed = true;
+    assert.deepEqual(environmentsAt(await t3.environments(), url), [], "t3 environment list still has a link at the sandbox's host after rm");
+  } finally {
+    if (!removed) await removeEverywhere(name);
+    await unlinkAt(url);
+  }
+}, 20 * MINUTE);
+
 liveTest("an http-linked T3 sandbox keeps its link across a move to the cloud and back", { cloud: true, tailnet: true, t3: true }, async () => {
   const name = liveName();
   let url: string | undefined;
