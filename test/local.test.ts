@@ -24,16 +24,24 @@ function setup(answers: [string[], FakeAnswer][] = []) {
 }
 beforeEach(() => setup());
 
-test("create runs sbx create with the built-in name and opens the network", async () => {
+test("create runs sbx create with the built-in name, closes the tailnet, and opens the network", async () => {
   await new SbxBackend(fake.run).create(spec({}));
-  assert.deepEqual(argvs(fake), ["sbx create --name ds9-a --cpus 4 --memory 8g claude", "sbx policy allow network --sandbox ds9-a **", "sbx policy deny network --sandbox ds9-a localhost,host.docker.internal"]);
+  assert.deepEqual(argvs(fake), ["sbx create --name ds9-a --cpus 4 --memory 8g claude", "sbx policy deny network --sandbox ds9-a **.ts.net,100.64.0.0/10,fd7a:115c:a1e0::/48", "sbx policy allow network --sandbox ds9-a **", "sbx policy deny network --sandbox ds9-a localhost,host.docker.internal"]);
   assert.equal(fake.calls[0].opts!.env!.BUILDX_BUILDER, "ds9-builder");
 });
-test("a restricted create adds only its hosts", async () => {
+test("a restricted create closes the tailnet and adds only its hosts", async () => {
   await backend.create(spec({ network: "restricted", allow: ["example.org:443", "pypi.org:443"] }));
-  assert.equal(argvs(fake)[1], "sbx policy allow network --sandbox ds9-a example.org:443,pypi.org:443");
+  assert.deepEqual(argvs(fake).slice(1), ["sbx policy deny network --sandbox ds9-a **.ts.net,100.64.0.0/10,fd7a:115c:a1e0::/48", "sbx policy allow network --sandbox ds9-a example.org:443,pypi.org:443"]);
 });
-test("a restricted create with no hosts adds no rule", async () => { await backend.create(spec({ network: "restricted" })); assert.equal(fake.calls.length, 1); });
+test("a restricted create with no hosts only closes the tailnet", async () => {
+  await backend.create(spec({ network: "restricted" }));
+  assert.deepEqual(argvs(fake).slice(1), ["sbx policy deny network --sandbox ds9-a **.ts.net,100.64.0.0/10,fd7a:115c:a1e0::/48"]);
+});
+test("when closing the tailnet fails, the new sandbox is removed and nothing is opened", async () => {
+  setup([[["sbx", "policy", "deny", "network", "--sandbox", "ds9-a", "**.ts.net,100.64.0.0/10,fd7a:115c:a1e0::/48"], { code: 1, stderr: "no" }]]);
+  await assert.rejects(backend.create(spec({})), (e: Ds9Error) => e.step === "network" && e.leftBehind.length === 0);
+  assert.deepEqual(argvs(fake).slice(2), ["sbx rm --force ds9-a"]);
+});
 test("kits make the builder first", async () => {
   setup([[["docker", "buildx", "inspect"], { code: 1 }]]);
   await backend.create(spec({ kits: ["./kits/base"] }));
@@ -170,17 +178,17 @@ test("a policy listing that fails rejects, and is never read as no rules", async
   setup([[["sbx", "policy", "ls"], { stdout: "not json" }]]);
   await assert.rejects(backend.rules("ds9-a"), (e: Ds9Error) => e.step === "rules");
 });
-test("restore on the laptop opens with the two rules create uses, then allows the hosts in one argument", async () => {
+test("restore on the laptop closes the tailnet, opens with the two rules create uses, then allows the hosts in one argument", async () => {
   await backend.restore("ds9-a", { open: true, hosts: ["a.io:443", "b.io:443"] });
-  assert.deepEqual(fake.calls.map(c => c.argv.slice(2)), [["allow", "network", "--sandbox", "ds9-a", "**"], ["deny", "network", "--sandbox", "ds9-a", "localhost,host.docker.internal"], ["allow", "network", "--sandbox", "ds9-a", "a.io:443,b.io:443"]]);
+  assert.deepEqual(fake.calls.map(c => c.argv.slice(2)), [["deny", "network", "--sandbox", "ds9-a", "**.ts.net,100.64.0.0/10,fd7a:115c:a1e0::/48"], ["allow", "network", "--sandbox", "ds9-a", "**"], ["deny", "network", "--sandbox", "ds9-a", "localhost,host.docker.internal"], ["allow", "network", "--sandbox", "ds9-a", "a.io:443,b.io:443"]]);
 });
-test("restore of a restricted sandbox with no hosts runs nothing", async () => {
+test("restore of a restricted sandbox with no hosts only closes the tailnet", async () => {
   await backend.restore("ds9-a", { open: false, hosts: [] });
-  assert.equal(fake.calls.length, 0);
+  assert.deepEqual(argvs(fake), ["sbx policy deny network --sandbox ds9-a **.ts.net,100.64.0.0/10,fd7a:115c:a1e0::/48"]);
 });
-test("restore of a restricted sandbox allows its hosts only", async () => {
+test("restore of a restricted sandbox closes the tailnet and allows its hosts only", async () => {
   await backend.restore("ds9-a", { open: false, hosts: ["a.io:443"] });
-  assert.deepEqual(argvs(fake), ["sbx policy allow network --sandbox ds9-a a.io:443"]);
+  assert.deepEqual(argvs(fake), ["sbx policy deny network --sandbox ds9-a **.ts.net,100.64.0.0/10,fd7a:115c:a1e0::/48", "sbx policy allow network --sandbox ds9-a a.io:443"]);
 });
 test("restore fails with step restore", async () => {
   setup([[["sbx", "policy", "allow"], { code: 1, stderr: "no" }]]);

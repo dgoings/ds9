@@ -68,4 +68,9 @@ capabilities:
         `tailscale logout`: that disconnects the client driving this
         session.
 
+        The usual proxy refuses the tailnet. To reach another sandbox,
+        go through this node, on port 80 or 443 only:
+        `curl --proxy http://127.0.0.1:1055 http://<sandbox>/`
+        (or `socks5h://127.0.0.1:1055`).
+
 dockerfile: tailnet.dockerfile

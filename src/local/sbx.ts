@@ -2,6 +2,7 @@ import { Ds9Error } from "../errors.ts";
 import { check, spawnDetached, type Detacher, type RunResult, type Runner } from "../proc.ts";
 import { mergeEntries } from "../netlog.ts";
 import { timed } from "../timing.ts";
+import { denyTailnet } from "./tailnet-deny.ts";
 import type { Backend, BoxInfo, CreateSpec, ExecOptions, ExecResult, Network, NetworkLog, Rules, SpawnOptions } from "../types.ts";
 
 export const BUILDER = "ds9-builder";
@@ -66,6 +67,7 @@ export class SbxBackend implements Backend {
     await timed("sbx create", () => check(this.runner, "create", argv, { env: { BUILDX_BUILDER: BUILDER }, input: "", timeoutMs: 30 * MINUTE }));
     try {
       await timed("sbx network rules", async () => {
+        await denyTailnet(this.runner, "network", spec.name);
         if (spec.network === "open") {
           await this.openUp("network", spec.name);
         } else if (spec.allow.length > 0) {
@@ -197,6 +199,7 @@ export class SbxBackend implements Backend {
   }
 
   async restore(name: string, rules: Rules): Promise<void> {
+    await denyTailnet(this.runner, "restore", name);
     if (rules.open) await this.openUp("restore", name);
     const hosts = rules.hosts.filter(h => h !== "**");
     if (hosts.length > 0) await check(this.runner, "restore", ["sbx", "policy", "allow", "network", "--sandbox", name, hosts.join(",")]);

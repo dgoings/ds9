@@ -235,10 +235,16 @@ What this allows and what it doesn't:
   for one sandbox to open another's T3 link or a `ds9 serve` URL. Other
   ports stay closed between sandboxes, including the ones a sandbox's
   `tailscaled` hands straight to `127.0.0.1`.
-- **A sandbox on the laptop is not held to the `tag:sbx` rules yet.** Its
-  programs go out through Docker's proxy on the laptop, so on the tailnet
-  they arrive as the laptop. A sandbox in the cloud has no such path. This
-  is a known gap with a story of its own.
+- **A sandbox on the laptop reaches the tailnet only through its own
+  node.** Docker's proxy runs on the laptop, so anything sent through it
+  would arrive as the laptop and reach every device. DS9 denies the
+  tailnet through that proxy for every laptop sandbox it makes:
+  `**.ts.net`, `100.64.0.0/10` and `fd7a:115c:a1e0::/48`. A sandbox on the
+  tailnet goes there through its own node instead, which these rules
+  govern: `curl --proxy http://127.0.0.1:1055 http://<sandbox>/`. A laptop
+  sandbox made before this change has no deny. Add it: `sbx policy deny
+  network --sandbox <name> '**.ts.net,100.64.0.0/10,fd7a:115c:a1e0::/48'`.
+  Whether a cloud sandbox's proxy can reach the tailnet is not checked yet.
 - **Teammates.** With only your devices on the tailnet, members means you.
   When others join, every member reaches every sandbox. Per-person tags
   would fix that; DS9 doesn't do it yet.

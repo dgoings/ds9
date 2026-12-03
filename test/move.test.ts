@@ -243,6 +243,14 @@ test("a stopped sandbox has no runs to note, and is backed up all the same", asy
   assert.deepEqual(order.slice(0, 2), ["cloud.list", "backUp"]);
 });
 
+test("rules that can't be read on a move to the laptop still close the tailnet there", async () => {
+  cloud.ruleSet = undefined;
+  arrivesAs = "open";
+  const { report } = await setUp("cloud").move({ to: "local" });
+  assert.deepEqual(report.warnings, ["couldn't read ds9-a's network rules, so they were not put back. Check them: ds9 net ds9-a --local"]);
+  assert.deepEqual(local.calls.find(c => c[0] === "restore"), ["restore", "ds9-a", { open: false, hosts: [] }]);
+});
+
 test("a failed backup means no move", async () => {
   parts.backUp = async () => { order.push("backUp"); throw new Ds9Error("backup", "could not push /home/agent/workspace: denied. Nothing was moved. Fix that and retry."); };
   const { move } = setUp("local");

@@ -211,7 +211,9 @@ export function makeMover(deps: {
     }
 
     // 13. Rules back. A restricted sandbox must not go on open.
-    if (rules !== undefined) await after("putting its network rules back", () => there.restore(name, rules));
+    // Rules that couldn't be read still close the tailnet on the laptop: there, restore always does.
+    const back = rules ?? (to === "local" ? { open: false, hosts: [] } : undefined);
+    if (back !== undefined) await after("putting its network rules back", () => there.restore(name, back));
     const info = await after("checking its network", async () => {
       const row = await listed();
       if (row === undefined) throw new Error(`it is no longer listed ${at(to)}`);
