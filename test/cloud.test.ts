@@ -445,6 +445,30 @@ test("forget drops a name's id, and a name never seen is no error", async () => 
   assert.equal(lists(), 2);
 });
 
+test("forget also drops what the API keeps of the sandbox, by its id", async () => {
+  await backend.exec("ds9-a", ["true"]); backend.forget("ds9-a"); backend.forget("ds9-zzz");
+  assert.deepEqual(api.forgotten, ["sandboxes/ds9-a"]);
+});
+
+test("a listing that no longer shows a name drops what the API keeps of its old id", async () => {
+  api.sandboxes = [sb("ds9-a", "running"), sb("ds9-b", "running")];
+  await backend.exec("ds9-a", ["true"]);
+  api.sandboxes = [sb("ds9-b", "running")];
+  await backend.list();
+  assert.deepEqual(api.forgotten, ["sandboxes/ds9-a"]);
+});
+
+test("forget works with a cloud API that keeps nothing and has no forget", async () => {
+  const bare = new FakeCloudApi();
+  Object.assign(bare, { forget: undefined });
+  bare.sandboxes = [sb("ds9-a", "running"), sb("ds9-b", "running")];
+  const b = new CloudBackend(bare);
+  await b.exec("ds9-a", ["true"]);
+  bare.sandboxes = [sb("ds9-a", "running")];
+  await b.list();
+  b.forget("ds9-a");
+});
+
 test("an id that is gone is forgotten and the name looked up once more", async () => {
   await backend.exec("ds9-a", ["true"]);
   api.gone.add("sandboxes/ds9-a"); api.sandboxes = [{ ...sb("ds9-a", "running"), id: "sandboxes/new" }];

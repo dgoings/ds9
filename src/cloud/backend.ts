@@ -126,15 +126,22 @@ export class CloudBackend implements Backend {
   }
 
   // A listing is the whole account, so it replaces every id: a name it shows once gets that id, and any other is dropped.
+  // The API drops what it keeps of an id that leaves, as forget does.
   private learn(all: CloudSandbox[]): void {
     const seen = new Map<string, number>();
     for (const s of all) seen.set(s.displayName, (seen.get(s.displayName) ?? 0) + 1);
+    const before = [...this.ids.values()];
     this.ids.clear();
     for (const s of all) if (seen.get(s.displayName) === 1) this.ids.set(s.displayName, s.id);
+    const now = new Set(this.ids.values());
+    for (const id of before) if (!now.has(id)) this.api.forget?.(id);
   }
 
-  // Drops what this backend knows of a name's id. A move calls it: sbx moves a sandbox without this backend.
+  // Drops what this backend knows of a name's id, and what the API keeps of that sandbox. A move calls it: sbx moves
+  // a sandbox without this backend.
   forget(name: string): void {
+    const id = this.ids.get(name);
+    if (id !== undefined) this.api.forget?.(id);
     this.ids.delete(name);
   }
 
