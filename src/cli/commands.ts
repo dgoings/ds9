@@ -805,10 +805,10 @@ function printRun(p: Parsed, name: string, w: Where, r: ThreadRun & { link?: str
 
 // The Claude sign-in DS9 stores in the Docker cloud account for T3 threads. See src/signin.ts.
 const day = (iso: string): string => iso.slice(0, 10);
-// The account's Claude sign-ins DS9 didn't store, such as sbx's own login, and what they reach (docs/spikes.md,
+// The account's Claude sign-ins DS9 didn't store, such as sbx's own login, and what may attach them (docs/spikes.md,
 // "The secrets a cloud sandbox has attached"). Empty when there are none.
 const notDs9 = (others: string[]): string => others.length === 0 ? ""
-  : `Not stored by DS9: ${others.join(", ")}. DS9 never attaches one: it reaches only a sandbox made with --secret <its name>, and ds9 agent won't run in that sandbox.\n`;
+  : `Not stored by DS9: ${others.join(", ")}. DS9 never attaches one at create, but a sandbox moved to the cloud may take it (not measured). ds9 agent won't run in a sandbox that has it attached.\n`;
 const claude: Command = {
   options: json,
   plan: p => {

@@ -3869,16 +3869,29 @@ doesn't cover `.ts.net` names); `ds9 pair` stays on HTTPS until it is.
 
 ## The secrets a cloud sandbox has attached (2026-12-03)
 
-Story DS9-01M8YZSNJFZPD6SAYAZ7SQ25Z0. `@docker/sandboxes` 0.53.0.
+Story DS9-01M8YZSNJFZPD6SAYAZ7SQ25Z0. The SDK, `@docker/sandboxes`, at
+0.53.0; the `sbx` CLI at 0.54.1.
 
-**Why:** the `sbx` login spike (branch `ds9/sbx-login`, "sbx's own Claude
-login") found that a Claude sign-in stored in the account reaches only a
-sandbox it is attached to. `sbx`'s own login, `docker-sbx:anthropic`, is
-attached only with `--secret docker-sbx:anthropic`, and the cloud refuses a
-sandbox with it and `ds9-claude` both attached (`failedPrecondition`). Yet
-`ds9 agent --cloud` refused every cloud sandbox while it was stored, since
-the check listed the account's secrets. The check should read the
-sandbox's.
+**Why:** `sbx`'s own Claude login was stored in the account with
+`sbx --cloud secret set anthropic --oauth` (`sbx` CLI 0.54.1). It is the
+`anthropic` secret `docker-sbx:anthropic`, a real OAuth sign-in with a
+refresh token. On 2026-12-03 five cloud sandboxes, made through the SDK
+(0.53.0) and removed by name, showed:
+
+- A sandbox made through the API gets only the secrets named at create. One
+  made with no secret had no Claude sign-in: `claude -p` said "Not logged
+  in". One made with `--secret docker-sbx:anthropic` replied with no token.
+- A `--t3` sandbox, with `ds9-claude` attached, used DS9's sign-in and
+  replied.
+- The cloud refuses a create with both `ds9-claude` and
+  `docker-sbx:anthropic` attached, `--t3` or not (`failedPrecondition`).
+  Both can be stored in the account at once.
+- Not measured: a sandbox moved to the cloud, which takes the account's
+  secrets, and `sbx --cloud create`.
+
+Yet `ds9 agent --cloud` refused every cloud sandbox while the login was
+stored, since the check listed the account's secrets. The check should read
+the sandbox's.
 
 **Check:** two cloud sandboxes, `--ttl 1h`, removed by name:
 `ds9-live-cr-pa` made with no secret, `ds9-live-cr-pb` made with
@@ -3902,9 +3915,16 @@ pa; neither names the secret.
 
 **What DS9 does with it:** `ds9 agent` in the cloud reads the sandbox's
 attached secrets (`CloudApi.attachedSecrets`, a fresh get). No Claude
-sign-in attached: it runs with the token. `ds9-claude` attached: the
-record, token and changed-since checks, as before. Any other Claude sign-in
-attached: it refuses, and says to use a sandbox made without it.
-`ds9 claude store` no longer refuses when the account holds another Claude
-sign-in; it names it.
+sign-in attached: it runs with the token, and warns when `ds9-claude` in
+the account is stale for this laptop. `ds9-claude` attached: the record,
+token and changed-since checks, as before. Any other Claude sign-in
+attached, or a secret it can't tell apart from one: it refuses, and says to
+use a sandbox made without it. The field rests on no SDK type, so a record
+without `effectiveFeatures`, or with a `storedSecrets` it can't read, counts
+as can't be read (a warning), never as none attached. The claude kit's
+`credentialServices` is a second signal: when it names `anthropic` and no
+Claude sign-in was found, the run warns. `ds9 claude store` no longer
+refuses when the account holds another Claude sign-in; it names it. A move
+to the cloud warns while the account holds one, since the moved sandbox may
+take it.
 

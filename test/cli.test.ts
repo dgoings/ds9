@@ -1515,18 +1515,18 @@ test("claude status and claude rm", async () => {
   rmSync(c.home, { recursive: true, force: true });
 });
 
-test("claude store and status name a Claude sign-in DS9 didn't store, and say it reaches only a sandbox made with it", async () => {
+test("claude store and status name a Claude sign-in DS9 didn't store, and say what may attach it", async () => {
   const c = claudeIo();
   c.api.secretList = [{ id: "secrets/x", displayName: "docker-sbx:anthropic", serviceType: "anthropic" }];
   assert.equal(await main(["claude", "store"], c.io), 0);
   const stored = c.out();
   assert.match(stored, /Stored the Claude sign-in ds9-claude/);
-  assert.match(stored, /Not stored by DS9: docker-sbx:anthropic\. DS9 never attaches one: it reaches only a sandbox made with --secret <its name>, and ds9 agent won't run in that sandbox\./);
+  assert.match(stored, /Not stored by DS9: docker-sbx:anthropic\. DS9 never attaches one at create, but a sandbox moved to the cloud may take it \(not measured\)\. ds9 agent won't run in a sandbox that has it attached\./);
   const mid = c.out().length;
   assert.equal(await main(["claude", "status"], c.io), 0);
   const status = c.out().slice(mid);
   assert.match(status, /Cloud: docker-sbx:anthropic, ds9-claude\./);
-  assert.match(status, /Not stored by DS9: docker-sbx:anthropic\. DS9 never attaches one/);
+  assert.match(status, /Not stored by DS9: docker-sbx:anthropic\. DS9 never attaches one at create/);
   const end = c.out().length;
   assert.equal(await main(["claude", "store", "--json"], c.io), 0);
   assert.deepEqual(JSON.parse(c.out().slice(end)).others, ["docker-sbx:anthropic"]);

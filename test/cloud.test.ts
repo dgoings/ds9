@@ -6,7 +6,7 @@ import { Ds9Error } from "../src/errors.ts";
 import type { CreateSpec } from "../src/types.ts";
 import { FakeCloudApi, FakeRunner } from "./fakes.ts";
 import { createDs9 } from "../src/index.ts";
-import { asSandboxGone, asTemplateGone, attachedRows, claudeKit, createInput, effectiveMode, isoTime, launchOptions, saveSecretWith, secretRow, serverMessage } from "../src/cloud/sdk.ts";
+import { asSandboxGone, asTemplateGone, attachedOf, claudeKit, createInput, effectiveMode, isoTime, launchOptions, saveSecretWith, secretRow, serverMessage } from "../src/cloud/sdk.ts";
 import { isSandboxGone, isTemplateGone, SandboxGone, TemplateGone } from "../src/errors.ts";
 
 const spec = (over: Partial<CreateSpec>): CreateSpec => ({
@@ -158,14 +158,24 @@ test("an unreadable rule list changes nothing on the restart route either", asyn
   await assert.rejects(backend.allow("ds9-a", ["pypi.org:443"], { restart: true }), (e: Ds9Error) => e.step === "allow" && /can't read ds9-a's network rules \(503\), so nothing was changed/.test(e.message));
   assert.equal(api.calls.some(c => ["setPolicyHosts", "stop", "start"].includes(c[0])), false);
 });
-// Measured on 2026-12-03: a sandbox made with --secret ds9-claude reads back effectiveFeatures.storedSecrets so; one made
-// with no secret has no storedSecrets at all.
-test("attachedRows reads a sandbox's attached secrets from its effective features, and none when there are none", () => {
-  const measured = { lifecycle: {}, storedSecrets: { secrets: [{ secret: "secrets/28bf", secretUid: "28bf", serviceType: "anthropic", type: "oauthRefresh" }] }, timeouts: {} };
-  assert.deepEqual(attachedRows(measured), [{ id: "secrets/28bf", serviceType: "anthropic" }]);
-  assert.deepEqual(attachedRows({ lifecycle: {}, timeouts: {} }), []);
-  assert.deepEqual(attachedRows(undefined), []);
-  assert.deepEqual(attachedRows({ storedSecrets: { secrets: [{ secret: "secrets/g" }, { serviceType: "x" }, { secret: "secrets/e", serviceType: "" }] } }), [{ id: "secrets/g" }, { id: "secrets/e" }]);
+// Measured on 2026-12-03: a sandbox made with --secret ds9-claude reads back effectiveFeatures.storedSecrets so, and its
+// claude kit's kitLock names the anthropic credential service; one made with no secret has neither.
+const CLAUDE_KIT_LOCK = { kits: [{ name: "claude", ref: "claude", surface: { credentialServices: ["anthropic"], installAllow: ["api.anthropic.com:443"] } }] };
+test("attachedOf reads a sandbox's attached secrets and its kits' credential services, and none when there are none", () => {
+  const measured = { name: "sandboxes/sbx_b", effectiveFeatures: { lifecycle: {}, storedSecrets: { secrets: [{ secret: "secrets/28bf", secretUid: "28bf", serviceType: "anthropic", type: "oauthRefresh" }] }, timeouts: {} }, kitLock: CLAUDE_KIT_LOCK };
+  assert.deepEqual(attachedOf(measured), { secrets: [{ id: "secrets/28bf", serviceType: "anthropic" }], kitServices: ["anthropic"] });
+  assert.deepEqual(attachedOf({ effectiveFeatures: { lifecycle: {}, timeouts: {} }, kitLock: { kits: [{ name: "claude", surface: { installAllow: [] } }] } }), { secrets: [], kitServices: [] });
+  assert.deepEqual(attachedOf({ effectiveFeatures: {} }), { secrets: [], kitServices: [] });
+});
+// A change to the API's shape must not read as "nothing attached": that would let a foreign sign-in through unchecked.
+test("attachedOf throws when the sandbox has no effective features or a storedSecrets it can't read, and keeps rows it can't name", () => {
+  assert.throws(() => attachedOf(undefined), /effective features/);
+  assert.throws(() => attachedOf({ name: "sandboxes/sbx_b" }), /effective features/);
+  assert.throws(() => attachedOf({ effectiveFeatures: { storedSecrets: {} } }), /attached secrets/);
+  assert.throws(() => attachedOf({ effectiveFeatures: { storedSecrets: { secrets: "secrets/x" } } }), /attached secrets/);
+  // A row with no usable id is kept, with no id: the check counts it as maybe a Claude sign-in.
+  assert.deepEqual(attachedOf({ effectiveFeatures: { storedSecrets: { secrets: [{ secret: "secrets/g" }, { serviceType: "x" }, { secret: "secrets/e", serviceType: "" }, { secret: "", serviceType: "anthropic" }, null] } } }).secrets,
+    [{ id: "secrets/g" }, { serviceType: "x" }, { id: "secrets/e" }, { serviceType: "anthropic" }, {}]);
 });
 
 test("secretRow keeps a secret's service type, and leaves it out when it is missing or empty", () => {

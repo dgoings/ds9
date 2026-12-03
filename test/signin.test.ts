@@ -193,11 +193,14 @@ test("a cloud run is refused in a sandbox with a Claude sign-in DS9 didn't store
   api.attached[BOX.id] = [{ id: SBX_LOGIN.id, serviceType: "anthropic" }];
   const why = await signInRefusal(deps, "cloud", TOKEN, BOX);
   assert.equal(why, "ds9-c has a Claude sign-in DS9 didn't store attached (docker-sbx:anthropic), and it would be sent in place of your token. Run ds9 agent in a cloud sandbox made without it");
-  // An attached sign-in with no service type is looked up in the account; one the account no longer lists is named by id.
+  // An attached sign-in with no service type is looked up in the account.
   api.attached[BOX.id] = [{ id: SBX_LOGIN.id }];
   assert.match(await signInRefusal(deps, "cloud", TOKEN, BOX) as string, /\(docker-sbx:anthropic\)/);
+  // One the account no longer lists, such as DS9's own from before a ds9 claude rm and store, is named by id, and not
+  // said to be one DS9 didn't store.
   api.attached[BOX.id] = [{ id: "secrets/gone", serviceType: "anthropic" }];
-  assert.match(await signInRefusal(deps, "cloud", TOKEN, BOX) as string, /\(secrets\/gone\)/);
+  assert.equal(await signInRefusal(deps, "cloud", TOKEN, BOX),
+    "ds9-c has a Claude sign-in attached that this account no longer lists (secrets/gone), and it would be sent in place of your token. Run ds9 agent in a cloud sandbox made without it");
   // An attached secret the account says is for another service is not a Claude sign-in.
   api.secretList = [{ id: "secrets/g", displayName: "docker-sbx:github", serviceType: "github" }];
   api.attached[BOX.id] = [{ id: "secrets/g" }];
@@ -223,9 +226,79 @@ test("a cloud run is refused in a sandbox with DS9's sign-in attached when it is
   const stale = await signInRefusal(deps, "cloud", TOKEN, BOX);
   assert.match(stale as string, /another token/); assert.match(stale as string, /ds9 claude store/);
   assert.equal(holds(stale) || holds(stale, OTHER), false);
-  // The same record and token in a sandbox without it attached: the token is used, so nothing to refuse.
+  // The same record and token in a sandbox without it attached: the token is used, so nothing to refuse. But cloud T3
+  // threads would use the stale sign-in, so the run says so.
   api.attached[BOX.id] = [];
+  const plain = await signInRefusal(deps, "cloud", TOKEN, BOX);
+  assert.equal(typeof plain, "object");
+  assert.equal((plain as { warning: string }).warning,
+    "this run uses your token, but the Claude sign-in DS9 stored in the Docker cloud account was made from another token, so cloud T3 threads won't run on yours. Store yours: ds9 claude store");
+  assert.equal(holds(plain) || holds(plain, OTHER), false);
+});
+
+// A secret the check can't name may be a Claude sign-in: it fails closed (review of fa28166, findings 1 and 3).
+test("a cloud run is refused in a sandbox with a secret attached that may be a Claude sign-in and can't be named", async () => {
+  const deps = { api, home, runner: new FakeRunner().run };
+  api.secretList = [SBX_LOGIN, DS9_SIGN_IN, { id: "secrets/g", displayName: "docker-sbx:github", serviceType: "github" }];
+  // A row with no id, of any service type: refused without asking the account.
+  for (const row of [{ serviceType: "anthropic" }, { serviceType: "github" }, {}]) {
+    api.calls = [];
+    api.attached[BOX.id] = [{ id: "secrets/g", serviceType: "github" }, row];
+    assert.equal(await signInRefusal(deps, "cloud", TOKEN, BOX),
+      "ds9-c has a secret attached that DS9 can't name. It may be a Claude sign-in, which would be sent in place of your token. Run ds9 agent in a cloud sandbox made without it", JSON.stringify(row));
+    assert.equal(api.calls.some(c => c[0] === "secrets"), false);
+  }
+  // No service type, and an id the account doesn't list.
+  api.attached[BOX.id] = [{ id: "secrets/q" }];
+  assert.equal(await signInRefusal(deps, "cloud", TOKEN, BOX),
+    "ds9-c has a secret attached that this account doesn't list (secrets/q). It may be a Claude sign-in, which would be sent in place of your token. Run ds9 agent in a cloud sandbox made without it");
+});
+
+// The claude kit's kitLock names the anthropic credential service only when one is attached (measured on 2026-12-03).
+test("a cloud run warns when the sandbox's claude kit says a Claude sign-in is attached but none was found", async () => {
+  const deps = { api, home, runner: new FakeRunner().run };
+  api.secretList = [SBX_LOGIN];
+  api.kitServices[BOX.id] = ["anthropic"];
+  const r = await signInRefusal(deps, "cloud", TOKEN, BOX);
+  assert.equal(typeof r, "object");
+  assert.equal((r as { warning: string }).warning,
+    "ds9-c's claude kit says a Claude sign-in is attached, but DS9 found none among its attached secrets. If one DS9 didn't store is attached, it is sent in place of your token: see ds9 claude status");
+  // An untyped secret the account says is for GitHub is no Claude sign-in either.
+  api.secretList = [{ id: "secrets/g", displayName: "docker-sbx:github", serviceType: "github" }];
+  api.attached[BOX.id] = [{ id: "secrets/g" }];
+  assert.match((await signInRefusal(deps, "cloud", TOKEN, BOX) as { warning: string }).warning, /claude kit says/);
+  // With the sign-in found, the kit agrees and nothing is said.
+  api.secretList = [SBX_LOGIN];
+  api.attached[BOX.id] = [{ id: SBX_LOGIN.id, serviceType: "anthropic" }];
+  assert.match(await signInRefusal(deps, "cloud", TOKEN, BOX) as string, /didn't store attached/);
+});
+
+test("a cloud run is refused when the sandbox DS9 looked up is gone: one made again under its name may have another sign-in", async () => {
+  const deps = { api, home, runner: new FakeRunner().run };
+  api.gone.add(BOX.id);
+  assert.equal(await signInRefusal(deps, "cloud", TOKEN, BOX),
+    "ds9-c is gone, or was made again, since DS9 looked it up, so DS9 can't tell which Claude sign-in it has attached. Run ds9 agent again");
+});
+
+test("a cloud run in a sandbox with no Claude sign-in attached warns when DS9's stored sign-in changed since this laptop stored it", async () => {
+  const deps = { api, home, runner: new FakeRunner().run };
+  await signIns().store(TOKEN);
+  api.calls = [];
+  // Stored from this token, unchanged: nothing to say. The record makes the check ask the account once.
   assert.equal(await signInRefusal(deps, "cloud", TOKEN, BOX), undefined);
+  assert.equal(api.calls.filter(c => c[0] === "secrets").length, 1);
+  api.secretList = api.secretList.map(x => (x.displayName === CLAUDE_SECRET ? { ...x, updatedAt: "2026-12-04T09:00:00.000Z" } : x));
+  assert.equal((await signInRefusal(deps, "cloud", TOKEN, BOX) as { warning: string }).warning,
+    "this run uses your token, but the Claude sign-in DS9 stored in the Docker cloud account changed after this laptop stored it, so cloud T3 threads may not run on yours. Store yours again: ds9 claude store");
+  // A list that fails says nothing: this run uses the token either way.
+  api.fail.secrets = new Error("down");
+  assert.equal(await signInRefusal(deps, "cloud", TOKEN, BOX), undefined);
+  // With no record, the account isn't asked.
+  delete api.fail.secrets;
+  rmSync(join(home, RECORD_FILE));
+  api.calls = [];
+  assert.equal(await signInRefusal(deps, "cloud", TOKEN, BOX), undefined);
+  assert.equal(api.calls.some(c => c[0] === "secrets"), false);
 });
 
 test("a cloud check that can't read the sandbox's secrets, or can't name an attached sign-in, lets the run go on with a warning", async () => {

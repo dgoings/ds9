@@ -1,5 +1,5 @@
 import type { ProcOptions, RunResult, Runner } from "../src/proc.ts";
-import type { AttachedSecret, CloudApi, CloudCreate, CloudSandbox, CloudSecret, OAuthSecretInput } from "../src/cloud/api.ts";
+import type { Attached, AttachedSecret, CloudApi, CloudCreate, CloudSandbox, CloudSecret, OAuthSecretInput } from "../src/cloud/api.ts";
 import { SandboxGone } from "../src/errors.ts";
 import type { Backend, BoxInfo, CreateSpec, ExecOptions, ExecResult, Network, NetworkLog, Rules, SpawnOptions, Where } from "../src/types.ts";
 
@@ -35,6 +35,7 @@ export class FakeCloudApi implements CloudApi {
   log: { resource: string; decision: string; count: number; reason?: string }[] = [];
   secretList: CloudSecret[] = [];
   attached: Record<string, AttachedSecret[]> = {}; // each sandbox's attached secrets, by sandbox id: none when missing
+  kitServices: Record<string, string[]> = {}; // the credential services each sandbox's kits name, by sandbox id: none when missing
   policy: { policyId: string; hosts: string[] } | undefined = undefined;
   allowedHosts: string[] | undefined = [];
   images: Record<string, string> = {};
@@ -93,7 +94,10 @@ export class FakeCloudApi implements CloudApi {
   async policyLog(id: string): Promise<{ resource: string; decision: string; count: number; reason?: string }[]> { this.note("policyLog", id); return [...this.log]; }
   private saves = 0;
   async secrets(): Promise<CloudSecret[]> { this.note("secrets"); return [...this.secretList]; }
-  async attachedSecrets(id: string): Promise<AttachedSecret[]> { this.note("attachedSecrets", id); return [...(this.attached[id] ?? [])]; }
+  async attachedSecrets(id: string): Promise<Attached> {
+    this.note("attachedSecrets", id);
+    return { secrets: [...(this.attached[id] ?? [])], kitServices: [...(this.kitServices[id] ?? [])] };
+  }
   async saveSecret(input: OAuthSecretInput, id?: string): Promise<CloudSecret> {
     this.note("saveSecret", input, id);
     // The API stamps each save: the time the secret's material changed.
@@ -126,6 +130,7 @@ export class FakeBackend implements Backend {
   execBy: ((argv: string[], opts?: ExecOptions) => ExecResult | Error | undefined) | undefined = undefined;
   ruleSet: Rules | undefined = undefined;
   secretNames?: () => Promise<string[]>; // set by a test: only the cloud's real backend has it
+  secrets?: () => Promise<{ displayName: string; serviceType?: string }[]>; // set by a test: only the cloud's real backend has it
   closeTailnet?: (names: string[], opts?: { dryRun?: boolean }) => Promise<{ closed: string[]; failed: [string, string][] }>; // the laptop's only
   tailnetFailed: [string, string][] = []; // what closeTailnet reports as failed
 
