@@ -1053,23 +1053,43 @@ policy.
 It adds the kit `kits/tailnet`, which runs `tailscaled` and allows
 `tailscale.com`, `*.tailscale.com` and `acme-v02.api.letsencrypt.org`. It
 publishes nothing by itself. Once the name is checked, while the sandbox is
-made, the create deletes any old node of that name on the tailnet and makes
-a one-use login key (tagged `tag:sbx`, already approved, good for 10
-minutes). As soon as the sandbox runs, the login starts, beside the
-workspace steps (the folder, the clone or upload, and the Git identity):
-it waits up to 180 seconds for `tailscaled` and passes the key to
-`ds9-tailscale-login` in the sandbox on stdin. If the login fails, the
+made, the create makes a one-use login key (tagged `tag:sbx`, already
+approved, good for 10 minutes). As soon as the sandbox runs, the login
+starts, beside the workspace steps (the folder, the clone or upload, and the
+Git identity). It waits up to 180 seconds for `tailscaled`. A sandbox that
+is already on the tailnet keeps its node, and the key is deleted. Otherwise
+the login deletes any old node of that name on the tailnet and passes the
+key to `ds9-tailscale-login` in the sandbox on stdin. A key more than 8
+minutes old by then is deleted and a new one made. That happens when the
+create was slow, such as a kit build inside it or a template built again. If
+the old key can't be deleted, a warning says so. If the login fails, the
 create fails and removes the sandbox. With no client it fails with a
 message that names the variables and keychain items.
 
 When the login and a workspace step run at once and one fails, the create
-waits for the other to end before it removes the sandbox. The error is the
-one that came first, and its `leftBehind` also names what the other left.
+waits for the other to end before it removes the sandbox. A failed
+workspace step also tells the login to stop: it makes no further call. The
+error is the one that came first, and its `leftBehind` also names what the
+other left.
+
+An interrupt doesn't wait for either: it removes the sandbox at once. Each
+side stops before its next call, so it can outlive the interrupt by at most
+the one call it has in flight. That call may be a login that ends after the
+removal and leaves a node for the removed sandbox; the next create of that
+name deletes it.
+
 A create that fails or is interrupted deletes a key it didn't use; if that
 deletion fails, `leftBehind` says so, and the key stops working 10 minutes
-after it was made. The old node is deleted even when the create then fails.
-That is fine: no sandbox DS9 can see had the name, so that node belonged to
-a sandbox that is gone.
+after it was made. On a sandbox already on the tailnet the create succeeds,
+so a key that can't be deleted there is a warning, not `leftBehind`.
+
+The old node is deleted only once the sandbox runs and is not on the tailnet
+already. A create that fails before that deletes no node; one that fails
+after has deleted it. That is fine when the name was checked on both sides:
+no sandbox DS9 can see had the name, so that node belonged to a sandbox that
+is gone. When the other side can't be listed, the create warns that the name
+was only checked on one side, and a sandbox of that name there would lose its
+node.
 
 `ds9 serve <box> <port> [--cloud]` serves that port of the sandbox over
 HTTPS on the tailnet (`tailscale serve --bg --https=443
@@ -1300,7 +1320,9 @@ is its own template.
 
 The build runs `sbx --cloud create` with a 30-minute limit, reads the
 template, and removes the build sandbox. It asks the cloud to remove it and
-goes on without waiting for it to be gone. If the cloud refuses, the command
+goes on without waiting for it to be gone. So a second build with the same
+`--name` right after may fail because `<name>-kit` is still being removed:
+wait a few seconds and run it again. If the cloud refuses, the command
 warns with the `ds9 rm` command that removes it. A Ctrl-C waits
 for the build to end and remove its sandbox, as in `ds9 create` (see "Kits in
 the cloud"). It prints the

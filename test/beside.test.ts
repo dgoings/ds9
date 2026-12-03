@@ -4,8 +4,10 @@ import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { makeDs9, type Layer } from "../src/core.ts";
 import type { Box } from "../src/box.ts";
-import { Ds9Error } from "../src/errors.ts";
-import type { ExecResult } from "../src/types.ts";
+import { Ds9Error, TemplateGone } from "../src/errors.ts";
+import type { TailscaleApi } from "../src/tailnet/api.ts";
+import { tailnetLayer } from "../src/tailnet/layer.ts";
+import type { CreateSpec, ExecOptions, ExecResult } from "../src/types.ts";
 import { FakeBackend } from "./fakes.ts";
 
 const ok: ExecResult = { exitCode: 0, stdout: "", stderr: "" };
@@ -24,7 +26,7 @@ function gate(): { promise: Promise<void>; resolve: () => void; reject: (e: unkn
 let local: FakeBackend;
 let heard: string[];
 let dropped: number;
-let net: { started: ReturnType<typeof gate>; finish: ReturnType<typeof gate>; fail?: unknown; left: string[] };
+let net: { started: ReturnType<typeof gate>; finish: ReturnType<typeof gate>; fail?: unknown; left: string[]; signal?: AbortSignal };
 const removes = (): number => local.calls.filter(c => c[0] === "remove").length;
 
 // net is beside, with ahead work; app needs it and runs after both branches.
@@ -34,8 +36,9 @@ const layers = (): Record<string, Layer> => ({
     ahead: name => {
       heard.push(`ahead ${name} after ${local.calls.map(c => c[0]).join(",")}`);
       return {
-        created: async (box: Box) => {
+        created: async (box: Box, signal?: AbortSignal) => {
           heard.push(`net created ${box.info.name}`);
+          net.signal = signal;
           net.started.resolve();
           await net.finish.promise;
           if (net.fail !== undefined) throw net.fail;
@@ -240,4 +243,151 @@ test("without a beside layer the workspace steps and the layers run in order, as
   const ds9 = makeDs9({ local, layers: { plain: { created: async () => { order.push(`layer after ${local.calls.filter(c => c[0] === "exec").length} execs`); return []; } } } });
   await ds9.create({ where: "local", name: "ds9-a", layers: ["plain"] });
   assert.deepEqual(order, ["layer after 2 execs"]);
+});
+
+// ---- the beside branch's signal
+
+test("a failed workspace step fires the beside branch's signal, and the create still waits for it", async () => {
+  const ds9 = makeDs9({ local, layers: layers() });
+  local.execAnswers = [{ exitCode: 1, stdout: "", stderr: "no space" }];
+  const p = ds9.create({ where: "local", name: "ds9-a", layers: ["app"] });
+  await net.started.promise;
+  await tick(); await tick();
+  assert.equal(net.signal?.aborted, true);
+  assert.equal(removes(), 0);
+  net.finish.resolve();
+  await assert.rejects(p, (e: Ds9Error) => /no space/.test(e.message));
+  assert.equal(removes(), 1);
+});
+
+test("the beside branch's signal is quiet on a good create, and fires on an interrupt", async () => {
+  const ds9 = makeDs9({ local, layers: layers() });
+  net.finish.resolve();
+  await ds9.create({ where: "local", name: "ds9-a", layers: ["app"] });
+  assert.equal(net.signal?.aborted, false);
+  net = { started: gate(), finish: gate(), left: [] };
+  const ctl = new AbortController();
+  const p = ds9.create({ where: "local", name: "ds9-b", layers: ["app"], signal: ctl.signal });
+  await net.started.promise;
+  ctl.abort();
+  await assert.rejects(p);
+  assert.equal(net.signal?.aborted, true);
+});
+
+test("an interrupt after one branch failed, while the other still runs, removes once and drops once", async () => {
+  const ds9 = makeDs9({ local, layers: layers() });
+  const ctl = new AbortController();
+  local.execAnswers = [{ exitCode: 1, stdout: "", stderr: "no space" }];
+  const p = ds9.create({ where: "local", name: "ds9-a", layers: ["app"], signal: ctl.signal });
+  await net.started.promise;
+  await tick(); await tick(); // mkdir has failed; the layer still runs
+  assert.equal(removes(), 0);
+  ctl.abort();
+  await assert.rejects(p, interrupted);
+  net.finish.resolve();
+  await tick(); await tick();
+  assert.equal(removes(), 1);
+  assert.equal(dropped, 1);
+});
+
+// ---- with the real tailnet layer
+
+const status = (state: string): ExecResult => ({ exitCode: 0, stdout: JSON.stringify({ BackendState: state }), stderr: "" });
+const isStatus = (args: unknown[]): boolean => (args[1] as string[])[0] === "tailscale";
+// A recorded call that is the login.
+const isLogin = (call: unknown[]): boolean => call[0] === "exec" && (call[2] as string[])[0] === "ds9-tailscale-login";
+
+// A tailnet layer on a fake Tailscale API with a clock, and a backend whose execs answer by command:
+// `tailscale status` says NeedsLogin (or what states gives), everything else succeeds.
+function tailnet(backend: FakeBackend, states: string[] = []) {
+  const api: string[] = [];
+  let mints = 0;
+  const clock = { now: 0 };
+  const fake = {
+    free: async (host: string) => { api.push(`free ${host}`); return []; },
+    mintKey: async () => { mints++; api.push("mintKey"); return { id: `k${mints}`, key: `tskey-auth-${mints}` }; },
+    deleteKey: async (id: string) => { api.push(`deleteKey ${id}`); },
+  } as unknown as TailscaleApi;
+  const exec = backend.exec.bind(backend);
+  backend.exec = async (name: string, argv: string[], opts?: ExecOptions) => {
+    backend.execAnswers = [argv[0] === "tailscale" ? status(states.shift() ?? "NeedsLogin") : ok];
+    return exec(name, argv, opts);
+  };
+  const layer = tailnetLayer({ api: async () => fake, kit: "/kits/tailnet", sleep: async () => {}, now: () => clock.now });
+  return { api, clock, layer };
+}
+const execsAfter = (backend: FakeBackend, from: number): string[] =>
+  backend.calls.slice(from).filter(c => c[0] === "exec").map(c => (c[2] as string[]).join(" "));
+
+test("tailnet: no exec is issued after an interrupt rejects, beyond the one in flight", async () => {
+  const t = tailnet(local, ["Starting", "Starting"]);
+  const ds9 = makeDs9({ local, layers: { tailnet: t.layer } });
+  const ctl = new AbortController();
+  const wait = local.hold("exec", isStatus);
+  const removal = local.hold("remove");
+  const p = ds9.create({ where: "local", name: "ds9-a", layers: ["tailnet"], signal: ctl.signal });
+  await wait.reached;
+  ctl.abort();
+  // The status call in flight ends while the removal still runs, before the ahead work is dropped: the signal alone
+  // stops the wait.
+  await removal.reached;
+  const atAbort = local.calls.length;
+  wait.release();
+  for (let i = 0; i < 5; i++) await tick();
+  assert.deepEqual(execsAfter(local, atAbort), []);
+  removal.release();
+  await assert.rejects(p, interrupted);
+  const after = local.calls.length;
+  for (let i = 0; i < 5; i++) await tick();
+  assert.deepEqual(execsAfter(local, after), []);
+  // The one free is the removal's (the layer's removed). The login freed nothing, and the unused key is deleted.
+  assert.deepEqual(t.api, ["mintKey", "free ds9-a", "deleteKey k1"]);
+});
+
+test("tailnet: a failed workspace step stops the login before it frees the node or logs in", async () => {
+  const t = tailnet(local);
+  const ds9 = makeDs9({ local, layers: { tailnet: t.layer } });
+  const wait = local.hold("exec", isStatus);
+  const exec = local.exec.bind(local);
+  local.exec = async (name: string, argv: string[], opts?: ExecOptions) => {
+    if (argv[0] === "mkdir") return { exitCode: 1, stdout: "", stderr: "no space" };
+    return exec(name, argv, opts);
+  };
+  const p = ds9.create({ where: "local", name: "ds9-a", layers: ["tailnet"] });
+  await wait.reached;
+  await tick(); await tick();
+  wait.release();
+  await assert.rejects(p, (e: Ds9Error) => e.step === "create" && /no space/.test(e.message) && e.leftBehind.length === 0);
+  assert.equal(local.calls.some(isLogin), false);
+  assert.deepEqual(t.api, ["mintKey", "free ds9-a", "deleteKey k1"]); // the free is the removal's, as above
+  assert.equal(removes(), 1);
+});
+
+test("tailnet: a recorded template that is gone is built again; the early key is minted once, and renewed if the rebuild was slow", async () => {
+  const cloud = new FakeBackend("cloud");
+  const t = tailnet(cloud);
+  let first = true;
+  const create = cloud.create.bind(cloud);
+  cloud.create = async (spec: CreateSpec) => {
+    if (!first) return create(spec);
+    first = false;
+    cloud.calls.push(["create", spec]);
+    throw new Ds9Error("create", "creating ds9-a failed: unknown template: tmpl_old", { cause: new TemplateGone("unknown template: tmpl_old") });
+  };
+  const saved: string[] = [];
+  const kitTemplates = {
+    find: async () => "images/tmpl_old",
+    save: async (_k: string[], _s: unknown, tmpl: string) => { saved.push(tmpl); },
+    forget: async () => {},
+  };
+  // The rebuild takes 20 minutes, longer than the key lasts.
+  const buildKits = async () => { await tick(); t.clock.now += 20 * 60_000; return { template: "images/tmpl_new", warnings: [] }; };
+  const ds9 = makeDs9({ local, cloud, layers: { tailnet: t.layer }, buildKits, kitTemplates });
+  const box = await ds9.create({ where: "cloud", name: "ds9-a", layers: ["tailnet"], git: { email: "a@b.c" } });
+  assert.deepEqual(cloud.calls.filter(c => c[0] === "create").map(c => (c[1] as CreateSpec).base), ["images/tmpl_old", "images/tmpl_new"]);
+  assert.deepEqual(t.api, ["mintKey", "free ds9-a", "deleteKey k1", "mintKey"]);
+  const login = cloud.calls.find(isLogin)!;
+  assert.equal((login[3] as ExecOptions).input, "tskey-auth-2");
+  assert.deepEqual(saved, ["images/tmpl_new"]);
+  assert.equal(box.info.name, "ds9-a");
 });

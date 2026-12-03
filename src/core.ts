@@ -53,7 +53,9 @@ export interface Layer {
 
 // A layer's early work for one create. drop undoes what is left unused: a create that fails or is interrupted calls it
 // once it was started, whether or not created ran. Its strings are what it left behind. It never rejects.
-export interface Ahead { created(box: Box): Promise<string[]>; drop(): Promise<string[]> }
+// created's signal fires when the create no longer wants it: on an interrupt, or when the workspace steps beside it
+// failed. created should then start no further call.
+export interface Ahead { created(box: Box, signal?: AbortSignal): Promise<string[]>; drop(): Promise<string[]> }
 
 export interface Deps {
   local?: Backend; cloud?: Backend;
@@ -508,22 +510,32 @@ export function makeDs9(deps: Deps): Ds9 {
         const identity = await timed("identity", () => giveIdentity(backend, name, options.git));
         if (identity !== undefined) warnings.push(identity);
       };
-      const runLayer = (x: string, layer: Layer): (() => Promise<string[]>) | undefined => {
+      // Fires when the beside branch's work is no longer wanted: on an interrupt, or once the workspace branch failed.
+      // An ahead's created gets it, so a branch outlives an interrupt by at most the call it has in flight.
+      const besideStop = new AbortController();
+      const stopBeside = (): void => besideStop.abort();
+      const runLayer = (x: string, layer: Layer, stop?: AbortSignal): (() => Promise<string[]>) | undefined => {
         const ahead = aheads.get(x);
-        if (ahead !== undefined) return () => ahead.created(sandbox);
+        if (ahead !== undefined) return () => ahead.created(sandbox, stop);
         return layer.created === undefined ? undefined : () => layer.created!(sandbox);
       };
       const besideNames = new Set<string>();
       for (const [x, layer] of chosen) if (layer.beside === true && (layer.needs ?? []).every(n => besideNames.has(n))) besideNames.add(x);
       const beside = async (): Promise<void> => {
         for (const [x, layer] of chosen) {
-          const created = besideNames.has(x) ? runLayer(x, layer) : undefined;
+          const created = besideNames.has(x) ? runLayer(x, layer, besideStop.signal) : undefined;
           if (created === undefined) continue;
           go();
           await timed(`${x} layer`, () => attempt(x, `${x} layer`, async () => { warnings.push(...await created()); }));
         }
       };
-      const failures = await step(signal, settleAll([timed("workspace", workspace), beside()]));
+      signal?.addEventListener("abort", stopBeside, { once: true });
+      if (aborted(signal)) stopBeside();
+      let failures: unknown[];
+      try {
+        const workspaceDone = timed("workspace", workspace).catch((e: unknown) => { stopBeside(); throw e; });
+        failures = await step(signal, settleAll([workspaceDone, beside()]));
+      } finally { signal?.removeEventListener("abort", stopBeside); }
       if (failures.length > 0) {
         const first = failures[0];
         const others = failures.slice(1).flatMap(f => (f instanceof Ds9Error ? f.leftBehind : []));
