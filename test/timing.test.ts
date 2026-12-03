@@ -64,25 +64,46 @@ function boxWith(routes: string): { backend: FakeBackend; box: Box } {
 test("with DS9_TIMING=1 serve writes a line for each of its parts", async t => {
   const { backend, box } = boxWith("");
   backend.execAnswers = [okExec(), okExec(), okExec('{"Self":{"DNSName":"ds9-a.tailxxxxxx.ts.net."}}')];
-  const text = await stderrOf(t, "1", () => serve(box, 3773, { scheme: "http", listen: 80 }));
+  let url: string | undefined;
+  const text = await stderrOf(t, "1", async () => { url = await serve(box, 3773, { scheme: "http", listen: 80 }); });
   assert.deepEqual(steps(text), ["serve read routes", "serve call", "serve save routes", "serve status"]);
+  assert.equal(url, "http://ds9-a.tailxxxxxx.ts.net");
 });
 
 test("with DS9_TIMING=1 a service writes its check, and its start only when it starts one", async t => {
   const { backend, box } = boxWith("");
+  let started: boolean | undefined;
   backend.execAnswers = [okExec()];
-  assert.deepEqual(steps(await stderrOf(t, "1", () => ensureService(box, "t3", ["serve"], ["pgrep", "x"]))), ["t3 check running"]);
-  backend.execAnswers = [{ exitCode: 1, stdout: "", stderr: "" }];
-  const text = await stderrOf(t, "1", () => ensureService(box, "t3", ["serve"], ["pgrep", "x"]).catch(() => undefined));
+  const already = await stderrOf(t, "1", async () => { started = await ensureService(box, "t3", ["serve"], ["pgrep", "x"]); });
+  assert.deepEqual(steps(already), ["t3 check running"]);
+  assert.equal(started, false);
+  // The check fails; then the run's folder, and its state once spawned.
+  backend.execAnswers = [{ exitCode: 1, stdout: "", stderr: "" }, okExec(), okExec("running\n")];
+  const text = await stderrOf(t, "1", async () => { started = await ensureService(box, "t3", ["serve"], ["pgrep", "x"]); });
   assert.deepEqual(steps(text), ["t3 check running", "t3 start run"]);
+  assert.equal(started, true);
 });
 
-test("with DS9_TIMING=1 the T3 link writes a line for each of its parts, in order", async t => {
+// A sandbox whose T3 route is saved, a laptop on the tailnet, and a T3 that links it as e1.
+function linkable(): { box: Box; deps: Parameters<typeof link>[0] } {
   const { backend, box } = boxWith("http 80 3773\n");
   backend.execAnswers = [okExec(), okExec("Token: tok123\n")];
   const runner = new FakeRunner([[["tailscale"], { stdout: JSON.stringify({ MagicDNSSuffix: "tailxxxxxx.ts.net", Self: { DNSName: "lap.tailxxxxxx.ts.net." } }) }]]);
   const env: T3Environment = { environmentId: "e1", urls: ["http://ds9-a.tailxxxxxx.ts.net"], expiresAt: "2027-01-01T00:00:00Z" };
   const t3 = { cli: "/h/.t3/bin/t3", environments: async () => [env], link: async () => {}, unlink: async () => {} } as unknown as T3;
-  const text = await stderrOf(t, "1", () => link({ t3, runner: runner.run }, box));
+  return { box, deps: { t3, runner: runner.run } };
+}
+
+test("with DS9_TIMING=1 the T3 link writes a line for each of its parts, in order", async t => {
+  const { box, deps } = linkable();
+  const text = await stderrOf(t, "1", () => link(deps, box));
   assert.deepEqual(steps(text), ["link ready", "link laptop url", "link routes", "link list", "link mint code", "link call", "link list after"]);
+});
+
+test("serve and the T3 link write nothing without DS9_TIMING", async t => {
+  const { backend, box } = boxWith("");
+  backend.execAnswers = [okExec(), okExec(), okExec('{"Self":{"DNSName":"ds9-a.tailxxxxxx.ts.net."}}')];
+  assert.equal(await stderrOf(t, undefined, () => serve(box, 3773, { scheme: "http", listen: 80 })), "");
+  const linked = linkable();
+  assert.equal(await stderrOf(t, undefined, () => link(linked.deps, linked.box)), "");
 });
