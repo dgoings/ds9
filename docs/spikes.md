@@ -2419,7 +2419,8 @@ Ranked by gain for the work:
    1.7 s faster (29.6 s to 28.0 s, other agents loading the account). The
    SDK still gets the sandbox by id on every call (about 25 per create,
    2.2–2.5 s): left for the story "Cache the SDK's cloud sandbox object per
-   id".
+   id". **Built 2026-12-03** too: see "The SDK's sandbox object across a
+   stop and a start" below.
 4. **Log into the tailnet next to the workspace steps.** Start the tailnet
    layer's work as soon as the sandbox runs, and the mkdir, clone or upload
    and Git identity beside it. `t3 project add` still waits for the clone.
@@ -3359,3 +3360,76 @@ settled themselves. The four CLI-started threads ended `completed` and went
 with their sandboxes, unsettled. That departs from the brief, which said to
 settle every thread. The laptop's thread was refused, and T3's CLI (0.1.13)
 has no command to settle a thread, so the sandbox's CLI couldn't either.
+
+## The SDK's sandbox object across a stop and a start (2026-12-03)
+
+The question: can DS9 keep the SDK's `Sandbox` object for a cloud sandbox,
+instead of getting it by id before every call? One cloud sandbox,
+`ds9-live-sc-obj`, made by `ds9 create --cloud`, and a small script on
+`@docker/sandboxes` 0.53.0.
+
+What the object holds. `processes` and `files` go to the endpoint saved in
+the object (`core.endpoint`), and refuse to start if the saved status isn't
+`running`. `networkPolicies`, `renewTimeout` and `refresh` go by the
+sandbox's id. `stop`, `start` and `delete` send the saved etag as
+`If-Match`.
+
+Results:
+
+- Two gets with nothing changed between them give the same etag and the
+  same endpoint.
+- An object got before a stop still works after a start: exec, write,
+  read, network rules and renew all succeed. The endpoint is the same
+  after the start. The boot id is the same too, so a stop is a pause, not
+  a reboot.
+- The etag changes on a stop, a start and a renew. An object with an old
+  etag gets 412 `failedPrecondition` ("resource version changed; refresh
+  the resource") from `stop`. So stop, start and delete need a fresh get.
+- An exec through an old object on a stopped sandbox doesn't fail. It
+  wakes the sandbox (about 1.9 s) and runs; the sandbox stays `running`.
+  An object got while it is stopped refuses instead ("The endpoint is not
+  ready").
+- When the sandbox is gone, a get answers 404. An old object's exec, read
+  and write answer 403 `permissionDenied` ("Endpoint credential acquisition
+  failed"), not 404. Its network rules, renew and stop answer 404.
+
+What DS9 does with this (story "Cache the SDK's cloud sandbox object per
+id"). The cloud API keeps one object per id for the process. A create
+keeps the object it made, and the wait for running keeps the running one.
+Exec, files, network rules and renew use the kept object. Stop, start and
+rm always get it afresh, since they send the etag. Nothing is kept after a
+stop, so a DS9 stop is never undone by a later exec in the same process.
+On a 403 or a 404 from a kept object, the object is dropped and the
+sandbox got again: a 404 there is `SandboxGone`, so a gone sandbox's name
+is still looked up once more. The backend's `forget` (a move) drops the
+object too.
+
+One thing left as it is: if something outside the process stops the
+sandbox (its time limit, or `sbx`), an exec through the kept object wakes
+it, where a fresh get would have refused. A DS9 process is short, so the
+window is small.
+
+### Timings
+
+`DS9_TIMING=1 ds9 create --cloud --t3`, two runs on main (0ca5814) and two
+with the kept object, taken in turn:
+
+| Run | Total | `link list` steps over 10 s | Total without them |
+| --- | --- | --- | --- |
+| main 1 | 40.2 s | 1 | about 29.9 s |
+| kept 1 | 36.5 s | 1 | about 26.2 s |
+| main 2 | 38.7 s | 1 | about 28.3 s |
+| kept 2 | 46.1 s | 2 | about 25.4 s |
+
+A T3 `link list` step (in `t3 link`) took about 10.7 s in five of the
+eight listings and about 0.4 s in the rest, on both builds. It hides the
+change in the totals, so the last column takes each such step as 0.4 s.
+With that, the kept object saves about 2.5–3.5 s per create, as the
+earlier count of about 25 gets predicted. The slow `link list` is a
+separate matter for `src/t3/`.
+
+### Cleanup
+
+Removed by name with `ds9 rm --force`: `ds9-live-sc-obj` and the four timing
+sandboxes `ds9-live-sc-m1`, `ds9-live-sc-n1`, `ds9-live-sc-m2` and
+`ds9-live-sc-n2`. `ds9 rm` unlinked the T3 ones.
