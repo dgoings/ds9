@@ -1122,14 +1122,20 @@ itself. Once the sandbox is on the tailnet, the create:
    does;
 2. waits up to 180 seconds for T3 to answer at
    `http://<name>.<tailnet>.ts.net`, asked from the laptop every half
-   second with a 2 second limit;
+   second with a 2 second limit. The laptop asks by the sandbox's address
+   on the tailnet, from the sandbox's own `tailscale status` (`curl
+   --resolve <name>.<tailnet>.ts.net:80:<address>`), so it never looks the
+   name up before MagicDNS has it: one early lookup can break the laptop's
+   name lookups for about a minute. The URL itself stays the name;
 3. links it to the laptop's T3 Code at that URL: a pairing code made in the
    sandbox goes to `t3 environment link`, with full access;
 4. adds `/home/agent/workspace` as a T3 project, when it is a checkout, and
    keeps the project id in `/home/agent/.ds9/t3.json`.
 
-The pairing code is made, and the laptop's links listed, beside steps 1 and
-2: the code once the T3 server answers in the sandbox. The link's id is read
+Only step 3 needs steps 1 and 2. Beside them, on the laptop, the T3 server is
+started again with the Claude token (see "Claude in T3 threads"); once the
+server answers, the pairing code is made and then the project added (step
+4); and the laptop's links are listed. The link's id is read
 from what `t3 environment link` prints; when it can't be, the links are
 listed again. `ds9 link` and the sweep's renewal check that the sandbox has
 T3 and that its route is served first; a create has just done both.
@@ -1262,7 +1268,8 @@ code of the URL. The link works once and expires in 10 minutes.
 since the phone app may refuse plain HTTP. A create doesn't serve HTTPS, so
 the first `ds9 pair` of a sandbox serves T3 on 443 (`tailscale serve --bg
 --https=443 http://127.0.0.1:3773`) and waits up to 180 seconds for that URL
-to answer, which takes about 33 seconds for the certificate. It saves the
+to answer, which takes about 33 seconds for the certificate. The laptop asks
+by the sandbox's address, as a create does. It saves the
 route, so a move serves it again, and later pairs don't wait. Guest sharing
 uses the same route.
 

@@ -22,11 +22,13 @@ const ok = (stdout = "", stderr = ""): ExecResult => ({ exitCode: 0, stdout, std
 const no = (stderr = ""): ExecResult => ({ exitCode: 1, stdout: "", stderr });
 const json = (o: unknown): Partial<RunResult> => ({ stdout: JSON.stringify(o) });
 const SUFFIX = json({ MagicDNSSuffix: "tail1.ts.net", BackendState: "Running", Self: { DNSName: "lap.tail1.ts.net." } });
-const SELF = ok(JSON.stringify({ Self: { DNSName: "ds9-a.tail1.ts.net." } }));
+const SELF = ok(JSON.stringify({ Self: { DNSName: "ds9-a.tail1.ts.net.", TailscaleIPs: ["100.101.102.103", "fd7a:115c:a1e0::1"] } }));
 const MINTED = ok("QR QR\nToken: tok123\n");
 const ADDED = ok(`Added project ${ID} (ds9) at /home/agent/workspace.\n`);
 const env = (id: string, url: string, expiresAt: string) => ({ environmentId: id, urls: [url], expiresAt });
 const CURL = ["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", "2", `${URL_A}/`];
+// A create asks the URL by the sandbox's address, from the sandbox's own tailscale status.
+const CURL_BY_IP = ["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", "2", "--resolve", "ds9-a.tail1.ts.net:80:100.101.102.103", `${URL_A}/`];
 const ROUTES = "/home/agent/.ds9/tailnet-serve";
 const SAVE_ROUTES = ["sh", "-c", `mkdir -p /home/agent/.ds9 && cat > ${ROUTES}.tmp && mv ${ROUTES}.tmp ${ROUTES}`];
 const ANSWERS = ["curl", "-s", "-o", "/dev/null", "--max-time", "3", "http://127.0.0.1:3773/"];
@@ -123,10 +125,12 @@ test("created serves the port on http 80, waits for 200, links, and adds the pro
   respond();
   assert.deepEqual(await layer.created!(box), []);
   const kinds = argvs().map(kind);
-  for (const k of ["serve", "saveRoutes", "status", "answers", "mint", "isRepo", "origin", "add", "saveProject"] as const) {
+  for (const k of ["serve", "saveRoutes", "answers", "mint", "isRepo", "origin", "add", "saveProject"] as const) {
     assert.equal(kinds.filter(x => x === k).length, 1, k);
   }
-  assert.equal(kinds.length, 9);
+  // serve's status, and the one that gives the probe the sandbox's address.
+  assert.equal(kinds.filter(x => x === "status").length, 2);
+  assert.equal(kinds.length, 10);
   assert.deepEqual(argvs().find(a => kind(a) === "serve"), ["tailscale", "serve", "--bg", "--http=80", "http://127.0.0.1:3773"]);
   assert.deepEqual(argvs().find(a => kind(a) === "mint"), ["t3", "pair", "--label", "hub-link", "--ttl", "10m"]);
   assert.deepEqual(argvs().find(a => kind(a) === "add"), ["t3", "project", "add", "--base-dir", "/home/agent/.t3", "--title", "my-repo", "/home/agent/workspace"]);
@@ -136,7 +140,7 @@ test("created serves the port on http 80, waits for 200, links, and adds the pro
   assert.deepEqual(runner.calls.map(c => c.argv.slice(0, 3)).sort(), [
     CURL.slice(0, 3), ["tailscale", "status", "--json"], [CLI, "environment", "link"], [CLI, "environment", "list"],
   ].sort());
-  assert.deepEqual(runner.calls.find(c => c.argv[0] === "curl")!.argv, CURL);
+  assert.deepEqual(runner.calls.find(c => c.argv[0] === "curl")!.argv, CURL_BY_IP);
   assert.deepEqual(slept, []);
   assert.equal(T3_FILE, "/home/agent/.ds9/t3.json");
   // No https route: a create waits for no certificate.
@@ -164,6 +168,53 @@ test("the mint and the laptop's list run while serve is still going, and the min
   assert.equal(runner.calls.some(c => c.argv[0] === "curl"), false);
   held.release();
   assert.deepEqual(await done, []);
+});
+
+// The link URL stays the name: only the laptop's probe goes by the address.
+test("created probes by the sandbox's address and links by its name; with no address it probes by name", async () => {
+  let { runner, layer } = setup([[["curl"], { stdout: "200" }], ...LINK]);
+  respond();
+  await layer.created!(box);
+  assert.deepEqual(runner.calls.find(c => c.argv[0] === "curl")!.argv, CURL_BY_IP);
+  const linked = runner.calls.find(c => c.argv[2] === "link")!.argv;
+  assert.equal(linked[3], URL_A);
+  assert.equal(linked.some(a => a.includes("100.101.102.103")), false);
+
+  ({ runner, layer } = setup([[["curl"], { stdout: "200" }], ...LINK]));
+  let statuses = 0;
+  respond();
+  const answer = backend.execBy!;
+  // serve's status has the name; the address read gets a status without one.
+  backend.execBy = (argv, opts) => (kind(argv) === "status" && ++statuses === 1 ? ok("{}") : answer(argv, opts));
+  const held = backend.hold("exec", args => kind(args[1] as string[]) === "serve");
+  const done = layer.created!(box);
+  await held.reached;
+  held.release();
+  await done;
+  assert.deepEqual(runner.calls.find(c => c.argv[0] === "curl")!.argv, CURL);
+});
+
+// On the laptop the T3 server is started again with the Claude token while serve and the probe run, and the project
+// is added once the code is minted, before the link.
+test("on the laptop the server's token restart, the mint and the project run while serve is still going", async () => {
+  const { layer } = setup([[["curl"], { stdout: "200" }], ...LINK], undefined, async () => TOKEN);
+  respond({ has: [exit(1), exit(0)], stop: ok() });
+  const held = backend.hold("exec", args => kind(args[1] as string[]) === "serve");
+  const done = layer.created!(box);
+  await held.reached;
+  for (let i = 0; i < 40; i++) await flush();
+  for (const k of ["box has", "box stop", "box mint", "box add", "box saveProject"]) assert.ok(order.includes(k), `${k} in ${order.join(", ")}`);
+  assert.ok(at("box stop") < at("box mint"));
+  assert.ok(at("box mint") < at("box add"));
+  assert.deepEqual(starts, [withToken]);
+  held.release();
+  assert.deepEqual(await done, []);
+});
+
+test("a failed project add fails the create", async () => {
+  const { layer } = setup([[["curl"], { stdout: "200" }], ...LINK]);
+  respond({ add: no("no base dir") });
+  await assert.rejects(layer.created!(box), (e: Ds9Error) => e.step === "t3" && /t3 project add failed in ds9-a: no base dir/.test(e.message));
 });
 
 test("the mint waits until the T3 server answers on its port", async () => {

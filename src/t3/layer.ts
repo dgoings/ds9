@@ -9,7 +9,7 @@ import type { ExecResult } from "../types.ts";
 import { SERVICE } from "../runs.ts";
 import { CLAUDE_SECRET } from "../signin.ts";
 import { timed } from "../timing.ts";
-import { answering, environmentsAt, hasT3, link, LINK_LABEL, mintToken, NO_T3_CLI, servedT3, T3_PORT, T3_ROUTE, workerUrl } from "./link.ts";
+import { answering, environmentsAt, hasT3, link, LINK_LABEL, mintToken, NO_T3_CLI, nodeAddress, servedT3, SHORT_PROBE, T3_PORT, T3_ROUTE, workerUrl } from "./link.ts";
 import type { T3 } from "./t3.ts";
 
 export const T3_FILE = "/home/agent/.ds9/t3.json"; // { "projectId": "<uuid>" }
@@ -262,30 +262,42 @@ export function t3Layer(deps: {
     return [`renewed the T3 link of ${name} (${when})`, ...(renewed.replaced ?? []).map(u => `unlinked the old T3 link of ${name} at ${u}`)];
   }
 
-  // A create's link. Beside serve and the probe: the code is minted once the T3 server answers (`t3 pair` needs it up),
-  // and the laptop lists its environments and reads the URL. The link waits for all of them. A failure here waits for
-  // the rest to end, so nothing runs on after the create has failed. A code minted for a link that then doesn't happen
-  // lives in the sandbox's T3 server, which the failed create removes; if that removal fails too, the code expires on
-  // its own after 10 minutes.
-  async function linkCreated(box: Box): Promise<void> {
+  // A create's T3 steps, once the sandbox is on the tailnet. Only the link needs serve and the probe, so beside them:
+  // on the laptop the T3 server is started again with the Claude token; once the server answers (`t3 pair` needs it
+  // up) the code is minted, then the project added; and the laptop lists its environments and reads the URL, and the
+  // sandbox gives its address for the probe. A failure waits for the rest to end, so nothing runs on after the create
+  // has failed. A code minted for a link that then doesn't happen lives in the sandbox's T3 server, which the failed
+  // create removes; if that removal fails too, the code expires on its own after 10 minutes. Its strings are warnings.
+  async function setUpCreated(box: Box): Promise<string[]> {
     const name = box.info.name;
-    const code = timed("t3 mint code", async () => {
-      if (!(await answers(box, { sleep, now }))) throw new Ds9Error("t3", `the T3 server in ${name} did not answer on port ${T3_PORT} within ${ANSWER_WAIT_MS / 1000}s`);
-      return mintToken(box, LINK_LABEL);
-    });
+    const warnings: string[] = [];
+    let failed = false;
+    const code = (async () => {
+      // In the cloud begin has written the settings and started the server. On the laptop the kit did both.
+      if (box.info.where === "local") warnings.push(...await timed("t3 server token", () => server(box, true)));
+      return timed("t3 mint code", async () => {
+        if (!(await answers(box, { sleep, now }))) throw new Ds9Error("t3", `the T3 server in ${name} did not answer on port ${T3_PORT} within ${ANSWER_WAIT_MS / 1000}s`);
+        return mintToken(box, LINK_LABEL);
+      });
+    })();
+    const project = code.then(() => (failed ? undefined : timed("t3 project add", () => addProject(box))));
     const listed = timed("t3 list", () => deps.t3.environments());
     const laptopUrl = timed("t3 laptop url", () => workerUrl(deps.runner, name));
-    const beside = [code, listed, laptopUrl];
+    const at = timed("t3 node address", () => nodeAddress(box));
+    const beside: Promise<unknown>[] = [code, project, listed, laptopUrl, at];
     // Handled here, so one that fails while serve or the probe runs is not an unhandled rejection. Each is awaited below.
     for (const p of beside) p.catch(() => {});
     try {
       const url = await timed("t3 tailscale serve", () => serve(box, T3_PORT, T3_ROUTE));
-      await timed("t3 wait http 200", () => answering(probe, url));
+      await timed("t3 wait http 200", async () => answering(probe, url, SHORT_PROBE, await at));
       await timed("t3 link", async () => link({ ...probe, t3: deps.t3 }, box, { url: await laptopUrl, code, listed }));
+      await timed("t3 project", () => project);
     } catch (e) {
+      failed = true;
       await Promise.allSettled(beside);
       throw e;
     }
+    return warnings;
   }
 
   return {
@@ -309,19 +321,13 @@ export function t3Layer(deps: {
 
     async created(box) {
       if (!deps.t3.installed()) throw new Ds9Error("t3", NO_T3_CLI(deps.t3.cli));
-      const warnings: string[] = [];
       try {
-        // In the cloud begin has written the settings and started the server. On the laptop the kit did both, and the
-        // server is started again with the Claude token when DS9 has one.
-        if (box.info.where === "local") warnings.push(...await timed("t3 server token", () => server(box, true)));
-        await linkCreated(box);
-        await timed("t3 project add", () => addProject(box));
+        return await setUpCreated(box);
       } catch (e) {
         if (e instanceof Ds9Error && e.step === "t3") throw e;
         const command = e instanceof Ds9Error ? e.command : undefined;
         throw new Ds9Error("t3", reason(e), { ...(command === undefined ? {} : { command }), cause: e });
       }
-      return warnings;
     },
 
     async started(box) {

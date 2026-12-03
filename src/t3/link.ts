@@ -91,11 +91,33 @@ export function environmentsAt(all: T3Environment[], url: string): T3Environment
   return all.filter(e => e.urls.some(u => sameHost(u, url)));
 }
 
-// Asks the URL from the laptop until it answers 200, for up to 180 seconds. The time curl takes counts.
-export async function answering(deps: Probe, url: string, timing: { limitS: number; everyMs: number } = SHORT_PROBE): Promise<void> {
+const IPV4 = /^100\.\d{1,3}\.\d{1,3}\.\d{1,3}$/;
+const IPV6 = /^[0-9a-f:]+$/i;
+
+// The sandbox's address on the tailnet, from its own `tailscale status`: IPv4 when it has one, else IPv6 in brackets as
+// curl's --resolve takes it. Undefined when it can't be read. Only for the laptop's probe: a URL keeps the name.
+export async function nodeAddress(box: Box): Promise<string | undefined> {
+  try {
+    const r = await box.exec(["tailscale", "status", "--json"]);
+    if (r.exitCode !== 0) return undefined;
+    const self: unknown = (JSON.parse(r.stdout) as Record<string, unknown> | null)?.["Self"];
+    const ips: unknown = typeof self === "object" && self !== null ? (self as Record<string, unknown>)["TailscaleIPs"] : undefined;
+    const all = Array.isArray(ips) ? ips.filter((ip): ip is string => typeof ip === "string") : [];
+    const v4 = all.find(ip => IPV4.test(ip));
+    if (v4 !== undefined) return v4;
+    const v6 = all.find(ip => ip.includes(":") && IPV6.test(ip));
+    return v6 === undefined ? undefined : `[${v6}]`;
+  } catch { return undefined; }
+}
+
+// Asks the URL from the laptop until it answers 200, for up to 180 seconds. The time curl takes counts. With `at`, the
+// sandbox's address, the URL's name is resolved to it: the laptop then never looks the name up before MagicDNS has it,
+// which can break its name lookups for about a minute. The URL asked is still the name's.
+export async function answering(deps: Probe, url: string, timing: { limitS: number; everyMs: number } = SHORT_PROBE, at?: string): Promise<void> {
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>(r => setTimeout(r, ms)));
   const now = deps.now ?? (() => new Date());
-  const argv = ["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", String(timing.limitS), `${url}/`];
+  const resolve = at === undefined ? [] : ["--resolve", `${resolvedName(url)}:${at}`];
+  const argv = ["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", String(timing.limitS), ...resolve, `${url}/`];
   const end = now().getTime() + PROBE_FOR_MS;
   for (;;) {
     let code = "";
@@ -104,6 +126,12 @@ export async function answering(deps: Probe, url: string, timing: { limitS: numb
     if (now().getTime() >= end) throw fail(`timed out after ${PROBE_FOR_MS / 1000}s waiting for T3 at ${url}`, argv.join(" "));
     await sleep(timing.everyMs);
   }
+}
+
+// "<host>:<port>" of a URL, the port the scheme's own when it has none.
+function resolvedName(url: string): string {
+  const u = new URL(url);
+  return `${u.hostname}:${u.port || (u.protocol === "https:" ? "443" : "80")}`;
 }
 
 // Serves T3's port on the route unless that route is saved already. True when it served.
@@ -213,8 +241,8 @@ export async function pair(deps: Probe, box: Box, device: string): Promise<{ url
     throw fail(`443 on ${n} serves port ${held.port} (ds9 serve), and ds9 pair needs it for T3. Give it back to T3, which stops serving port ${held.port}: ds9 serve ${n} ${T3_PORT}`);
   }
   await servedT3(box, PAIR_ROUTE);
-  const base = await workerUrl(deps.runner, box.info.name, "https");
-  await answering(deps, base, CERT_PROBE);
+  const [base, at] = await Promise.all([workerUrl(deps.runner, box.info.name, "https"), nodeAddress(box)]);
+  await answering(deps, base, CERT_PROBE, at);
   const token = await mintToken(box, device);
   const url = `${base}/pair#token=${token}`;
   return { url, appLink: "t3code://pair?pairingUrl=" + encodeURIComponent(url) };
