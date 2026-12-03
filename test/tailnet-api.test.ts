@@ -56,7 +56,7 @@ test("the token request is form-encoded, and the token is kept until near its ex
 
 test("the key request has exactly the body Tailscale needs for a one-use tagged key", async () => {
   const { api, sent } = setup({ "POST /api/v2/oauth/token": tokenReply(), "POST /api/v2/tailnet/-/keys": { body: { id: "k1", key: "tskey-auth-abc" } } });
-  assert.equal(await api.mintKey(), "tskey-auth-abc");
+  assert.deepEqual(await api.mintKey(), { id: "k1", key: "tskey-auth-abc" });
   assert.equal(sent.at(-1)!.headers["Content-Type"], "application/json");
   assert.deepEqual(JSON.parse(sent.at(-1)!.body!), { capabilities: { devices: { create: { reusable: false, ephemeral: false, preauthorized: true, tags: ["tag:sbx"] } } }, expirySeconds: 600 });
 });
@@ -182,4 +182,26 @@ test("a secret and a token that do not look like keys are redacted from a networ
       return e.message.includes("<redacted>");
     });
   }
+});
+
+test("a key without an id still comes back, with no id", async () => {
+  const { api } = setup({ "POST /api/v2/oauth/token": tokenReply(), "POST /api/v2/tailnet/-/keys": { body: { key: "tskey-auth-abc" } } });
+  assert.deepEqual(await api.mintKey(), { key: "tskey-auth-abc" });
+});
+
+test("deleteKey deletes the key by its id, and a key already gone counts as deleted", async () => {
+  const { api, sent } = setup({
+    "POST /api/v2/oauth/token": tokenReply(),
+    "DELETE /api/v2/tailnet/-/keys/k1": [{ status: 200 }, { status: 404 }, { status: 500 }],
+  });
+  await api.deleteKey("k1");
+  assert.equal(sent.at(-1)!.method, "DELETE");
+  await api.deleteKey("k1");
+  await assert.rejects(api.deleteKey("k1"), (e: Ds9Error) => e.step === "tailnet" && /answered 500/.test(e.message));
+});
+
+test("deleteKey puts the id in the path safely", async () => {
+  const { api, sent } = setup({ "POST /api/v2/oauth/token": tokenReply(), "DELETE /api/v2/tailnet/-/keys/a%2Fb": { status: 200 } });
+  await api.deleteKey("a/b");
+  assert.equal(sent.at(-1)!.url, `${BASE}/api/v2/tailnet/-/keys/a%2Fb`);
 });

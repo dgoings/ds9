@@ -1052,12 +1052,24 @@ policy.
 
 It adds the kit `kits/tailnet`, which runs `tailscaled` and allows
 `tailscale.com`, `*.tailscale.com` and `acme-v02.api.letsencrypt.org`. It
-publishes nothing by itself. The create waits up to 180 seconds for
-`tailscaled`, deletes any old node of that name on the tailnet, makes a
-one-use login key (tagged `tag:sbx`, already approved, good for 10 minutes)
-and passes it to `ds9-tailscale-login` in the sandbox on stdin. If that
-fails, the create fails and removes the sandbox. With no client it fails
-with a message that names the variables and keychain items.
+publishes nothing by itself. Once the name is checked, while the sandbox is
+made, the create deletes any old node of that name on the tailnet and makes
+a one-use login key (tagged `tag:sbx`, already approved, good for 10
+minutes). As soon as the sandbox runs, the login starts, beside the
+workspace steps (the folder, the clone or upload, and the Git identity):
+it waits up to 180 seconds for `tailscaled` and passes the key to
+`ds9-tailscale-login` in the sandbox on stdin. If the login fails, the
+create fails and removes the sandbox. With no client it fails with a
+message that names the variables and keychain items.
+
+When the login and a workspace step run at once and one fails, the create
+waits for the other to end before it removes the sandbox. The error is the
+one that came first, and its `leftBehind` also names what the other left.
+A create that fails or is interrupted deletes a key it didn't use; if that
+deletion fails, `leftBehind` says so, and the key stops working 10 minutes
+after it was made. The old node is deleted even when the create then fails.
+That is fine: no sandbox DS9 can see had the name, so that node belonged to
+a sandbox that is gone.
 
 `ds9 serve <box> <port> [--cloud]` serves that port of the sandbox over
 HTTPS on the tailnet (`tailscale serve --bg --https=443

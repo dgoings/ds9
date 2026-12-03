@@ -19,7 +19,7 @@ const SELF_DNS: ExecResult = { exitCode: 0, stdout: '{"Self":{"DNSName":"ds9-a.t
 let backend: FakeBackend;
 let box: Box;
 let apiCalls: string[];
-let fail: { free?: Error; mintKey?: Error };
+let fail: { free?: Error; mintKey?: Error; deleteKey?: Error };
 let credentials: boolean;
 let slept: number[];
 let layer: Layer;
@@ -35,7 +35,8 @@ beforeEach(() => {
   slept = [];
   const api = {
     free: async (host: string) => { apiCalls.push(`free ${host}`); if (fail.free) throw fail.free; return []; },
-    mintKey: async () => { apiCalls.push("mintKey"); if (fail.mintKey) throw fail.mintKey; return KEY; },
+    mintKey: async () => { apiCalls.push("mintKey"); if (fail.mintKey) throw fail.mintKey; return { id: "k1", key: KEY }; },
+    deleteKey: async (id: string) => { apiCalls.push(`deleteKey ${id}`); if (fail.deleteKey) throw fail.deleteKey; },
   } as unknown as TailscaleApi;
   layer = tailnetLayer({ api: async () => (credentials ? api : undefined), kit: "/kits/tailnet", sleep: async ms => { slept.push(ms); } });
   // An empty routes file, so serve reads it without asking whether it exists.
@@ -321,4 +322,76 @@ test("created in the cloud starts the daemon before the login, and on the laptop
 test("the tailnet layer names its kit's hosts", () => {
   assert.deepEqual(layer.hosts, TAILNET_HOSTS);
   assert.deepEqual(TAILNET_HOSTS, ["tailscale.com:443", "*.tailscale.com:443", "acme-v02.api.letsencrypt.org:443"]);
+});
+
+// ---- the key minted beside the sandbox's create
+
+test("the tailnet layer runs beside the workspace steps", () => {
+  assert.equal(layer.beside, true);
+});
+
+test("ahead frees the old node and mints the key at once, and created logs in with that key", async () => {
+  const early = layer.ahead!("ds9-a");
+  await new Promise(r => setImmediate(r));
+  assert.deepEqual(apiCalls, ["free ds9-a", "mintKey"]);
+  assert.deepEqual(execs(), []);
+  backend.execAnswers = [status("NeedsLogin"), ok];
+  assert.deepEqual(await early.created(box), []);
+  assert.deepEqual(apiCalls, ["free ds9-a", "mintKey"]); // not minted again
+  const login = execs().at(-1)!;
+  assert.deepEqual(login[2], ["ds9-tailscale-login", "ds9-a"]);
+  assert.equal((login[3] as ExecOptions).input, KEY);
+  // A used key is not deleted.
+  assert.deepEqual(await early.drop(), []);
+  assert.deepEqual(apiCalls, ["free ds9-a", "mintKey"]);
+});
+
+test("drop deletes a key that was never used, once", async () => {
+  const early = layer.ahead!("ds9-a");
+  assert.deepEqual(await early.drop(), []);
+  assert.deepEqual(await early.drop(), []);
+  assert.deepEqual(apiCalls, ["free ds9-a", "mintKey", "deleteKey k1"]);
+});
+
+test("drop after a failed login deletes the key", async () => {
+  const early = layer.ahead!("ds9-a");
+  backend.execAnswers = [status("NeedsLogin"), { exitCode: 1, stdout: "", stderr: "refused" }];
+  await assert.rejects(early.created(box), (e: Ds9Error) => e.step === "tailnet" && /refused/.test(e.message));
+  assert.deepEqual(await early.drop(), []);
+  assert.equal(apiCalls.at(-1), "deleteKey k1");
+});
+
+test("a key that can't be deleted is said as left behind, without the key", async () => {
+  const early = layer.ahead!("ds9-a");
+  fail.deleteKey = new Ds9Error("tailnet", `DELETE /api/v2/tailnet/-/keys/k1 answered 500 ${KEY}`);
+  const [left] = await early.drop();
+  assert.match(left!, /unused tailnet auth key for ds9-a/);
+  assert.match(left!, /10 minutes/);
+  assert.equal(left!.includes("tskey-"), false);
+});
+
+test("a sandbox already running needs no key: the minted one is deleted", async () => {
+  const early = layer.ahead!("ds9-a");
+  backend.execAnswers = [status("Running")];
+  assert.deepEqual(await early.created(box), []);
+  assert.deepEqual(apiCalls, ["free ds9-a", "mintKey", "deleteKey k1"]);
+  assert.equal(execs().length, 1);
+});
+
+test("ahead with no credentials fails in created, after the daemon answers, and drop has nothing to do", async () => {
+  credentials = false;
+  const early = layer.ahead!("ds9-a");
+  backend.execAnswers = [status("NeedsLogin")];
+  await assert.rejects(early.created(box), (e: Ds9Error) => e.step === "tailnet" && e.message === NO_CLIENT);
+  assert.deepEqual(await early.drop(), []);
+  assert.deepEqual(apiCalls, []);
+});
+
+test("a failed mint fails in created, and nothing is deleted", async () => {
+  fail.mintKey = new Ds9Error("tailnet", "POST /api/v2/tailnet/-/keys answered 403");
+  const early = layer.ahead!("ds9-a");
+  backend.execAnswers = [status("NeedsLogin")];
+  await assert.rejects(early.created(box), (e: Ds9Error) => e.step === "tailnet" && /answered 403/.test(e.message));
+  assert.deepEqual(await early.drop(), []);
+  assert.deepEqual(apiCalls, ["free ds9-a", "mintKey"]);
 });

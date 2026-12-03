@@ -40,7 +40,7 @@ test("with DS9_TIMING=1 a create writes one line per step, the whole create last
   const got = lines(text);
   for (const l of got) assert.match(l, /^ds9 timing: .+ \d+ms$/);
   assert.deepEqual(got.map(l => l.replace(/^ds9 timing: /, "").replace(/ \d+ms$/, "")),
-    ["list local", "backend create", "create mkdir -p", "identity", "extra layer", "create"]);
+    ["list local", "backend create", "create mkdir -p", "identity", "workspace", "extra layer", "create"]);
 });
 
 test("a timed step that fails still writes its line, and rethrows", async t => {

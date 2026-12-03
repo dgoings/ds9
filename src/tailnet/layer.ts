@@ -5,7 +5,10 @@ import { Ds9Error } from "../errors.ts";
 import { SERVICE } from "../runs.ts";
 import { timed } from "../timing.ts";
 import type { BoxInfo, ExecResult } from "../types.ts";
-import type { TailscaleApi } from "./api.ts";
+import type { MintedKey, TailscaleApi } from "./api.ts";
+
+// A create's early tailnet work: the old node freed and a key minted. used: a login took the key.
+interface Early { ready: Promise<{ api: TailscaleApi; minted: MintedKey }>; used(): void; drop(): Promise<string[]> }
 
 export const DAEMON = ["sudo", "-n", "/usr/local/bin/ds9-tailscaled"];
 // The hosts kits/tailnet allows. A cloud create puts them in its policy.
@@ -89,15 +92,44 @@ export function tailnetLayer(deps: { api: () => Promise<TailscaleApi | undefined
     }
   }
 
-  // A sandbox already on the tailnet needs nothing, not even credentials. Otherwise any old node of that name
-  // is deleted and a fresh one-use key logs it in. The key goes on stdin, and is never in a message.
-  async function login(box: Box): Promise<void> {
-    const name = box.info.name;
-    if (await timed("tailnet wait daemon", () => settled(box)) === "Running") return;
+  // Any old node of the name deleted, then a fresh one-use key.
+  async function freeAndMint(name: string): Promise<{ api: TailscaleApi; minted: MintedKey }> {
     const api = await timed("tailnet credentials", () => deps.api());
     if (api === undefined) throw new Ds9Error("tailnet", NO_CLIENT);
     await timed("tailnet free node", () => api.free(name));
-    const key = await timed("tailnet mint key", () => api.mintKey());
+    const minted = await timed("tailnet mint key", () => api.mintKey());
+    return { api, minted };
+  }
+
+  // Started for a create once its name is checked, so the old node is freed and the key minted while the sandbox is
+  // made. A failure here shows in created. drop deletes the key unless a login used it: a create that fails after the
+  // key was minted would otherwise leave it valid until it expires, 10 minutes after it was made.
+  function early(name: string): Early {
+    const ready = freeAndMint(name);
+    ready.catch(() => {});
+    let used = false;
+    let dropped: Promise<string[]> | undefined;
+    const drop = (): Promise<string[]> => (dropped ??= (async () => {
+      let got: { api: TailscaleApi; minted: MintedKey };
+      try { got = await ready; } catch { return []; }
+      if (used) return [];
+      const unused = `an unused tailnet auth key for ${name}, valid until 10 minutes after it was made`;
+      if (got.minted.id === undefined) return [`${unused} (Tailscale gave no id to delete it by)`];
+      try { await timed("tailnet delete key", () => got.api.deleteKey(got.minted.id!)); return []; } catch (e) {
+        return [redact(`${unused} (deleting it failed: ${reason(e).split(got.minted.key).join("<redacted>")})`)];
+      }
+    })());
+    return { ready, used: () => { used = true; }, drop };
+  }
+
+  // A sandbox already on the tailnet needs nothing, not even credentials. Otherwise any old node of that name
+  // is deleted and a fresh one-use key logs it in. The key goes on stdin, and is never in a message. With early work,
+  // its key is the one used, and a key that isn't needed is deleted: its strings are what that deletion left.
+  async function login(box: Box, ahead?: Early): Promise<string[]> {
+    const name = box.info.name;
+    if (await timed("tailnet wait daemon", () => settled(box)) === "Running") return ahead === undefined ? [] : ahead.drop();
+    const { minted } = ahead === undefined ? await freeAndMint(name) : await ahead.ready;
+    const key = minted.key;
     const failed = (why: string): Ds9Error =>
       new Ds9Error("tailnet", `the tailnet login failed in ${name}: ${redact(why.split(key).join("<redacted>"))}`);
     let r: ExecResult;
@@ -105,18 +137,27 @@ export function tailnetLayer(deps: { api: () => Promise<TailscaleApi | undefined
       throw failed(reason(e));
     }
     if (r.exitCode !== 0) throw failed(detail(r));
+    ahead?.used();
+    return [];
+  }
+
+  // A sandbox made from an image runs no kit startup commands, so in the cloud the daemon is started as a run.
+  // On the laptop the kit's startup command starts it, and a second start would race it.
+  async function created(box: Box, ahead?: Early): Promise<string[]> {
+    if (box.info.where === "cloud") await timed("tailnet start daemon", () => ensureService(box, "tailnet", DAEMON, ["pgrep", "-x", "tailscaled"]));
+    return login(box, ahead);
   }
 
   return {
     kits: [deps.kit],
     hosts: TAILNET_HOSTS,
+    // The login needs nothing from the workspace, and the T3 layer, which needs the workspace, runs after it.
+    beside: true,
 
-    // A sandbox made from an image runs no kit startup commands, so in the cloud the daemon is started as a run.
-    // On the laptop the kit's startup command starts it, and a second start would race it.
-    async created(box) {
-      if (box.info.where === "cloud") await timed("tailnet start daemon", () => ensureService(box, "tailnet", DAEMON, ["pgrep", "-x", "tailscaled"]));
-      await login(box);
-      return [];
+    created: box => created(box),
+    ahead(name) {
+      const work = early(name);
+      return { created: box => created(box, work), drop: work.drop };
     },
 
     // The login state is a volume and does not travel, so the arrival logs in again. The move itself worked,
