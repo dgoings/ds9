@@ -1,4 +1,5 @@
 import { ClientKits, pat, Sandboxes, type ClientCreateOptions, type KitLaunchOptions, type Sandbox } from "@docker/sandboxes";
+import { TemplateGone } from "../errors.ts";
 import type { ExecResult } from "../types.ts";
 import type { CloudApi, CloudCreate, CloudSandbox, CloudSecret } from "./api.ts";
 
@@ -17,6 +18,16 @@ export function serverMessage(e: unknown): string {
   const raw = (e as { decoded?: { raw?: { message?: unknown } } } | null | undefined)?.decoded?.raw?.message;
   if (typeof raw === "string" && raw !== "") return raw;
   return e instanceof Error ? e.message : typeof (e as { message?: unknown } | null | undefined)?.message === "string" ? (e as { message: string }).message : String(e);
+}
+
+// A create from a template that isn't there is refused with HTTP 400, code invalidArgument and "unknown template: tmpl_…",
+// and makes nothing (docs/spikes.md, "A create from a missing template"). Any other error is returned as it is.
+export function asTemplateGone(e: unknown): unknown {
+  const raw = (e as { decoded?: { raw?: { code?: unknown; message?: unknown } } } | null | undefined)?.decoded?.raw;
+  if (raw?.code === "invalidArgument" && typeof raw.message === "string" && /^unknown template\b/.test(raw.message)) {
+    return new TemplateGone(raw.message, { cause: e });
+  }
+  return e;
 }
 
 const errorFull = (e: unknown): string => {
@@ -100,9 +111,12 @@ export function sdkApi(docker: { username: string; token: string }): CloudApi {
 
   return {
     async create(input: CloudCreate): Promise<CloudSandbox> {
-      const sandbox = input.kit !== undefined
-        ? await client.kits.launch(input.kit, launchOptions(input))
-        : await client.create(createInput(input));
+      let sandbox: Sandbox;
+      try {
+        sandbox = input.kit !== undefined
+          ? await client.kits.launch(input.kit, launchOptions(input))
+          : await client.create(createInput(input));
+      } catch (e) { throw asTemplateGone(e); }
       return summary(sandbox);
     },
 

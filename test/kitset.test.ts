@@ -256,3 +256,38 @@ test("a row that was there before the build is never removed, when the build suc
   await assert.rejects(buildKitSet(none.deps, ["/k/base"], { name: "ds9-a" }), /made no sandbox named ds9-a-kit/);
   assert.deepEqual(removes(none.api), []);
 });
+
+test("createDs9 keeps the record in DS9_HOME: kit build --push fills it, and a cloud create then builds nothing", async () => {
+  const { mkdirSync, mkdtempSync, readFileSync, writeFileSync, existsSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const root = mkdtempSync(join(tmpdir(), "ds9-record-"));
+  const kit = join(root, "kit");
+  mkdirSync(kit);
+  writeFileSync(join(kit, "spec.yaml"), "name: k\n");
+  const home = join(root, "home");
+  const saved = process.env.DS9_HOME;
+  process.env.DS9_HOME = home;
+  try {
+    const { api, runner } = setup();
+    api.images["sandboxes/s1"] = "images/tmpl_abc";
+    // With a cloud API but no Docker account, nothing is recorded.
+    await createDs9({ cloudApi: api, runner: runner.run }).buildKits({ kits: [kit], name: "ds9-a" });
+    assert.equal(existsSync(home), false);
+
+    const again = setup();
+    again.api.images["sandboxes/s1"] = "images/tmpl_abc";
+    const ds9 = createDs9({ docker: { username: "acct-a", token: "t" }, cloudApi: again.api, runner: again.runner.run });
+    await ds9.buildKits({ kits: [kit], name: "ds9-a" });
+    const record = JSON.parse(readFileSync(join(home, "kit-templates.json"), "utf8"));
+    assert.deepEqual(Object.values(record.templates).map(e => (e as { template: string }).template), ["images/tmpl_abc"]);
+    const builds = () => again.runner.calls.filter(c => c.argv.slice(0, 3).join(" ") === "sbx --cloud create").length;
+    assert.equal(builds(), 1);
+    await ds9.create({ where: "cloud", name: "ds9-b", kits: [kit], git: { email: "a@b.c" } });
+    assert.equal(builds(), 1);
+    const create = again.api.calls.find(c => c[0] === "create")![1] as { image?: string };
+    assert.equal(create.image, "images/tmpl_abc");
+  } finally {
+    if (saved === undefined) delete process.env.DS9_HOME; else process.env.DS9_HOME = saved;
+  }
+});

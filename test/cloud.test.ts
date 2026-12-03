@@ -6,7 +6,8 @@ import { Ds9Error } from "../src/errors.ts";
 import type { CreateSpec } from "../src/types.ts";
 import { FakeCloudApi, FakeRunner } from "./fakes.ts";
 import { createDs9 } from "../src/index.ts";
-import { claudeKit, createInput, effectiveMode, isoTime, launchOptions, secretRow, serverMessage } from "../src/cloud/sdk.ts";
+import { asTemplateGone, claudeKit, createInput, effectiveMode, isoTime, launchOptions, secretRow, serverMessage } from "../src/cloud/sdk.ts";
+import { isTemplateGone, TemplateGone } from "../src/errors.ts";
 
 const spec = (over: Partial<CreateSpec>): CreateSpec => ({
   name: "ds9-a", base: "claude", kits: [], cpus: 4, memoryGb: 8, ttlMs: 28_800_000, onTimeout: "stop", arch: "arm64",
@@ -319,4 +320,43 @@ test("createDs9 wires cliExec to sbx --cloud exec -i, with the input on stdin", 
   const slow = await createDs9({ runner: late.run, cloudApi: api }).get("ds9-a", "cloud");
   await assert.rejects(slow.exec(["cat"], { input: "x", timeoutMs: 2000 }), (e: Ds9Error) => e.step === "exec" && /timed out after 2s in ds9-a/.test(e.message));
   assert.equal(api.calls.some(c => c[0] === "run"), false);
+});
+
+// ---- a create from a template that is gone
+
+// An error as the SDK throws it: the code as its message, the server's words in decoded.raw (docs/spikes.md,
+// "A create from a missing template").
+const sdkError = (name: string, httpStatus: number, code: string, message: string): Error =>
+  Object.assign(new Error(code), { name, httpStatus, decoded: { raw: { code, message }, httpStatus, details: [] } });
+
+test("the API's unknown template error becomes TemplateGone, and no other error does", () => {
+  const gone = asTemplateGone(sdkError("ValidationError", 400, "invalidArgument", "unknown template: tmpl_001mzzzz"));
+  assert.ok(gone instanceof TemplateGone);
+  assert.equal((gone as Error).message, "unknown template: tmpl_001mzzzz");
+  assert.equal(isTemplateGone(gone), true);
+  const others = [
+    sdkError("ValidationError", 400, "invalidArgument", "'cpus' can only be specified with 'imageRef' (inline mode), not with 'template'"),
+    sdkError("RateLimitError", 429, "resourceExhausted", "sandbox quota exceeded"),
+    sdkError("AuthenticationError", 401, "unauthenticated", "invalid token"),
+    sdkError("PermissionDeniedError", 403, "permissionDenied", "unknown template: tmpl_001mzzzz"),
+    new Error("unknown template: tmpl_001mzzzz"),
+    "unknown template",
+  ];
+  for (const e of others) {
+    assert.equal(asTemplateGone(e), e);
+    assert.equal(isTemplateGone(e), false);
+  }
+});
+
+test("a cloud create from a template that is gone fails with the server's words, and is known as gone", async () => {
+  api.sandboxes = [];
+  api.fail.create = asTemplateGone(sdkError("ValidationError", 400, "invalidArgument", "unknown template: tmpl_x")) as Error;
+  await assert.rejects(backend.create(spec({ base: "images/tmpl_x" })), (e: unknown) => {
+    assert.ok(e instanceof Ds9Error);
+    assert.deepEqual([e.step, e.message, e.leftBehind], ["create", "creating ds9-a failed: unknown template: tmpl_x", []]);
+    assert.equal(isTemplateGone(e), true);
+    return true;
+  });
+  api.fail.create = sdkError("RateLimitError", 429, "resourceExhausted", "sandbox quota exceeded");
+  await assert.rejects(backend.create(spec({ base: "images/tmpl_x" })), (e: unknown) => e instanceof Ds9Error && !isTemplateGone(e));
 });

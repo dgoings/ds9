@@ -2441,3 +2441,55 @@ Every sandbox was named `ds9-spike-…` and removed by name (two `ds9 run`
 sandboxes removed themselves); no T3 link or tailnet node of theirs was
 left. The two templates built for the throwaway
 kit were removed with `sbx --cloud template rm`.
+
+## A create from a missing template (2026-12-02)
+
+For the story "Remember each kit set's cloud template on the laptop".
+`@docker/sandboxes` 0.53.0, `sbx` 0.54.1.
+
+**Question:** what does the cloud API return when a create names a
+template that doesn't exist in the account?
+
+Two creates through DS9's own `sdkApi` (`client.create` with the image,
+the `claude` kit inline and no size, as DS9 sends a template), each with a
+made-up id: `images/tmpl_ds9probe0000000000000000` and one shaped like a
+real id, `images/tmpl_001mzzzzzzzzzzzzzzzzzzzzzzzzzz`.
+
+- **Both were refused at once (191 ms and 202 ms) and made nothing.** No
+  sandbox with either name was there after.
+- The SDK throws a `ValidationError` with `httpStatus` 400 and message
+  `invalidArgument` (the code, not the server's words).
+- The server's words are in `decoded.raw`: `{"code": "invalidArgument",
+  "message": "unknown template: tmpl_…"}`, with `details: []`.
+- So DS9 treats a template as gone only on code `invalidArgument` with a
+  message that starts `unknown template`. Other `invalidArgument` errors
+  (such as `'cpus' can only be specified with 'imageRef'`) are not that.
+
+**Not tried:** a template of another Docker account. There is no second
+account here. The record is keyed by the Docker token's account, and `sbx`
+builds under the account it is signed in to. So DS9 never names another
+account's template from the record, as long as `sbx` and the Docker token
+use the same account (which `docs/usage.md` already requires). If the API answers such a create with
+the same `unknown template` error, the create builds again and retries, as
+for a missing one. If it answers with another error, the create fails as
+before.
+
+Nothing was made, so nothing was removed. No template was removed.
+
+### The record, live
+
+`DS9_TIMING=1 ds9 create --cloud --t3`, on the branch `ds9/template-record`.
+
+| Run | Template | Kit template step | T3 HTTPS wait | create |
+|---|---|---|---|---|
+| 1, `ds9-live-tr1` | not in the record: built (sbx's cache), recorded | 9.0 s | 40.5 s | 76.1 s |
+| 2, `ds9-live-tr1` again | from the record | none (record read: 8 ms) | 49.1 s | 76.5 s |
+| 3, `ds9-live-tr2` | from the record | none (4 ms) | 33.3 s | 61.0 s |
+| 4, `ds9-live-tr3` | the record pointed at a made-up id | refused in 0.2 s, built again 10.2 s, recorded, created | 35.1 s | 72.7 s |
+
+Up to the T3 layer, run 2 took 17.2 s against run 1's 25.9 s: the 9 s
+build step is gone. Its total didn't drop because the certificate wait
+grew by 8.6 s. That run reused the name just removed, which may have slowed
+the laptop's lookup (see "The certificate wait"); not checked. Run 4 put
+the same template back in the record. All four sandboxes were removed by
+name.

@@ -11,3 +11,17 @@ export class Ds9Error extends Error {
     this.leftBehind = opts.leftBehind ?? [];
   }
 }
+
+// The cloud refused a create because the template it names isn't there (docs/spikes.md, "A create from a missing template").
+export class TemplateGone extends Error {
+  constructor(message: string, opts?: { cause?: unknown }) {
+    super(message, opts);
+    this.name = "TemplateGone";
+  }
+}
+
+// True when the error, or one it was caused by, is TemplateGone.
+export function isTemplateGone(e: unknown): boolean {
+  for (let x = e, n = 0; x instanceof Error && n < 10; x = x.cause, n++) if (x instanceof TemplateGone) return true;
+  return false;
+}

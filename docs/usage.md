@@ -1083,8 +1083,9 @@ images/tmpl_01hx...
 ```
 
 `--base images/tmpl_...` then works from any entry, `createCloud` included.
-`sbx` caches the template, and DS9 keeps no record of it. To list or remove
-one: `sbx --cloud template ls`, `sbx --cloud template rm <id>`.
+The build always runs, even when the template is already there, and it
+refreshes DS9's record of the template (see "Kits in the cloud"). To list or
+remove a template: `sbx --cloud template ls`, `sbx --cloud template rm <id>`.
 
 ### Kits in the cloud: what to know
 
@@ -1092,13 +1093,26 @@ A cloud create with `--kit`, `--tailnet`, `--t3` or a clone's kits builds
 them into a template first (as `ds9 kit build --push` does) and makes the
 sandbox from it.
 
-- The first build of a kit set at a size takes about 75 to 95 seconds. After
-  that, a create with the same kits and size takes about 12 seconds.
+- The first build of a kit set at a size takes about 75 to 95 seconds.
+- DS9 remembers each template on this laptop, in
+  `~/.ds9/kit-templates.json` (under `DS9_HOME` when that is set). An entry
+  is for one Docker account, the kit folders' contents, the size and the
+  platform. A create that finds its kit set there makes no build sandbox,
+  which saves about 9 seconds. A changed kit file is a new kit set, and is
+  built. `ds9 kit build --push` refreshes the entry.
+- If a remembered template is gone from the cloud, the create builds the
+  kits again, records the new template, and tries once more.
+- A published kit (not a folder on this laptop) is never remembered, so a
+  create with one always builds.
 - A template is arm64, and so is its sandbox, so `--arch amd64` is refused
   with kits. `--base` is refused with kits too.
-- The T3 kit takes the newest T3 when its template is built, and keeps it.
-  For a newer T3, remove the template: `sbx --cloud template ls`, then
-  `sbx --cloud template rm <id>`.
+- The T3 kit takes the newest T3 (`t3Version: latest`) only when its
+  template is first built, and keeps it. Neither `sbx` nor DS9's record
+  notices a new T3 release. For a newer T3, remove the template
+  (`sbx --cloud template ls`, then `sbx --cloud template rm <id>`), then run
+  `ds9 kit build --push --t3`. A change to a kit file also gives a new build.
+  A newer `claude` base agent or `sbx` is not noticed either: remove the
+  template and run `ds9 kit build --push` for those too.
 - `sbx` and the Docker token must be signed in to the same Docker account.
 - A kit that declares its agent context as both `agent-context@1` and `@2` is
   refused in the cloud (`agent-context: selected @1 and @2 requests cannot

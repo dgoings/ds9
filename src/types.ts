@@ -43,3 +43,10 @@ export interface Backend {
 }
 
 export interface KitSet { template: string; warnings: string[] } // template: "images/tmpl_…"
+// The cloud template each kit set was built into, kept on this laptop. find never rejects: a record it can't read is empty.
+// A kit set it can't key (a kit that isn't a folder here) is never found, and saving or forgetting it does nothing.
+export interface KitTemplates {
+  find(kits: string[], size: { cpus?: number; memoryGb?: number }): Promise<string | undefined>;
+  save(kits: string[], size: { cpus?: number; memoryGb?: number }, template: string): Promise<void>;
+  forget(kits: string[], size: { cpus?: number; memoryGb?: number }): Promise<void>;
+}
