@@ -396,8 +396,8 @@ version-mismatch warning on stderr, so read only stdout.
 
 | Caller | `Node.Name` | `Node.Tags` | `UserProfile.LoginName` |
 |---|---|---|---|
-| `ds9-tail` (sandbox) | `ds9-tail.tailxxxxxx.ts.net.` | `["tag:sbx"]` | `tagged-devices` |
-| Phone (`<phone>`) | `<phone>.tailxxxxxx.ts.net.` | `null` | `<user>@<domain>` |
+| `ds9-tail` (sandbox) | `ds9-tail.<tailnet>.ts.net.` | `["tag:sbx"]` | `tagged-devices` |
+| Phone (`<phone>`) | `<phone>.<tailnet>.ts.net.` | `null` | `<user>@<domain>` |
 
 ### Decision
 
