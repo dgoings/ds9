@@ -81,6 +81,8 @@ test("created serves the port on http 80, waits for 200, links, and adds the pro
   const { runner, layer } = setup([[["curl"], { stdout: "200" }], ...LINK]);
   backend.execAnswers = [ok(), ok(), SELF, ok(), MINTED, ok(), ok("git@github.com:o/my-repo.git\n"), ADDED, ok()];
   assert.deepEqual(await layer.created!(box), []);
+  // The caller names the sandbox by the link's id: it is kept on the box, so the caller lists no environments again.
+  assert.equal(box.t3Environment, "e1");
   assert.deepEqual(argvs(), [
     ["tailscale", "serve", "--bg", "--http=80", "http://127.0.0.1:3773"],
     SAVE_ROUTES,

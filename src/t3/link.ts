@@ -142,8 +142,8 @@ const time = (e: T3Environment): number => {
   return Number.isNaN(t) ? -Infinity : t;
 };
 
-// The id of the link at the URL, the newest when there are several. A caller names the sandbox's T3 by it.
-export function linkedAt(all: T3Environment[], url: string): string | undefined {
+// The id of the link at the URL, the newest when there are several.
+function linkedAt(all: T3Environment[], url: string): string | undefined {
   let best: T3Environment | undefined;
   for (const e of environmentsAt(all, url)) if (best === undefined || time(e) > time(best)) best = e;
   return best?.environmentId;

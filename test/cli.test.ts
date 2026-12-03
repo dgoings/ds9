@@ -97,18 +97,22 @@ class FakeDs9 {
   moved: MoveReport = { name: "ds9-x", from: "local", to: "cloud", backedUp: [], skipped: [], interrupted: [], warnings: [] };
   moves: MoveOptions[] = [];
   moveFails: Error | undefined;
+  // The id the t3 layer's link gave the sandbox, as a real create sets it on the box.
+  t3Environment: string | undefined;
   swept: SweepResult = { actions: [], warnings: [] };
   sweeps: ({ dryRun?: boolean } | undefined)[] = [];
   // Files in the sandbox. T3's two routes are saved, so link and pair serve nothing.
+  reads: string[] = [];
   files: Map<string, string> = new Map([["/home/agent/.ds9/tailnet-serve", "http 80 3773\nhttps 443 3773\n"]]);
 
   private box(info: BoxInfo): Box {
     const self = this;
     return {
-      info, warnings: this.warnings,
+      info, warnings: this.warnings, ...(this.t3Environment === undefined ? {} : { t3Environment: this.t3Environment }),
       exec: async (argv: string[], opts: ExecOptions = {}) => { self.execed.push([argv, opts]); return self.execResults.shift() ?? self.execResult; },
       files: {
         read: async (path: string) => {
+          self.reads.push(path);
           const text = self.files.get(path);
           if (text === undefined) throw new Error(`no such file: ${path}`);
           return new TextEncoder().encode(text);
@@ -1145,6 +1149,7 @@ test("create --t3 asks for the t3 layer and prints the URL", async () => {
   assert.equal(t.out, `ds9-a  local  open\nT3: ${URL_A}\n`);
   t.out = "";
   t3Io();
+  t.ds9.t3Environment = "env-1";
   assert.equal(await main(["create", "--name", "ds9-a", "--t3", "--json"], t), 0);
   assert.deepEqual(JSON.parse(t.out), { name: "ds9-a", where: "local", network: "open", warnings: [], url: URL_A, environmentId: "env-1" });
   assert.equal(t.out.trim().includes("\n"), false);
@@ -1152,18 +1157,36 @@ test("create --t3 asks for the t3 layer and prints the URL", async () => {
 // A T3 thread that starts a thread in the sandbox (delegate_task) names it by these two ids. A cloud sandbox's link is
 // labelled with its sbx id, not its name, so the caller can't find the environment by name.
 const PROJECT = "34f105b4-6926-46fb-bc3c-53c983899923";
-test("create --t3 --json gives the T3 environment id and project id", async () => {
-  t3Io();
+test("create --t3 --json gives the T3 environment id from the layer's link, and the project id", async () => {
+  const { runner } = t3Io();
+  t.ds9.t3Environment = "env-1";
   t.ds9.files.set("/home/agent/.ds9/t3.json", JSON.stringify({ projectId: PROJECT }) + "\n");
   assert.equal(await main(["create", "--cloud", "--name", "ds9-a", "--t3", "--json"], t), 0);
   assert.deepEqual(JSON.parse(t.out), { name: "ds9-a", where: "cloud", network: "open", warnings: [], url: URL_A, environmentId: "env-1", projectId: PROJECT });
+  // The layer's link already found the id: no second list.
+  assert.equal(runner.calls.some(c => c.argv[1] === "environment"), false);
 });
-test("create --t3 --json leaves out an id it can't find, and still succeeds", async () => {
-  // No link at the URL, and no project: a sandbox with no checkout gets none.
-  const { cli } = t3Io();
-  t.runner = new FakeRunner([[["tailscale", "status", "--json"], { stdout: STATUS }], [[cli, "environment", "list"], { stdout: "[]" }]]).run;
+test("create --t3 --json warns when the environment id is missing, and still gives the project id", async () => {
+  t3Io();
+  t.ds9.files.set("/home/agent/.ds9/t3.json", JSON.stringify({ projectId: PROJECT }) + "\n");
   assert.equal(await main(["create", "--name", "ds9-a", "--t3", "--json"], t), 0);
-  assert.deepEqual(JSON.parse(t.out), { name: "ds9-a", where: "local", network: "open", warnings: [], url: URL_A });
+  const o = JSON.parse(t.out);
+  assert.equal(o.projectId, PROJECT);
+  assert.equal("environmentId" in o, false);
+  assert.match(o.warnings[0], /T3 environment id of ds9-a is not known.*ds9 link ds9-a --json/);
+});
+test("create --t3 --json leaves out the project id of a sandbox with no checkout, with no warning", async () => {
+  t3Io();
+  t.ds9.t3Environment = "env-1";
+  assert.equal(await main(["create", "--name", "ds9-a", "--t3", "--json"], t), 0);
+  assert.deepEqual(JSON.parse(t.out), { name: "ds9-a", where: "local", network: "open", warnings: [], url: URL_A, environmentId: "env-1" });
+});
+test("create --t3 without --json looks up no ids and warns of none", async () => {
+  t3Io();
+  assert.equal(await main(["create", "--name", "ds9-a", "--t3"], t), 0);
+  assert.equal(t.out, `ds9-a  local  open\nT3: ${URL_A}\n`);
+  assert.equal(t.err, "");
+  assert.deepEqual(t.ds9.reads, []);
 });
 test("create --cloud --t3 --json carries the warning that threads can't sign in, on its one line", async () => {
   t3Io();
@@ -1197,6 +1220,13 @@ test("link prints the environment", async () => {
   assert.deepEqual(JSON.parse(t.out), { name: "ds9-a", url: URL_A, environmentId: "env-1" });
   assert.equal(t.out.trim().includes("\n"), false);
   assert.deepEqual(t.ds9.got[1], ["ds9-a", "cloud"]);
+});
+test("link --json gives the project id too, so a caller can find both ids after create", async () => {
+  t3Io();
+  t.ds9.execResults = [OK, MINT];
+  t.ds9.files.set("/home/agent/.ds9/t3.json", JSON.stringify({ projectId: PROJECT }) + "\n");
+  assert.equal(await main(["link", "ds9-a", "--cloud", "--json"], t), 0);
+  assert.deepEqual(JSON.parse(t.out), { name: "ds9-a", url: URL_A, environmentId: "env-1", projectId: PROJECT });
 });
 // A laptop T3 server can lose the token in a restart DS9 didn't do: link gives it back, pair only says so.
 test("link gives a laptop T3 server without the Claude token the token, and pair only warns", async () => {

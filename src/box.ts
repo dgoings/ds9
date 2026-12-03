@@ -35,6 +35,9 @@ export interface RemoveReport { name: string; removed: boolean; backedUp: string
 export class Box {
   readonly info: BoxInfo;
   readonly warnings: string[];
+  // The id the laptop's T3 gave this sandbox's link, when the t3 layer linked it in this create. A T3 thread names the
+  // sandbox by it (delegate_task's target). Left out otherwise.
+  t3Environment?: string;
   private backend: Backend;
   private cloud: Backend | undefined;
   private tools: BoxTools;

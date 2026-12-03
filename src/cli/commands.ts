@@ -12,7 +12,7 @@ import type { ExecOptions, NetworkEntry, Where } from "../types.ts";
 import { spawnRunner } from "../proc.ts";
 import { installSweep, uninstallSweep } from "../local/launchd.ts";
 import { serve as serveIt } from "../tailnet/layer.ts";
-import { checkDevice, hasT3, link as linkIt, linkedAt, NO_T3_CLI, pair as pairIt, T3_PORT, workerUrl } from "../t3/link.ts";
+import { checkDevice, hasT3, link as linkIt, NO_T3_CLI, pair as pairIt, T3_PORT, workerUrl } from "../t3/link.ts";
 import { checkServerToken, giveServerToken, projectOf } from "../t3/layer.ts";
 import { T3, t3Cli } from "../t3/t3.ts";
 import { encode, render } from "../t3/qr.ts";
@@ -150,16 +150,19 @@ const create: Command = {
       const b = await ds9.create(options);
       const { name, where, network } = b.info;
       let url: string | undefined;
-      // What a T3 thread names the sandbox by to start a thread there (delegate_task's target). Left out when not found.
+      // What a T3 thread names the sandbox by to start a thread there (delegate_task's target). Only in --json, which
+      // is where a caller reads them. The environment id is the one the layer's link found. No project: no checkout.
       let ids: { environmentId?: string; projectId?: string } = {};
       if (t3) {
         try { url = await workerUrl(p.io.runner ?? spawnRunner, name); } catch (e) {
           throw new Ds9Error("t3", `${name} was created, but its T3 address is not known: ${e instanceof Error ? e.message : String(e)}`, { leftBehind: [name] });
         }
-        let environmentId: string | undefined;
-        try { environmentId = linkedAt(await t3Of(p.io).environments(), url); } catch { environmentId = undefined; }
-        const projectId = await projectOf(b);
-        ids = { ...(environmentId === undefined ? {} : { environmentId }), ...(projectId === undefined ? {} : { projectId }) };
+        if (flag(p.values, "json")) {
+          const environmentId = b.t3Environment;
+          if (environmentId === undefined) b.warnings.push(`the T3 environment id of ${name} is not known. Run ds9 link ${name} --json to get it`);
+          const projectId = await projectOf(b);
+          ids = { ...(environmentId === undefined ? {} : { environmentId }), ...(projectId === undefined ? {} : { projectId }) };
+        }
       }
       out(p.io, p.values, { name, where, ...(network === undefined ? {} : { network }), warnings: b.warnings, ...(url === undefined ? {} : { url }), ...ids },
         `${name}  ${where}  ${network ?? "-"}\n` + (url === undefined ? "" : `T3: ${url}\n`));
@@ -692,7 +695,10 @@ const linkCommand: Command = {
         warnings.push(...await giveServerToken(b, { claudeToken: () => claudeToken(p.io.env, runner) }));
       }
       const result = await linkIt({ t3, runner }, b);
-      out(p.io, p.values, { ...result, ...(warnings.length > 0 ? { warnings } : {}) }, `Linked ${result.name} to T3 as ${result.environmentId}.\n`);
+      // With the environment id, what a T3 thread needs to start a thread in the sandbox. None when it has no checkout.
+      const projectId = flag(p.values, "json") ? await projectOf(b) : undefined;
+      out(p.io, p.values, { ...result, ...(projectId === undefined ? {} : { projectId }), ...(warnings.length > 0 ? { warnings } : {}) },
+        `Linked ${result.name} to T3 as ${result.environmentId}.\n`);
       warn(p.io, p.values, warnings);
       return 0;
     };

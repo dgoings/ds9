@@ -279,7 +279,7 @@ export function t3Layer(deps: {
         }
         const url = await timed("t3 tailscale serve", () => serve(box, T3_PORT, T3_ROUTE));
         await timed("t3 wait http 200", () => answering(probe, url));
-        await timed("t3 link", () => link({ ...probe, t3: deps.t3 }, box));
+        box.t3Environment = (await timed("t3 link", () => link({ ...probe, t3: deps.t3 }, box))).environmentId;
         await timed("t3 project add", () => addProject(box));
       } catch (e) {
         if (e instanceof Ds9Error && e.step === "t3") throw e;
