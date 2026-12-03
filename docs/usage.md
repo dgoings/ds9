@@ -188,7 +188,8 @@ DS9 stops that one first. A server that holds a token is left alone. DS9
 finds the server by the port it listens on, 3773, not by its name. After it
 starts the server, it waits up to 30 seconds for the port to answer and
 checks that the process on it has the token. If another server took the
-port first, or none answers, the command warns and says what to run.
+port first, DS9 stops it and starts its own again, up to 3 times. If none of
+those answers or keeps the port, the command warns and says what to run.
 
 The token is never in a file or a command line. It lives in two processes
 while the server runs. One is the server in the sandbox, so a thread can
