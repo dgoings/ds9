@@ -1089,7 +1089,9 @@ port, such as `https 443 3000`. A route on the same listen port replaces
 the old one, so a later `ds9 serve` takes 443 from the one before. A file
 from before this form holds a bare port, which reads as `https 443 <port>`.
 If the file is there but can't be read, `serve` fails and serves nothing,
-rather than lose the routes in it.
+rather than lose the routes in it. `serve` writes the file whole, through
+the file API. On a sandbox the create has just made, it doesn't read the
+file first: there is none yet.
 
 **On a `--t3` sandbox, 443 is for pairing.** `ds9 pair` serves T3 on 443.
 `ds9 serve <box> <port>` takes 443 for that port and warns: `<box> runs T3,
@@ -1297,8 +1299,9 @@ its kits itself. A template carries its size, so each kit set at each size
 is its own template.
 
 The build runs `sbx --cloud create` with a 30-minute limit, reads the
-template, and removes the build sandbox. If that sandbox can't be removed,
-the command warns with the `ds9 rm` command that removes it. A Ctrl-C waits
+template, and removes the build sandbox. It asks the cloud to remove it and
+goes on without waiting for it to be gone. If the cloud refuses, the command
+warns with the `ds9 rm` command that removes it. A Ctrl-C waits
 for the build to end and remove its sandbox, as in `ds9 create` (see "Kits in
 the cloud"). It prints the
 template, and warnings go to stderr:
@@ -1459,9 +1462,10 @@ order:
 2. the laptop's `git config --global user.name` and `user.email`.
 
 A sandbox that already has an identity (a clone or an image that sets one)
-keeps it: DS9 never replaces one. If no identity is found anywhere, `create`
-still succeeds, with a warning that commits there will fail. A failure setting
-it is a warning too, and the sandbox stays.
+keeps it: DS9 never replaces one. One command in the sandbox checks for an
+identity and sets it only when there is none. If no identity is found
+anywhere, `create` still succeeds, with a warning that commits there will
+fail. A failure setting it is a warning too, and the sandbox stays.
 
 ## Runs
 

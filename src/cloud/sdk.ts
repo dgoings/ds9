@@ -222,12 +222,12 @@ export function sdkApi(docker: { username: string; token: string }): CloudApi {
       }
     },
 
-    async remove(id) {
+    async remove(id, opts) {
       const deadline = Date.now() + 90_000;
       for (;;) {
         try {
           const deleting = await (await handle(id)).delete();
-          if (deleting !== undefined) await deleting.waitUntilDeleted();
+          if (deleting !== undefined && opts?.wait !== false) await deleting.waitUntilDeleted();
           return;
         } catch (e) {
           const text = errorText(e);

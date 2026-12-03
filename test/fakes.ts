@@ -69,7 +69,10 @@ export class FakeCloudApi implements CloudApi {
   async stop(id: string): Promise<void> { this.note("stop", id); this.setStatus(id, "stopped"); }
   async start(id: string): Promise<void> { this.note("start", id); this.setStatus(id, "running"); }
   async renew(id: string, timeoutMs: number): Promise<void> { this.note("renew", id, timeoutMs); }
-  async remove(id: string): Promise<void> { this.note("remove", id); this.sandboxes = this.sandboxes.filter(s => s.id !== id); }
+  async remove(id: string, opts?: { wait?: boolean }): Promise<void> {
+    if (opts === undefined) this.note("remove", id); else this.note("remove", id, opts);
+    this.sandboxes = this.sandboxes.filter(s => s.id !== id);
+  }
   async networkMode(id: string): Promise<string> {
     const err = this.fail.networkMode;
     if (err !== undefined) throw err;

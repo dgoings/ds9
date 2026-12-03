@@ -109,6 +109,10 @@ const byName = (a: BoxInfo, b: BoxInfo): number => (a.name < b.name ? -1 : a.nam
 const other = (where: Where): Where => (where === "local" ? "cloud" : "local");
 const UPLOAD = "/tmp/ds9-upload.tgz";
 const CLONE_TIMEOUT_MS = 10 * 60_000;
+// Sets the Git identity only when the sandbox has none. "$1" is the name and "$2" the email, each "" when not known.
+// Exit 0: there was one, or it is set now. NO_IDENTITY: there was none, and none was given.
+const IDENTITY = 'e=$(git config --global user.email) && [ -n "$e" ] && exit 0; [ -n "$2" ] || exit 3; if [ -n "$1" ]; then git config --global user.name "$1" || exit 1; fi; git config --global user.email "$2"';
+const NO_IDENTITY = 3;
 
 // One step in a sandbox that was just made. It throws when the step throws or exits non-zero, and removes nothing.
 // A Ds9Error the step throws keeps what it left behind.
@@ -594,25 +598,20 @@ export function makeDs9(deps: Deps): Ds9 {
     { leftBehind: [name] });
   }
 
-  // Cloud workers have no Git identity. Give one, but never replace one. A failure here keeps the sandbox.
+  // Cloud workers have no Git identity. Give one, but never replace one: one exec checks and writes. A failure here
+  // keeps the sandbox.
   async function giveIdentity(backend: Backend, name: string, given: GitIdentity | undefined): Promise<string | undefined> {
+    let identity = given;
+    if (identity === undefined && deps.gitIdentity !== undefined) {
+      try { identity = await deps.gitIdentity(); } catch { identity = undefined; }
+    }
     try {
-      const probe = await backend.exec(name, ["git", "config", "--global", "user.email"]);
-      if (probe.exitCode === 0 && probe.stdout.trim() !== "") return undefined;
-      let identity = given;
-      if (identity === undefined && deps.gitIdentity !== undefined) {
-        try { identity = await deps.gitIdentity(); } catch { identity = undefined; }
-      }
-      if (identity === undefined) {
+      const r = await backend.exec(name, ["sh", "-c", IDENTITY, "sh", identity?.name ?? "", identity?.email ?? ""]);
+      if (r.exitCode === 0) return undefined;
+      if (r.exitCode === NO_IDENTITY) {
         return `${name} has no Git identity, so commits there will fail. Pass git: { name, email }, or set one on this machine with git config --global.`;
       }
-      const write = async (key: string, value: string): Promise<void> => {
-        const r = await backend.exec(name, ["git", "config", "--global", key, value]);
-        if (r.exitCode !== 0) throw new Error(r.stderr.trim() || r.stdout.trim() || `exit ${r.exitCode}`);
-      };
-      if (identity.name !== undefined) await write("user.name", identity.name);
-      await write("user.email", identity.email);
-      return undefined;
+      throw new Error(r.stderr.trim() || r.stdout.trim() || `exit ${r.exitCode}`);
     } catch (e) {
       return `couldn't set a Git identity in ${name} (${reason(e)})`;
     }

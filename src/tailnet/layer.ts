@@ -21,8 +21,6 @@ const LOGIN_LIMIT_MS = 120_000;
 const SETTLED = new Set(["Running", "NeedsLogin", "NeedsMachineAuth", "Stopped"]);
 const KEY_SHAPE = /tskey-[A-Za-z0-9_-]+/g;
 const SERVE_FILE = "/home/agent/.ds9/tailnet-serve";
-// Fixed text: the routes come on stdin.
-const SAVE_ROUTES = `mkdir -p /home/agent/.ds9 && cat > ${SERVE_FILE}.tmp && mv ${SERVE_FILE}.tmp ${SERVE_FILE}`;
 const DEFAULT_PORT = { http: 80, https: 443 } as const;
 const NO_CLIENT = "no Tailscale OAuth client. Set DS9_TAILSCALE_OAUTH_ID and DS9_TAILSCALE_OAUTH_SECRET, or add the keychain items ds9-tailscale-oauth-id and ds9-tailscale-oauth-secret. The client needs the devices:core and auth_keys scopes and the tag tag:sbx.";
 
@@ -56,9 +54,16 @@ export async function savedRoutes(box: Box): Promise<Route[]> {
   try { return routesIn(new TextDecoder().decode(await box.files.read(SERVE_FILE))); } catch { return []; }
 }
 
+// What this process knows a sandbox's routes file holds, by Box: none for a sandbox the layer has just created, and
+// after a serve what it wrote. serve then needs no read. A Box is one process's handle, so nothing else writes there
+// meanwhile but another DS9 call on the same sandbox, the race serve already accepts.
+const knownRoutes = new WeakMap<Box, Route[]>();
+
 // The saved routes, for `serve` to write back with its own. None only when there is no file: a read that fails for
 // another reason would lose them all.
 async function routesToKeep(box: Box): Promise<Route[]> {
+  const known = knownRoutes.get(box);
+  if (known !== undefined) return [...known];
   try { return routesIn(new TextDecoder().decode(await box.files.read(SERVE_FILE))); } catch (e) {
     let missing = false;
     try { missing = (await box.exec(["test", "-e", SERVE_FILE])).exitCode !== 0; } catch { missing = false; }
@@ -144,6 +149,7 @@ export function tailnetLayer(deps: { api: () => Promise<TailscaleApi | undefined
   // A sandbox made from an image runs no kit startup commands, so in the cloud the daemon is started as a run.
   // On the laptop the kit's startup command starts it, and a second start would race it.
   async function created(box: Box, ahead?: Early): Promise<string[]> {
+    knownRoutes.set(box, []); // a new sandbox has served nothing
     if (box.info.where === "cloud") await timed("tailnet start daemon", () => ensureService(box, "tailnet", DAEMON, ["pgrep", "-x", "tailscaled"]));
     return login(box, ahead);
   }
@@ -224,10 +230,10 @@ export async function serve(box: Box, port: number, on: { scheme: Scheme; listen
   if (on.scheme !== "http" && on.scheme !== "https") throw new Ds9Error("serve", `the scheme is http or https, not ${String(on.scheme)}`);
   if (!isPort(on.listen)) throw new Ds9Error("serve", `the listen port is a whole number from 1 to 65535, not ${on.listen}`);
   const route: Route = { scheme: on.scheme, listen: on.listen, port };
-  const run = async (argv: string[], what: string, input?: string): Promise<ExecResult> => {
+  const run = async (argv: string[], what: string): Promise<ExecResult> => {
     let r: ExecResult;
     const command = argv.join(" ");
-    try { r = await box.exec(argv, input === undefined ? undefined : { input }); } catch (e) {
+    try { r = await box.exec(argv); } catch (e) {
       throw new Ds9Error("serve", `${what} failed in ${name}: ${reason(e)}`, { command, cause: e });
     }
     if (r.exitCode !== 0) throw new Ds9Error("serve", `${what} failed in ${name}: ${detail(r)}`, { command });
@@ -239,7 +245,15 @@ export async function serve(box: Box, port: number, on: { scheme: Scheme; listen
   await timed("serve call", () => run(["tailscale", "serve", "--bg", `--${route.scheme}=${route.listen}`, `http://127.0.0.1:${port}`], "tailscale serve"));
   const at = saved.findIndex(r => r.listen === route.listen);
   if (at < 0) saved.push(route); else saved[at] = route;
-  await timed("serve save routes", () => run(["sh", "-c", SAVE_ROUTES], `saving the route to ${SERVE_FILE}`, saved.map(r => line(r) + "\n").join("")));
+  // Written whole with the file API, not on stdin through an exec: in the cloud that costs about a second more. The
+  // write replaces the file in one request; a failed one may leave it short, and a short file reads as fewer routes.
+  await timed("serve save routes", async () => {
+    try { await box.files.write(SERVE_FILE, saved.map(r => line(r) + "\n").join("")); } catch (e) {
+      knownRoutes.delete(box);
+      throw new Ds9Error("serve", `saving the route to ${SERVE_FILE} failed in ${name}: ${reason(e)}`, { command: `writeFile ${SERVE_FILE}`, cause: e });
+    }
+  });
+  knownRoutes.set(box, [...saved]);
   const status = parse((await timed("serve status", () => run(["tailscale", "status", "--json"], "tailscale status"))).stdout);
   const self = status?.["Self"];
   const dns = typeof self === "object" && self !== null ? (self as Record<string, unknown>)["DNSName"] : undefined;
