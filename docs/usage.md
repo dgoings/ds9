@@ -307,9 +307,10 @@ DS9 looks for it in this order, and only when a sandbox needs it:
 Make them as [setup.md](setup.md) says in "The Tailscale OAuth client": the
 scopes Devices Core (write) and Auth Keys (write), each with the tag
 `tag:sbx`. The tailnet policy needs what "The tailnet policy" there adds:
-`tag:sbx` in `tagOwners`, a rule that lets your devices reach `tag:sbx` on
-ports 80 and 443, and the `disable-captive-portal-detection` node attribute
-for `tag:sbx`. The secret stays on the laptop. A sandbox only sees a one-use
+`tag:sbx` in `tagOwners`, a grant that lets your devices reach `tag:sbx`
+(on every port, or at least 80 and 443), one that lets sandboxes reach each
+other on 80 and 443 only, and the `disable-captive-portal-detection` node
+attribute for `tag:sbx`. The secret stays on the laptop. A sandbox only sees a one-use
 login key.
 
 ## The T3 CLI
