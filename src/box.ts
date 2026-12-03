@@ -20,7 +20,7 @@ export interface MoveReport {
 export interface BoxTools {
   // Why an agent run with this token must not start on this side (a stored Claude sign-in would be sent in its place),
   // a warning to go on with, or undefined to go on.
-  claudeSignIn?: (where: Where, token: string) => Promise<string | { warning: string } | undefined>;
+  claudeSignIn?: (where: Where, token: string, box: { name: string; id: string }) => Promise<string | { warning: string } | undefined>;
   move?: (box: Box, opts: MoveOptions) => Promise<{ box: Box; report: MoveReport }>;
   // Tells the layers a sandbox was removed; their warnings.
   removed?: (info: BoxInfo) => Promise<string[]>;
@@ -78,10 +78,10 @@ export class Box {
   async agent(o: AgentOptions): Promise<AgentRun> {
     checkAgent(o);
     const target = this.target();
-    const { name, where, expiresAt } = this.info;
+    const { name, where, expiresAt, id } = this.info;
     const ttl = o.ttl ?? DEFAULT_TTL;
     if (where === "local" && o.ttl !== undefined) throw new Ds9Error("agent", "a local sandbox has no time limit: --ttl is for a cloud sandbox");
-    const check = this.tools.claudeSignIn === undefined ? undefined : await this.tools.claudeSignIn(where, o.token);
+    const check = this.tools.claudeSignIn === undefined ? undefined : await this.tools.claudeSignIn(where, o.token, { name, id });
     if (typeof check === "string") throw new Ds9Error("agent", check);
     const warnings: string[] = check === undefined ? [] : [check.warning];
     if (where === "cloud") {

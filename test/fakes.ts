@@ -1,5 +1,5 @@
 import type { ProcOptions, RunResult, Runner } from "../src/proc.ts";
-import type { CloudApi, CloudCreate, CloudSandbox, CloudSecret, OAuthSecretInput } from "../src/cloud/api.ts";
+import type { AttachedSecret, CloudApi, CloudCreate, CloudSandbox, CloudSecret, OAuthSecretInput } from "../src/cloud/api.ts";
 import { SandboxGone } from "../src/errors.ts";
 import type { Backend, BoxInfo, CreateSpec, ExecOptions, ExecResult, Network, NetworkLog, Rules, SpawnOptions, Where } from "../src/types.ts";
 
@@ -34,6 +34,7 @@ export class FakeCloudApi implements CloudApi {
   defaultMode = "allowAll";
   log: { resource: string; decision: string; count: number; reason?: string }[] = [];
   secretList: CloudSecret[] = [];
+  attached: Record<string, AttachedSecret[]> = {}; // each sandbox's attached secrets, by sandbox id: none when missing
   policy: { policyId: string; hosts: string[] } | undefined = undefined;
   allowedHosts: string[] | undefined = [];
   images: Record<string, string> = {};
@@ -52,6 +53,13 @@ export class FakeCloudApi implements CloudApi {
     this.note("create", input);
     const sandbox: CloudSandbox = { id: `sandboxes/${input.displayName}`, displayName: input.displayName, status: "running" };
     this.sandboxes.push(sandbox);
+    // The cloud attaches the secrets named at create, and reports each with its service type.
+    if (input.secretIds.length > 0) {
+      this.attached[sandbox.id] = input.secretIds.map(id => {
+        const serviceType = this.secretList.find(s => s.id === id)?.serviceType;
+        return serviceType === undefined ? { id } : { id, serviceType };
+      });
+    }
     return sandbox;
   }
   async waitRunning(id: string): Promise<CloudSandbox> {
@@ -85,6 +93,7 @@ export class FakeCloudApi implements CloudApi {
   async policyLog(id: string): Promise<{ resource: string; decision: string; count: number; reason?: string }[]> { this.note("policyLog", id); return [...this.log]; }
   private saves = 0;
   async secrets(): Promise<CloudSecret[]> { this.note("secrets"); return [...this.secretList]; }
+  async attachedSecrets(id: string): Promise<AttachedSecret[]> { this.note("attachedSecrets", id); return [...(this.attached[id] ?? [])]; }
   async saveSecret(input: OAuthSecretInput, id?: string): Promise<CloudSecret> {
     this.note("saveSecret", input, id);
     // The API stamps each save: the time the secret's material changed.

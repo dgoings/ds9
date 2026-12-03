@@ -195,16 +195,16 @@ test("a stopped cloud sandbox is refused with no renewal and no run", async () =
   await assert.rejects(f.box.agentRun(), (e: Ds9Error) => /ds9 start ds9-a --cloud/.test(e.message));
   assert.deepEqual(f.backend.calls, []);
 });
-test("the sign-in check is asked with the side and the token, and its refusal stops the run before anything runs", async () => {
-  const asked: [string, string][] = [];
-  const claudeSignIn = async (where: string, token: string): Promise<string | undefined> => { asked.push([where, token]); return "refused: a stored sign-in"; };
+test("the sign-in check is asked with the side, the token and the sandbox, and its refusal stops the run before anything runs", async () => {
+  const asked: [string, string, { name: string; id: string }][] = [];
+  const claudeSignIn = async (where: string, token: string, box: { name: string; id: string }): Promise<string | undefined> => { asked.push([where, token, box]); return "refused: a stored sign-in"; };
   const f = fakeBox("local", {}, { claudeSignIn });
   await assert.rejects(f.box.agent({ prompt: "p", token: "tok-secret" }), (e: Ds9Error) => e.step === "agent" && e.message === "refused: a stored sign-in");
   assert.deepEqual(f.backend.calls, []);
   const c = fakeBox("cloud", { expiresAt: hoursAway(9) }, { claudeSignIn });
   await assert.rejects(c.box.agent({ prompt: "p", token: "tok" }), /refused/);
   assert.deepEqual(c.backend.calls, []);
-  assert.deepEqual(asked, [["local", "tok-secret"], ["cloud", "tok"]]);
+  assert.deepEqual(asked, [["local", "tok-secret", { name: "ds9-a", id: "ds9-a" }], ["cloud", "tok", { name: "ds9-a", id: "ds9-a" }]]);
 });
 test("a run goes on when the sign-in check lets it", async () => {
   const pass = async (): Promise<string | undefined> => undefined;

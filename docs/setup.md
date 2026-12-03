@@ -168,7 +168,8 @@ takes it with `ds9 create --cloud --secret github`.
 **Do not store a Claude sign-in in `sbx`.** Do not run
 `sbx secret set anthropic` or `sbx --cloud secret set anthropic`. `sbx`
 would send that sign-in in place of your token. If one is stored on the
-laptop, `ds9 agent` stops and names the command that removes it.
+laptop, `ds9 agent` stops and names the command that removes it. In the
+cloud, `ds9 agent` won't run in a sandbox that has one attached.
 
 Check:
 

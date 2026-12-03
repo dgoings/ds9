@@ -11,7 +11,7 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { CloudApi, CloudSecret, OAuthSecretInput } from "./cloud/api.ts";
+import type { AttachedSecret, CloudApi, CloudSecret, OAuthSecretInput } from "./cloud/api.ts";
 import { Ds9Error } from "./errors.ts";
 import type { Runner } from "./proc.ts";
 import type { ClaudeSignIns, SignInStatus, StoreReport, Where } from "./types.ts";
@@ -92,26 +92,36 @@ async function laptopSignIn(runner: Runner): Promise<boolean> {
 const changedSince = (record: SignInRecord, secret: CloudSecret): boolean =>
   record.secretUpdatedAt !== undefined && secret.updatedAt !== undefined && record.secretUpdatedAt !== secret.updatedAt;
 
-// Why `ds9 agent` must not run with this token here (a string), a warning to go on with, or undefined to go on. A stored
-// sign-in is sent in place of the token. On the laptop DS9 never stores one, so any is refused. In the cloud the one
-// this laptop stored from this same token is the token, so it is let through. A cloud account whose secrets can't be
-// listed is not checked: the run goes on, with a warning.
-export async function signInRefusal(deps: SignInDeps, where: Where, token: string): Promise<string | { warning: string } | undefined> {
+// Why `ds9 agent` must not run with this token here (a string), a warning to go on with, or undefined to go on. A
+// Claude sign-in that reaches the sandbox is sent in place of the token. On the laptop any stored one does, and DS9
+// never stores one there, so any is refused. In the cloud only a sign-in attached to the sandbox reaches it, not one
+// only stored in the account (docs/spikes.md, "The secrets a cloud sandbox has attached"). So the check reads the
+// sandbox's attached secrets. One DS9 didn't store is refused. DS9's own is let through when this laptop stored it
+// from this same token and nothing changed it since. What can't be read is not checked: the run goes on, with a warning.
+export async function signInRefusal(deps: SignInDeps, where: Where, token: string, box: { name: string; id: string }): Promise<string | { warning: string } | undefined> {
   if (where === "local") return (await laptopSignIn(deps.runner)) ? LAPTOP_SIGN_IN : undefined;
   if (deps.api === undefined) return undefined;
+  let attached: AttachedSecret[];
+  try { attached = await deps.api.attachedSecrets(box.id); } catch (e) {
+    return { warning: `couldn't check which Claude sign-in ${box.name} has attached (${said(e, token)}). If one DS9 didn't store is attached, it is sent in place of your token: see ds9 claude status` };
+  }
+  // An attached secret with no service type may be a Claude sign-in: the account's list says.
+  if (!attached.some(a => a.serviceType === SERVICE || a.serviceType === undefined)) return undefined;
   let all: CloudSecret[];
   try { all = await deps.api.secrets(); } catch (e) {
-    return { warning: `couldn't check for a stored Claude sign-in in the Docker cloud account (${said(e, token)}). If one is there and isn't from your token, it is sent in place of yours: see ds9 claude status` };
+    return { warning: `${box.name} has a Claude sign-in attached, and listing the Docker cloud account's secrets to tell whether DS9 stored it failed (${said(e, token)}). If DS9 didn't store it, it is sent in place of your token: see ds9 claude status` };
   }
-  const others = foreign(all);
-  if (others.length > 0) {
-    return `the Docker cloud account has a stored Claude sign-in DS9 didn't store (${others.map(s => s.displayName).join(", ")}), and it would be sent in place of your token. Remove it: sbx --cloud secret rm anthropic`;
-  }
+  const known = new Map(all.map(s => [s.id, s]));
+  const signIns = attached.filter(a => (a.serviceType ?? known.get(a.id)?.serviceType) === SERVICE);
   const stored = ours(all);
-  if (stored === undefined) return undefined;
+  const others = signIns.filter(a => a.id !== stored?.id);
+  if (others.length > 0) {
+    return `${box.name} has a Claude sign-in DS9 didn't store attached (${others.map(a => known.get(a.id)?.displayName || a.id).join(", ")}), and it would be sent in place of your token. Run ds9 agent in a cloud sandbox made without it`;
+  }
+  if (signIns.length === 0 || stored === undefined) return undefined;
   const record = readRecord(deps.home);
   if (record === undefined) {
-    return `the Docker cloud account has the Claude sign-in ${CLAUDE_SECRET}, but this laptop has no record that DS9 stored it from your token. Store it again: ds9 claude store`;
+    return `${box.name} has the Claude sign-in ${CLAUDE_SECRET} attached, but this laptop has no record that DS9 stored it from your token. Store it again: ds9 claude store`;
   }
   if (!matches(record, token)) {
     return `the Claude sign-in DS9 stored in the Docker cloud account was made from another token, so it would be sent in place of yours. Store the token you have now: ds9 claude store`;
@@ -141,10 +151,10 @@ export function claudeSignIns(deps: SignInDeps): ClaudeSignIns {
       if (token === "") throw new Ds9Error("claude", "the Claude token is empty");
       const api = cloud();
       const all = await list(api, token);
-      const others = foreign(all);
-      if (others.length > 0) {
-        throw new Ds9Error("claude", `the Docker cloud account already has a Claude sign-in DS9 didn't store: ${others.map(s => s.displayName).join(", ")}. A sandbox would get it in place of yours. Remove it (sbx --cloud secret rm anthropic), then run ds9 claude store again`);
-      }
+      // Another Claude sign-in in the account, such as sbx's own login, is no reason to stop: DS9 attaches only its
+      // own, and the cloud refuses a sandbox with both (docs/spikes.md, "The secrets a cloud sandbox has attached").
+      // It is named in the report.
+      const others = foreign(all).map(s => s.displayName);
       const at = now();
       const input = claudeSecret(token, at);
       const existing = ours(all);
@@ -156,7 +166,7 @@ export function claudeSignIns(deps: SignInDeps): ClaudeSignIns {
       try { writeRecord(deps.home, token, storedAt, input.oauth.expiresAt, saved.updatedAt); } catch (e) {
         throw new Ds9Error("claude", `the Claude sign-in is stored, but the record in ${deps.home} could not be written (${said(e, token)}), so ds9 agent will refuse to run in the cloud. Fix the folder and run ds9 claude store again`);
       }
-      return { secret: CLAUDE_SECRET, replaced: existing !== undefined, storedAt, expiresAt: input.oauth.expiresAt, laptop: "environment" };
+      return { secret: CLAUDE_SECRET, replaced: existing !== undefined, storedAt, expiresAt: input.oauth.expiresAt, laptop: "environment", others };
     },
 
     async status(token) {
@@ -169,7 +179,7 @@ export function claudeSignIns(deps: SignInDeps): ClaudeSignIns {
           const stored = ours(all);
           const known = stored?.updatedAt !== undefined && record?.secretUpdatedAt !== undefined;
           cloudState = {
-            names: all.map(s => s.displayName), ds9: stored !== undefined,
+            names: all.map(s => s.displayName), ds9: stored !== undefined, others: foreign(all).map(s => s.displayName),
             ...(known ? { fromHere: !changedSince(record!, stored!) } : {}),
           };
         } catch (e) { cloudState = { error: said(e, token) }; }

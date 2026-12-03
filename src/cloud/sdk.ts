@@ -1,7 +1,7 @@
 import { ClientKits, pat, Sandboxes, type ClientCreateOptions, type KitLaunchOptions, type Sandbox } from "@docker/sandboxes";
 import { isSandboxGone, SandboxGone, TemplateGone } from "../errors.ts";
 import type { ExecResult } from "../types.ts";
-import type { CloudApi, CloudCreate, CloudSandbox, CloudSecret, OAuthSecretInput } from "./api.ts";
+import type { AttachedSecret, CloudApi, CloudCreate, CloudSandbox, CloudSecret, OAuthSecretInput } from "./api.ts";
 
 const MIB = 1024 * 1024;
 const RETRY = /precondition|conflict|hibernat|stopping/i;
@@ -101,6 +101,20 @@ export function secretRow(s: { name: string; displayName?: unknown; serviceType?
   const at = stamp(s.updatedAt);
   if (at !== undefined) row.updatedAt = at;
   return row;
+}
+
+// A sandbox's attached secrets, from its effectiveFeatures.storedSecrets.secrets: { secret: "secrets/…", serviceType,
+// type } each. The SDK's types leave the field out; a sandbox made with no secret has none (measured on 2026-12-03,
+// docs/spikes.md, "The secrets a cloud sandbox has attached").
+export function attachedRows(features: unknown): AttachedSecret[] {
+  const rows = (features as { storedSecrets?: { secrets?: unknown } } | null | undefined)?.storedSecrets?.secrets;
+  if (!Array.isArray(rows)) return [];
+  const out: AttachedSecret[] = [];
+  for (const r of rows as { secret?: unknown; serviceType?: unknown }[]) {
+    if (typeof r?.secret !== "string" || r.secret === "") continue;
+    out.push(typeof r.serviceType === "string" && r.serviceType !== "" ? { id: r.secret, serviceType: r.serviceType } : { id: r.secret });
+  }
+  return out;
 }
 
 // The API reports the effective mode as "denyAll" even for an open sandbox: the account's Open default shows up
@@ -330,6 +344,11 @@ export function sdkApiOn(client: Sandboxes): CloudApi {
       const out: CloudSecret[] = [];
       for await (const s of client.secrets.all()) out.push(secretRow(s));
       return out;
+    },
+
+    // Got afresh: a kept object may predate a change to the sandbox.
+    async attachedSecrets(id) {
+      return attachedRows((await fresh(id)).effectiveFeatures);
     },
 
     saveSecret: (input, id) => saveSecretWith(client.secrets, input, id),

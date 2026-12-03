@@ -55,10 +55,12 @@ export interface KitTemplates {
 }
 
 // The Claude sign-in DS9 stores in the Docker cloud account for T3 threads (src/signin.ts, ds9 claude).
-export interface StoreReport { secret: string; replaced: boolean; storedAt: string; expiresAt: string; laptop: "environment" }
+// others: the account's Claude sign-ins DS9 didn't store, such as sbx's own login. DS9 never attaches them.
+export interface StoreReport { secret: string; replaced: boolean; storedAt: string; expiresAt: string; laptop: "environment"; others: string[] }
 export interface SignInStatus {
-  // names: the account's Claude sign-ins. fromHere: DS9's is the one this laptop stored, when both times are known.
-  cloud: { names: string[]; ds9: boolean; fromHere?: boolean } | { error: string } | { none: "no Docker token" };
+  // names: the account's Claude sign-ins; others: those DS9 didn't store. fromHere: DS9's is the one this laptop stored,
+  // when both times are known.
+  cloud: { names: string[]; ds9: boolean; others: string[]; fromHere?: boolean } | { error: string } | { none: "no Docker token" };
   record?: { storedAt: string; expiresAt: string };
   token: "matches" | "differs" | "none"; // the token DS9 finds now, against the record
   laptop: { way: "environment"; sbxSignIn: boolean };

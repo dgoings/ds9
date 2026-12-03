@@ -3866,3 +3866,45 @@ app's scanner.
 and no Let's Encrypt limit. iOS is still unchecked (App Transport Security
 blocks plain HTTP in apps unless allowed, and its local-network exemption
 doesn't cover `.ts.net` names); `ds9 pair` stays on HTTPS until it is.
+
+## The secrets a cloud sandbox has attached (2026-12-03)
+
+Story DS9-01M8YZSNJFZPD6SAYAZ7SQ25Z0. `@docker/sandboxes` 0.53.0.
+
+**Why:** the `sbx` login spike (branch `ds9/sbx-login`, "sbx's own Claude
+login") found that a Claude sign-in stored in the account reaches only a
+sandbox it is attached to. `sbx`'s own login, `docker-sbx:anthropic`, is
+attached only with `--secret docker-sbx:anthropic`, and the cloud refuses a
+sandbox with it and `ds9-claude` both attached (`failedPrecondition`). Yet
+`ds9 agent --cloud` refused every cloud sandbox while it was stored, since
+the check listed the account's secrets. The check should read the
+sandbox's.
+
+**Check:** two cloud sandboxes, `--ttl 1h`, removed by name:
+`ds9-live-cr-pa` made with no secret, `ds9-live-cr-pb` made with
+`--secret ds9-claude`. Each read back through the SDK, by list and by get.
+Environment values were not printed.
+
+**Result:** the attached secrets are in `effectiveFeatures.storedSecrets`,
+which the SDK's types leave out:
+
+```json
+{"secrets":[{"secret":"secrets/28bf…","secretUid":"28bf…","serviceType":"anthropic","type":"oauthRefresh"}]}
+```
+
+`secret` is the id the account's secret list gives (`name` there), so it
+names the secret. A sandbox with no secret has no `storedSecrets` at all.
+List rows and a get both have it. Nothing else differs that names a secret:
+`core.environment` held only `IS_SANDBOX` in both. The claude kit's
+`kitLock` lists `credentialServices: ["anthropic"]` only for pb, and its
+`kitFieldOutcomes` report the OAuth fields `credentialUnavailable` only for
+pa; neither names the secret.
+
+**What DS9 does with it:** `ds9 agent` in the cloud reads the sandbox's
+attached secrets (`CloudApi.attachedSecrets`, a fresh get). No Claude
+sign-in attached: it runs with the token. `ds9-claude` attached: the
+record, token and changed-since checks, as before. Any other Claude sign-in
+attached: it refuses, and says to use a sandbox made without it.
+`ds9 claude store` no longer refuses when the account holds another Claude
+sign-in; it names it.
+
