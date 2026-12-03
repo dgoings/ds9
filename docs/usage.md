@@ -32,6 +32,9 @@ sandbox. `--upload` copies one in.
 - Run T3 Code in a sandbox, linked to the T3 Code on the laptop, and pair a
   phone with it (`ds9 create --t3`, `ds9 link`, `ds9 pair`). Its threads run
   Claude: see "Claude in T3 threads".
+- Run sandbox work as a T3 thread you can watch: from a T3 thread with
+  `delegate_task`, or from a terminal with `ds9 thread`. See "Sandbox work
+  as a T3 thread".
 - Make a cloud sandbox with kits, `--tailnet` or `--t3`, and build the kits
   into a template once (`ds9 kit build --push`). See "Kits in the cloud".
 
@@ -270,6 +273,56 @@ still the one this laptop stored (`"fromHere"` in `--json`), and whether
 `sbx` on the laptop holds a sign-in. `ds9 claude rm` removes `ds9-claude`
 and the record, and nothing else. Without the cloud set up it fails and
 keeps the record.
+
+## Sandbox work as a T3 thread
+
+A T3 sandbox runs its own T3 server, so work in it can be a T3 thread. You
+can watch each step live and write in its chat. `ds9 agent` leaves nothing
+to watch; use it for work nobody watches, or for a caller outside T3.
+
+**From a T3 thread on the laptop.** Make the sandbox and keep the two ids:
+
+```fish
+ds9 create --t3 --repo owner/name --json
+ds9 create --cloud --t3 --secret github --repo owner/name --json
+```
+
+The output has `environmentId` and `projectId` beside `url`. `ds9 link
+<box> --json` prints them again. The calling thread then starts the work
+with `delegate_task`, `target: {environmentId, projectId}`, and a model
+(name one: the sandbox's project has no default). The thread runs in the
+sandbox. The result's `remoteChild.threadId` is its id; `childThreadId` is
+null. The calling thread gets a sub-agent card
+with the status, a link that opens the sandbox's thread, and the reply when
+it ends. `t3_thread_send` to that thread sends a follow-up, and
+`t3_thread_read` with the `environmentId` reads it. Dylan checked this on
+2026-12-03: he opened the card's link, watched the steps, and wrote in the
+thread's chat.
+
+The laptop's T3 server doesn't list a sandbox's threads in its own thread
+list. The card in the calling thread is the way in.
+
+**From a terminal.** `ds9 thread <box> "<prompt>"` starts a thread with the
+sandbox's own T3 CLI, prints its id and its link, and returns. `ds9 thread
+status` reads it, and `ds9 thread send` sends a follow-up. See `ds9 thread`.
+The laptop's own `t3 thread start` can't do this: it has no flag for a
+linked environment.
+
+**The record.** Removing a sandbox removes its T3 server, and the threads in
+it. DS9 keeps no copy. What stays:
+
+- From a T3 thread: the calling thread keeps the sub-agent card and the
+  final reply. So `ds9 rm` loses only the sandbox's copy of the steps. Put
+  the result in the calling thread's own reply before the removal.
+- From a terminal: what `ds9 thread status` or `--wait` printed. Read the
+  result before `ds9 rm`.
+
+`ds9 rm` of a T3 sandbox also unlinks it from the laptop's T3 Code.
+
+**In the cloud** the thread goes on with the laptop closed: the T3 server is
+in the sandbox, and Claude signs in through Docker's proxy (see "Claude in
+T3 threads"). A laptop sandbox stops when the laptop sleeps, and its thread
+with it.
 
 ## The GitHub secret
 
@@ -1348,6 +1401,51 @@ where `qr` is the QR as text.
 The sandbox must be running, and made with `--t3`, as for `ds9 link`. On the
 laptop, a T3 server without the Claude token is a warning (`"warnings"` in
 `--json`); `ds9 pair` changes nothing in the server.
+
+### `ds9 thread <box> "<prompt>"`
+
+```fish
+ds9 thread ds9-hello-world-k3x9q "Run the tests and report"
+ds9 thread ds9-hello-world-k3x9q --cloud --model claude-haiku-5-5 --wait -- "-v is broken"
+ds9 thread status ds9-hello-world-k3x9q mcp:2d29…
+ds9 thread send ds9-hello-world-k3x9q mcp:2d29… "Now fix it" --wait
+```
+
+Starts a T3 thread in a T3 sandbox, from a plain terminal. It runs
+`t3 thread start` in the sandbox, in the project of `/home/agent/workspace`,
+on Claude. Flags: `--model` (default `claude-opus-5-5`; the sandbox's
+project has no default model, so DS9 names one), `--effort`, `--title`, and
+`--wait`. A prompt that starts with `-` goes after `--`.
+
+Without `--wait` it returns as soon as the thread starts:
+
+```
+Started thread mcp:2d29… in ds9-hello-world-k3x9q.
+Open it: https://app.t3.codes/threads/<environmentId>/mcp%3A2d29…
+Read it: ds9 thread status ds9-hello-world-k3x9q mcp:2d29… --local
+```
+
+The link is the one the sandbox's T3 gives the thread. Whether the T3 Code
+app opens it was not checked. With `--json`:
+`{"thread":"mcp:…","box":"…","where":"local","run":"run:…","link":"https://…"}`.
+If the link can't be read, the start still counts, and a warning says so.
+
+With `--wait` it waits for the reply and prints it. It exits 1 when the run
+failed, and 2 when the agent waits for an answer, as T3 does. `--json` adds
+`status`, `reply` and `error`.
+
+`ds9 thread send <box> <thread> "<message>"` sends a follow-up. A busy
+thread gets it as its next turn. It takes `--wait`.
+
+`ds9 thread status <box> <thread>` prints the status, the link, and the
+last reply when the last message is the agent's. With `--json`:
+`{"box":"…","where":"…","thread":"…","title":"…","status":"completed","link":"…","reply":"…"}`.
+
+A sandbox without T3 is refused with `<box> has no T3 server. Make one with
+ds9 create --t3`. A sandbox without a checkout has no project, and T3
+refuses the start with its own message. A thread started this way runs in
+full access. The laptop's T3 server doesn't list it; read it with
+`ds9 thread status`, or open its link.
 
 ### `ds9 kit build --push`
 

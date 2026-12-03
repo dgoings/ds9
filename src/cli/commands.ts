@@ -17,6 +17,7 @@ import { checkServerToken, giveServerToken, projectOf } from "../t3/layer.ts";
 import { T3, t3Cli } from "../t3/t3.ts";
 import { encode, render } from "../t3/qr.ts";
 import { parseDuration } from "../units.ts";
+import { sendThread, startThread, threadState, type ThreadRun, type ThreadStartOptions } from "../thread.ts";
 import { claudeToken } from "./credentials.ts";
 import type { Io } from "./main.ts";
 import { boxTable, entryList, errorJson, lineBreak, moved, refusedLine, removed, runTable, stoppedLine, sweepJobText, sweepText, TRUNCATED, warningLine } from "./output.ts";
@@ -727,6 +728,74 @@ const pairCommand: Command = {
   },
 };
 
+// A T3 thread in the sandbox, from a plain terminal. A T3 thread on the laptop starts one with delegate_task instead.
+export const THREAD_PROMPT_AFTER = 'ds9 thread <box> [flags] -- "<prompt>"';
+const threadStatusCommand = (name: string, thread: string, w: Where): string => `ds9 thread status ${name} ${thread} ${sideFlag(w)}`;
+function threadText(name: string, r: { thread: string; status?: string; link?: string; reply?: string }, started: boolean, w: Where): string {
+  const head = started && r.status === undefined ? `Started thread ${r.thread} in ${name}.\n` : `Thread ${r.thread} in ${name}: ${r.status ?? "sent"}.\n`;
+  const open = r.link === undefined ? "" : `Open it: ${r.link}\n`;
+  const read = r.status === undefined ? `Read it: ${threadStatusCommand(name, r.thread, w)}\n` : "";
+  return head + open + read + (r.reply === undefined ? "" : `\n${r.reply}\n`);
+}
+// The one message: the last positional, or the one argument after --, never both.
+function oneMessage(positionals: string[], rest: string[] | undefined): string | undefined {
+  if (rest === undefined) return positionals.length === 1 ? positionals[0] : undefined;
+  return positionals.length === 0 && rest.length === 1 ? rest[0] : undefined;
+}
+const thread: Command = {
+  options: { ...side, model: { type: "string" }, effort: { type: "string" }, title: { type: "string" }, wait: { type: "boolean" }, ...json },
+  plan: p => {
+    const [first, ...args] = p.positionals;
+    const v = p.values;
+    const w = where(v);
+    if (first === "status" || first === "send") {
+      if (p.rest !== undefined && first === "status") throw new UsageError("thread status takes no --");
+      const [name, id, ...more] = args;
+      const message = first === "send" ? oneMessage(more, p.rest) : undefined;
+      if (name === undefined || id === undefined || (first === "status" ? more.length > 0 : message === undefined)) {
+        throw new UsageError(first === "status" ? "give a sandbox name and a thread: ds9 thread status <box> <thread>" : 'give a sandbox name, a thread and one message: ds9 thread send <box> <thread> "<message>"');
+      }
+      for (const k of ["model", "effort", "title", ...(first === "status" ? ["wait"] : [])]) if (v[k] !== undefined) throw new UsageError(`--${k} is for ${k === "wait" ? "start or send" : "a new thread"}`);
+      return async ds9 => {
+        const b = await ds9.get(name, w);
+        if (first === "status") {
+          const s = await threadState(b, id);
+          out(p.io, v, { box: name, where: b.info.where, ...s }, threadText(name, s, false, b.info.where));
+          warn(p.io, v, b.warnings);
+          return 0;
+        }
+        const r = await sendThread(b, id, message!, { wait: flag(v, "wait") });
+        return printRun(p, name, b.info.where, r, b.warnings, false);
+      };
+    }
+    const prompt = oneMessage(args, p.rest);
+    if (first === undefined || prompt === undefined) throw new UsageError('give a sandbox name and one prompt: ds9 thread <box> "<prompt>"');
+    const o: ThreadStartOptions = { prompt, wait: flag(v, "wait") };
+    const model = str(v, "model"); if (model !== undefined) o.model = model;
+    const effort = str(v, "effort"); if (effort !== undefined) o.effort = effort;
+    const title = str(v, "title"); if (title !== undefined) o.title = title;
+    return async ds9 => {
+      const b = await ds9.get(first, w);
+      const r = await startThread(b, o);
+      // The link names the sandbox's T3 environment; T3 prints it only in a read.
+      const warnings = [...b.warnings];
+      let link: string | undefined;
+      try { link = (await threadState(b, r.thread)).link; } catch (e) {
+        warnings.push(`couldn't read the link of thread ${r.thread}: ${e instanceof Error ? e.message : String(e)}`);
+      }
+      return printRun(p, first, b.info.where, { ...r, ...(link === undefined ? {} : { link }) }, warnings, true);
+    };
+  },
+};
+function printRun(p: Parsed, name: string, w: Where, r: ThreadRun & { link?: string }, warnings: string[], started: boolean): number {
+  const { exitCode, error, thread: id, ...rest } = r;
+  out(p.io, p.values, { thread: id, box: name, where: w, ...rest, ...(error === undefined ? {} : { error }), ...(warnings.length > 0 ? { warnings } : {}) },
+    threadText(name, r, started, w));
+  if (!flag(p.values, "json") && error !== undefined) p.io.stderr(`ds9 thread: ${error}\n`);
+  warn(p.io, p.values, warnings);
+  return exitCode;
+}
+
 // The Claude sign-in DS9 stores in the Docker cloud account for T3 threads. See src/signin.ts.
 const day = (iso: string): string => iso.slice(0, 10);
 const claude: Command = {
@@ -775,4 +844,4 @@ const claude: Command = {
   },
 };
 
-export const commands: Record<string, Command> = { claude, create, kit, run, exec, runs, logs, kill, ls, stop, start, rm, net, agent, move, sweep, serve, link: linkCommand, pair: pairCommand };
+export const commands: Record<string, Command> = { claude, create, kit, run, exec, runs, logs, kill, ls, stop, start, rm, net, agent, move, sweep, serve, link: linkCommand, pair: pairCommand, thread };

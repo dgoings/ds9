@@ -7,7 +7,7 @@ import { spawnRunner, type Runner } from "../proc.ts";
 import type { TailscaleCredentials } from "../tailnet/api.ts";
 import { tailscaleCredentials } from "../tailnet/credentials.ts";
 import { t3Cli } from "../t3/t3.ts";
-import { commands, PROMPT_AFTER, UsageError, type Values } from "./commands.ts";
+import { commands, PROMPT_AFTER, THREAD_PROMPT_AFTER, UsageError, type Values } from "./commands.ts";
 import { claudeToken, dockerCredentials } from "./credentials.ts";
 import { timed } from "../timing.ts";
 import { errorJson, USAGE } from "./output.ts";
@@ -58,7 +58,7 @@ export async function main(argv: string[], io: Io): Promise<number> {
   } catch (e) {
     if (e instanceof UsageError) return usage(e.message);
     const code = (e as { code?: string }).code ?? "";
-    if (e instanceof TypeError && /^ERR_PARSE_ARGS/.test(code)) return usage(name === "agent" && code === "ERR_PARSE_ARGS_UNKNOWN_OPTION" ? promptHint(e.message) : e.message);
+    if (e instanceof TypeError && /^ERR_PARSE_ARGS/.test(code)) return usage((name === "agent" || name === "thread") && code === "ERR_PARSE_ARGS_UNKNOWN_OPTION" ? promptHint(e.message, name === "agent" ? PROMPT_AFTER : THREAD_PROMPT_AFTER) : e.message);
     const message = e instanceof Error ? e.message : String(e);
     if (e instanceof Ds9Error && e.step === "interrupted") {
       if (values.json === true) io.stdout(errorJson(e));
@@ -75,11 +75,11 @@ export async function main(argv: string[], io: Io): Promise<number> {
   }
 }
 
-// An unknown flag to agent may be a prompt that starts with "-". The parser's own advice quotes only part of such a prompt, so
+// An unknown flag to agent or thread may be a prompt that starts with "-". The parser's own advice quotes only part of such a prompt, so
 // its first sentence is kept and the advice is ours.
-function promptHint(message: string): string {
+function promptHint(message: string, after: string): string {
   const unknown = /^(Unknown option '.*?')\. To specify/s.exec(message);
-  return `${unknown === null ? message.replace(/[.\s]+$/, "") : unknown[1]}. A prompt that starts with "-" goes after --: ${PROMPT_AFTER}`;
+  return `${unknown === null ? message.replace(/[.\s]+$/, "") : unknown[1]}. A prompt that starts with "-" goes after --: ${after}`;
 }
 
 // Commands that make a sandbox, and the one that follows a run: an interrupt between the create and the end can leave
