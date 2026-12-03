@@ -239,6 +239,10 @@ export class CloudBackend implements Backend {
         if (isSandboxGone(e)) throw e;
         return [id, { error: e }];
       }
+    }).catch((e: unknown) => {
+      // Gone even after a fresh lookup: say so as this step, as every other method does.
+      if (isSandboxGone(e)) throw new Ds9Error("allow", `can't read ${name}'s network rules (${message(e)}), so nothing was changed`, { cause: e });
+      throw e;
     });
     let inForce: string[] | undefined;
     if ("hosts" in read) inForce = read.hosts;
