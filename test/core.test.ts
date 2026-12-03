@@ -336,7 +336,7 @@ test("createDs9 lets a cloud agent run go on with the sign-in DS9 stored from th
     const api = new FakeCloudApi();
     api.secretList = [{ id: "secrets/s1", displayName: "ds9-claude", serviceType: "anthropic" }];
     const ds9 = createDs9({ runner: new FakeRunner().run, cloudApi: api, home });
-    const box = await ds9.create({ where: "cloud", name: "ds9-a" });
+    const box = await ds9.create({ where: "cloud", name: "ds9-a", secrets: ["ds9-claude"] });
     await assert.rejects(box.agent({ prompt: "p", token: "tok-secret" }), (e: Ds9Error) => e.step === "agent" && /ds9 claude store/.test(e.message) && !e.message.includes("tok-secret"));
     assert.equal(api.calls.some(c => c[0] === "spawn"), false);
     await ds9.claude!.store("tok-secret");
@@ -344,6 +344,22 @@ test("createDs9 lets a cloud agent run go on with the sign-in DS9 stored from th
     await box.agent({ prompt: "p", token: "tok-secret" });
     assert.ok(api.calls.some(c => c[0] === "spawn"));
     await assert.rejects(box.agent({ prompt: "p", token: "tok-new" }), /another token/);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+test("createDs9 lets a cloud agent run go on in a plain sandbox while sbx's own login is stored, and refuses one made with it", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ds9-core-signin-"));
+  try {
+    const api = new FakeCloudApi();
+    api.secretList = [{ id: "secrets/x", displayName: "docker-sbx:anthropic", serviceType: "anthropic" }];
+    api.runAnswer = { stdout: "running" };
+    const ds9 = createDs9({ runner: new FakeRunner().run, cloudApi: api, home });
+    const plain = await ds9.create({ where: "cloud", name: "ds9-a" });
+    await plain.agent({ prompt: "p", token: "tok-secret" });
+    assert.ok(api.calls.some(c => c[0] === "spawn"));
+    api.calls.length = 0;
+    const withIt = await ds9.create({ where: "cloud", name: "ds9-b", secrets: ["docker-sbx:anthropic"] });
+    await assert.rejects(withIt.agent({ prompt: "p", token: "tok-secret" }), (e: Ds9Error) => e.step === "agent" && /ds9-b has a Claude sign-in DS9 didn't store attached \(docker-sbx:anthropic\)/.test(e.message));
+    assert.equal(api.calls.some(c => c[0] === "spawn"), false);
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 test("a Box gets the sign-in check from Deps", async () => {

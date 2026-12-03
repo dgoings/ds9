@@ -40,6 +40,7 @@ export interface Backend {
   rules(name: string): Promise<Rules | undefined>; // undefined: this side can't read them now. Any other failure rejects.
   restore(name: string, rules: Rules): Promise<void>; // makes the rules hold on a sandbox that has just arrived
   secretNames?(): Promise<string[]>; // cloud only: the display names and service types of the account's stored secrets, each once
+  secrets?(): Promise<{ displayName: string; serviceType?: string }[]>; // cloud only: the account's stored secrets
   // laptop only: denies the tailnet through Docker's proxy to each named sandbox whose rules lack it (src/local/tailnet-deny.ts)
   closeTailnet?(names: string[], opts?: { dryRun?: boolean }): Promise<{ closed: string[]; failed: [name: string, reason: string][] }>;
   forget?(name: string): void; // cloud only: drop the id remembered for this name, as after sbx moved the sandbox behind this backend's back
@@ -55,10 +56,13 @@ export interface KitTemplates {
 }
 
 // The Claude sign-in DS9 stores in the Docker cloud account for T3 threads (src/signin.ts, ds9 claude).
-export interface StoreReport { secret: string; replaced: boolean; storedAt: string; expiresAt: string; laptop: "environment" }
+// others: the account's Claude sign-ins DS9 didn't store, such as sbx's own login. DS9 never attaches them at create; a
+// sandbox moved to the cloud may take them (not measured).
+export interface StoreReport { secret: string; replaced: boolean; storedAt: string; expiresAt: string; laptop: "environment"; others: string[] }
 export interface SignInStatus {
-  // names: the account's Claude sign-ins. fromHere: DS9's is the one this laptop stored, when both times are known.
-  cloud: { names: string[]; ds9: boolean; fromHere?: boolean } | { error: string } | { none: "no Docker token" };
+  // names: the account's Claude sign-ins; others: those DS9 didn't store. fromHere: DS9's is the one this laptop stored,
+  // when both times are known.
+  cloud: { names: string[]; ds9: boolean; others: string[]; fromHere?: boolean } | { error: string } | { none: "no Docker token" };
   record?: { storedAt: string; expiresAt: string };
   token: "matches" | "differs" | "none"; // the token DS9 finds now, against the record
   laptop: { way: "environment"; sbxSignIn: boolean };

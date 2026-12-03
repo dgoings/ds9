@@ -97,7 +97,7 @@ export function createDs9(options: Ds9Options = {}): Ds9 {
     project: findProject,
     saveAllow,
     gitIdentity: () => machineGitIdentity(runner),
-    claudeSignIn: (where, token) => signInRefusal(signIn, where, token),
+    claudeSignIn: (where, token, box) => signInRefusal(signIn, where, token, box),
     kitPath: (dir, entry) => resolve(dir, entry),
     repoProject: (repo, ref, opts) => repoProject({ runner, home }, repo, ref, opts),
     snapshot: dir => snapshot(dir, runner),

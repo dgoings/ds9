@@ -25,3 +25,18 @@ test("remove waits until the sandbox is gone, unless told not to wait", async ()
   await sdkApi(DOCKER, asked.client).remove("sb-2", { wait: false });
   assert.deepEqual(asked.calls, ["delete sb-2"]);
 });
+
+test("attachedSecrets reads the sandbox afresh and gives its attached secrets", async () => {
+  const got: string[] = [];
+  const fake = {
+    get: async (id: string) => {
+      got.push(id);
+      return { status: "running", resource: { effectiveFeatures: { storedSecrets: { secrets: [{ secret: "secrets/s1", serviceType: "anthropic", type: "oauthRefresh" }] } }, kitLock: { kits: [{ surface: { credentialServices: ["anthropic"] } }] } } };
+    },
+  };
+  const api = sdkApi(DOCKER, fake as unknown as Sandboxes);
+  const want = { secrets: [{ id: "secrets/s1", serviceType: "anthropic" }], kitServices: ["anthropic"] };
+  assert.deepEqual(await api.attachedSecrets("sb-1"), want);
+  assert.deepEqual(await api.attachedSecrets("sb-1"), want);
+  assert.deepEqual(got, ["sb-1", "sb-1"]);
+});

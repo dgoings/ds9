@@ -1501,7 +1501,7 @@ test("claude status and claude rm", async () => {
   const before = c.out().length;
   assert.equal(await main(["claude", "status", "--json"], c.io), 0);
   const s = JSON.parse(c.out().slice(before));
-  assert.deepEqual(s.cloud, { names: ["ds9-claude"], ds9: true, fromHere: true });
+  assert.deepEqual(s.cloud, { names: ["ds9-claude"], ds9: true, others: [], fromHere: true });
   assert.equal(s.token, "matches");
   assert.equal(s.laptop.way, "environment");
   const mid = c.out().length;
@@ -1511,6 +1511,25 @@ test("claude status and claude rm", async () => {
   const end = c.out().length;
   assert.equal(await main(["claude", "rm", "--json"], c.io), 0);
   assert.deepEqual(JSON.parse(c.out().slice(end)), { removed: ["ds9-claude"], record: true });
+  assert.equal(c.leaks(), false);
+  rmSync(c.home, { recursive: true, force: true });
+});
+
+test("claude store and status name a Claude sign-in DS9 didn't store, and say what may attach it", async () => {
+  const c = claudeIo();
+  c.api.secretList = [{ id: "secrets/x", displayName: "docker-sbx:anthropic", serviceType: "anthropic" }];
+  assert.equal(await main(["claude", "store"], c.io), 0);
+  const stored = c.out();
+  assert.match(stored, /Stored the Claude sign-in ds9-claude/);
+  assert.match(stored, /Not stored by DS9: docker-sbx:anthropic\. DS9 never attaches one at create, but a sandbox moved to the cloud may take it \(not measured\)\. ds9 agent won't run in a sandbox that has it attached\./);
+  const mid = c.out().length;
+  assert.equal(await main(["claude", "status"], c.io), 0);
+  const status = c.out().slice(mid);
+  assert.match(status, /Cloud: docker-sbx:anthropic, ds9-claude\./);
+  assert.match(status, /Not stored by DS9: docker-sbx:anthropic\. DS9 never attaches one at create/);
+  const end = c.out().length;
+  assert.equal(await main(["claude", "store", "--json"], c.io), 0);
+  assert.deepEqual(JSON.parse(c.out().slice(end)).others, ["docker-sbx:anthropic"]);
   assert.equal(c.leaks(), false);
   rmSync(c.home, { recursive: true, force: true });
 });

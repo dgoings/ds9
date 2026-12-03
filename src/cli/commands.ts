@@ -18,6 +18,7 @@ import { T3, t3Cli } from "../t3/t3.ts";
 import { encode, render } from "../t3/qr.ts";
 import { parseDuration } from "../units.ts";
 import { sendThread, startThread, threadState, type ThreadRun, type ThreadStartOptions } from "../thread.ts";
+import { CLAUDE_SECRET } from "../signin.ts";
 import { claudeToken } from "./credentials.ts";
 import type { Io } from "./main.ts";
 import { boxTable, entryList, errorJson, lineBreak, moved, refusedLine, removed, runTable, stoppedLine, sweepJobText, sweepText, TRUNCATED, warningLine } from "./output.ts";
@@ -804,6 +805,10 @@ function printRun(p: Parsed, name: string, w: Where, r: ThreadRun & { link?: str
 
 // The Claude sign-in DS9 stores in the Docker cloud account for T3 threads. See src/signin.ts.
 const day = (iso: string): string => iso.slice(0, 10);
+// The account's Claude sign-ins DS9 didn't store, such as sbx's own login, and what may attach them (docs/spikes.md,
+// "The secrets a cloud sandbox has attached"). Empty when there are none.
+const notDs9 = (others: string[]): string => others.length === 0 ? ""
+  : `Not stored by DS9: ${others.join(", ")}. DS9 never attaches one at create, but a sandbox moved to the cloud may take it (not measured). ds9 agent won't run in a sandbox that has it attached.\n`;
 const claude: Command = {
   options: json,
   plan: p => {
@@ -824,7 +829,8 @@ const claude: Command = {
         out(p.io, p.values, r,
           `Stored the Claude sign-in ${r.secret} in the Docker cloud account${r.replaced ? ", in place of the one DS9 stored before" : ""}. `
           + `It lasts until ${day(r.expiresAt)}: store the token again when you renew it.\n`
-          + "Cloud T3 sandboxes made from now on use it. On the laptop, T3 threads get the token in the T3 server's environment.\n");
+          + "Cloud T3 sandboxes made from now on use it. On the laptop, T3 threads get the token in the T3 server's environment.\n"
+          + notDs9(r.others));
         return 0;
       };
     }
@@ -832,12 +838,12 @@ const claude: Command = {
       return async ds9 => {
         const s = await signIns(ds9).status(await token());
         const cloudLine = "names" in s.cloud
-          ? (s.cloud.names.length === 0 ? "Cloud: no Claude sign-in stored." : `Cloud: ${s.cloud.names.join(", ")}${s.cloud.ds9 ? "" : " (not stored by DS9)"}${s.cloud.fromHere === false ? " (changed after this laptop stored it: run ds9 claude store)" : ""}.`)
+          ? (s.cloud.names.length === 0 ? "Cloud: no Claude sign-in stored." : `Cloud: ${s.cloud.names.join(", ")}${s.cloud.fromHere === false ? ` (${CLAUDE_SECRET} changed after this laptop stored it: run ds9 claude store)` : ""}.`)
           : "error" in s.cloud ? `Cloud: can't tell (${s.cloud.error}).` : "Cloud: not set up (no Docker token).";
         const recordLine = s.record === undefined ? "Record: DS9 has stored none from this laptop."
           : `Record: stored ${day(s.record.storedAt)}, lasts until ${day(s.record.expiresAt)}. Your token ${s.token === "matches" ? "matches it" : s.token === "differs" ? "differs: run ds9 claude store" : "was not found"}.`;
         const laptopLine = `Laptop: T3 threads get the token in the T3 server's environment.${s.laptop.sbxSignIn ? " sbx has a stored Claude sign-in, which DS9 refuses: sbx secret rm anthropic" : ""}`;
-        out(p.io, p.values, s, `${cloudLine}\n${recordLine}\n${laptopLine}\n`);
+        out(p.io, p.values, s, `${cloudLine}\n${"names" in s.cloud ? notDs9(s.cloud.others) : ""}${recordLine}\n${laptopLine}\n`);
         return 0;
       };
     }
