@@ -3857,8 +3857,8 @@ sandbox, `t3 pair --label phone-android --ttl 10m`; the pairing URL
 `http://<name>.<tailnet>.ts.net/pair#token=…` was shown to Dylan as a QR and
 never printed. Tailscale on, on the phone; the T3 app's **Scan QR code**.
 
-**Result: it works.** The Android T3 app paired over plain HTTP and worked
-with the sandbox. Scanning the same QR with the phone's camera app opens the
+**Result: it works.** The Android T3 app paired over plain HTTP, and a
+thread started from the phone ran in the sandbox and replied. Scanning the same QR with the phone's camera app opens the
 pairing page in the browser instead, which is not the app's flow; use the
 app's scanner.
 
