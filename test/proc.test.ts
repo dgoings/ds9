@@ -19,6 +19,19 @@ test("a timeout is code 124", async () => {
   const r = await spawnRunner(["node", "-e", "setTimeout(() => {}, 10000)"], { timeoutMs: 200 });
   assert.equal(r.code, 124); assert.match(r.stderr, /timed out after/);
 });
+// T3's list prints its answer, then can stay up for seconds on a connection to a peer that doesn't answer.
+test("doneWhen returns once the output is complete, and stops the command", async () => {
+  const start = Date.now();
+  const r = await spawnRunner(["node", "-e", "process.stdout.write('[1,'); setTimeout(() => process.stdout.write('2]'), 100); setTimeout(() => process.stdout.write(' late'), 5000)"], {
+    doneWhen: out => out.endsWith("]"),
+  });
+  assert.deepEqual(r, { code: 0, stdout: "[1,2]", stderr: "" });
+  assert.ok(Date.now() - start < 3000, `took ${Date.now() - start} ms`);
+});
+test("without complete output, doneWhen waits for the exit as before", async () => {
+  const r = await spawnRunner(["node", "-e", "process.stdout.write('[1,'); process.exit(2)"], { doneWhen: out => out.endsWith("]") });
+  assert.deepEqual(r, { code: 2, stdout: "[1,", stderr: "" });
+});
 test("a missing program is a Ds9Error, not a crash", async () => {
   await assert.rejects(spawnRunner(["ds9-no-such-program"]), (e: Ds9Error) => e.step === "spawn");
 });

@@ -78,6 +78,26 @@ test("environments parses the fixture", async () => {
   assert.deepEqual(all[0], { environmentId: "bf2cbac3-b606-4538-a047-437b69690d71", urls: ["https://ds9-sp1-local.tailxxxxxx.ts.net"], expiresAt: "2026-12-01T22:37:39.229Z", status: "reachable" });
 });
 
+// T3 0.1.13 prints the list within about 3 s, then stays up until a connection to a link that doesn't answer gives up,
+// about 10 s from its start. So the list is read once it is whole, with a bound on the whole wait.
+test("environments takes the list once it is whole, and bounds the wait", async () => {
+  const r = new FakeRunner([[[CLI], { stdout: "[]" }]]);
+  await new T3(r.run, CLI).environments();
+  const opts = r.calls[0]!.opts!;
+  assert.equal(typeof opts.timeoutMs, "number");
+  const done = opts.doneWhen!;
+  assert.equal(done(fixture), true);
+  assert.equal(done("[]\n"), true);
+  assert.equal(done(fixture.slice(0, -10)), false);
+  assert.equal(done(""), false);
+  assert.equal(done("{}"), false);
+});
+
+test("a list that times out says so", async () => {
+  const r = new FakeRunner([[[CLI], { code: 124, stderr: "timed out after 15s" }]]);
+  await assert.rejects(new T3(r.run, CLI).environments(), (e: Ds9Error) => e.step === "t3" && /exited 124: timed out/.test(e.message));
+});
+
 test("environments leaves out missing fields and skips entries with no id", async () => {
   const r = new FakeRunner([[[CLI], { stdout: JSON.stringify([{ environmentId: "e1", urls: [] }, { urls: ["x"] }, "junk"]) }]]);
   assert.deepEqual(await new T3(r.run, CLI).environments(), [{ environmentId: "e1", urls: [] }]);

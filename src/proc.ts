@@ -1,7 +1,9 @@
 import { spawn } from "node:child_process";
 import { Ds9Error } from "./errors.ts";
 
-export interface ProcOptions { input?: string | Uint8Array; cwd?: string; env?: Record<string, string>; timeoutMs?: number }
+// `doneWhen`: the command has said all it has to once its stdout so far passes. It is then taken as done with code 0, and
+// stopped (SIGTERM): for a command that answers, then stays up waiting on something else.
+export interface ProcOptions { input?: string | Uint8Array; cwd?: string; env?: Record<string, string>; timeoutMs?: number; doneWhen?: (stdout: string) => boolean }
 export interface RunResult { code: number; stdout: string; stderr: string }
 export type Runner = (argv: string[], opts?: ProcOptions) => Promise<RunResult>;
 
@@ -20,7 +22,17 @@ export const spawnRunner: Runner = (argv, opts = {}) =>
     if (opts.timeoutMs !== undefined) {
       timer = setTimeout(() => { timedOut = true; child.kill("SIGKILL"); }, opts.timeoutMs);
     }
-    child.stdout.on("data", (d: Buffer) => out.push(d));
+    let done = false;
+    child.stdout.on("data", (d: Buffer) => {
+      out.push(d);
+      if (done || opts.doneWhen === undefined) return;
+      const stdout = Buffer.concat(out).toString("utf8");
+      if (!opts.doneWhen(stdout)) return;
+      done = true;
+      clearTimeout(timer);
+      child.kill("SIGTERM");
+      resolve({ code: 0, stdout, stderr: Buffer.concat(err).toString("utf8") });
+    });
     child.stderr.on("data", (d: Buffer) => err.push(d));
     child.stdin.on("error", () => {}); // the child may exit before reading its input
     child.on("error", (e) => {
@@ -29,6 +41,7 @@ export const spawnRunner: Runner = (argv, opts = {}) =>
     });
     child.on("close", (code) => {
       clearTimeout(timer);
+      if (done) return;
       const stdout = Buffer.concat(out).toString("utf8");
       let stderr = Buffer.concat(err).toString("utf8");
       if (timedOut) {
