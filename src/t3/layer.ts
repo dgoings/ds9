@@ -301,10 +301,20 @@ export function t3Layer(deps: {
     const beside: Promise<unknown>[] = [code, project, listed, laptopUrl, at];
     // Handled here, so one that fails while serve or the probe runs is not an unhandled rejection. Each is awaited below.
     for (const p of beside) p.catch(() => {});
+    // An interrupted create removes the sandbox: nothing is served or linked once stop fires.
+    const go = (what: string): void => { if (stop?.aborted === true) throw new Ds9Error("t3", `the T3 ${what} of ${name} was stopped`); };
     try {
+      go("serve");
       const url = await timed("t3 tailscale serve", () => serve(box, T3_PORT, T3_ROUTE));
       await timed("t3 wait http 200", async () => answering(probe, url, SHORT_PROBE, await at));
-      box.t3Environment = (await timed("t3 link", async () => link({ ...probe, t3: deps.t3 }, box, { url: await laptopUrl, code, listed }))).environmentId;
+      box.t3Environment = (await timed("t3 link", async () => {
+        // In the order link() reads them, so the same failure comes first. Then nothing is awaited before the link.
+        const laptop = await laptopUrl;
+        await listed;
+        await code;
+        go("link");
+        return link({ ...probe, t3: deps.t3 }, box, { url: laptop, code, listed });
+      })).environmentId;
       await timed("t3 project", () => project);
     } catch (e) {
       failed = true;

@@ -273,6 +273,32 @@ test("an interrupt ends the wait for the T3 server soon after", async () => {
   assert.equal(order.includes("box mint"), false);
 });
 
+// A create interrupted before or during the T3 steps removes the sandbox: a link made after that would point at nothing.
+test("a create interrupted before its T3 steps serves nothing and links nothing", async () => {
+  const { runner, layer } = setup([[["curl"], { stdout: "200" }], ...LINK]);
+  respond();
+  const ctl = new AbortController();
+  ctl.abort();
+  await assert.rejects(layer.created!(box, ctl.signal), (e: Ds9Error) => e.step === "t3" && /stopped/.test(e.message));
+  assert.equal(order.includes("box serve"), false);
+  assert.equal(runner.calls.some(c => c.argv[1] === "environment" && c.argv[2] === "link"), false);
+});
+
+test("a create interrupted while serve runs links nothing", async () => {
+  const { runner, layer } = setup([[["curl"], { stdout: "200" }], ...LINK]);
+  const ctl = new AbortController();
+  const serve = backend.hold("exec", args => kind(args[1] as string[]) === "serve");
+  respond();
+  const done = layer.created!(box, ctl.signal);
+  done.catch(() => {});
+  await serve.reached;
+  ctl.abort();
+  serve.release();
+  await assert.rejects(done, (e: Ds9Error) => e.step === "t3" && /stopped/.test(e.message));
+  assert.equal(runner.calls.some(c => c.argv[1] === "environment" && c.argv[2] === "link"), false);
+  assert.equal(box.t3Environment, undefined);
+});
+
 test("created lists again when the link's output has no id", async () => {
   const { runner, layer } = setup([[["curl"], { stdout: "200" }], [["tailscale"], SUFFIX], [[CLI, "environment", "list"], json([])],
     [[CLI, "environment", "link"], { stdout: "ok\n" }], [[CLI, "environment", "list"], json([env("e1", URL_A, "2026-12-30T00:00:00Z")])]]);
