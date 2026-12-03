@@ -235,6 +235,17 @@ export function sdkApi(docker: { username: string; token: string }): CloudApi {
       return out;
     },
 
+    // An update keeps the secret's id, so a sandbox it is attached to takes the new material.
+    async saveSecret(input, id) {
+      if (id === undefined) return secretRow(await client.secrets.create(input));
+      const current = await client.secrets.get(id);
+      return secretRow(await current.update({ serviceType: input.serviceType, oauth: input.oauth }));
+    },
+
+    async removeSecret(id) {
+      await (await client.secrets.get(id)).delete();
+    },
+
     async sandboxPolicy(id) {
       const sbxId = id.split("/").pop()!;
       const policy = (await client.governance.policies.list()).find(p => String(p.name ?? "").endsWith(`${sbxId} network policy 1`));

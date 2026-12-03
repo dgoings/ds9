@@ -254,3 +254,42 @@ test("every layer's moved runs, and one that throws is a warning", async () => {
   assert.deepEqual(await hook(b), ["a warns", "the b layer failed after ds9-a was moved: broke"]);
   assert.deepEqual(told, ["a ds9-a", "c"]);
 });
+
+// ---- a layer's stored secrets: attached to a cloud create when the account has them, else a warning
+
+const signedIn = (): Record<string, Layer> => ({
+  t3ish: { secrets: [{ name: "ds9-claude", missing: "threads can't sign in to Claude: run ds9 claude store" }] },
+});
+
+test("a cloud create attaches a layer's secret the account has, once", async () => {
+  cloud.secretNames = async () => ["docker-sbx:github", "github", "ds9-claude", "anthropic"];
+  const d = makeDs9({ local, cloud, layers: signedIn() });
+  const box = await d.create({ where: "cloud", name: "ds9-a", layers: ["t3ish"], secrets: ["github", "ds9-claude"] });
+  assert.deepEqual(createSpec(cloud).secrets, ["github", "ds9-claude"]);
+  assert.equal(box.warnings.some(w => /sign in/.test(w)), false);
+  await d.create({ where: "cloud", name: "ds9-b", layers: ["t3ish"] });
+  assert.deepEqual((cloud.calls.filter(c => c[0] === "create").at(-1)![1] as CreateSpec).secrets, ["ds9-claude"]);
+});
+
+test("a cloud create without the layer's secret still works, and warns", async () => {
+  cloud.secretNames = async () => ["github"];
+  const box = await makeDs9({ local, cloud, layers: signedIn() }).create({ where: "cloud", name: "ds9-a", layers: ["t3ish"] });
+  assert.deepEqual(createSpec(cloud).secrets, []);
+  assert.ok(box.warnings.includes("threads can't sign in to Claude: run ds9 claude store"));
+});
+
+test("a cloud create whose secrets can't be listed attaches none of the layer's, and says why", async () => {
+  cloud.secretNames = async () => { throw new Error("down"); };
+  const box = await makeDs9({ local, cloud, layers: signedIn() }).create({ where: "cloud", name: "ds9-a", layers: ["t3ish"] });
+  assert.deepEqual(createSpec(cloud).secrets, []);
+  assert.ok(box.warnings.includes("couldn't list the Docker account's secrets (down), so ds9-claude was not attached: threads can't sign in to Claude: run ds9 claude store"));
+});
+
+test("a laptop create asks for no secrets", async () => {
+  let asked = 0;
+  cloud.secretNames = async () => { asked++; return ["ds9-claude"]; };
+  const box = await makeDs9({ local, cloud, layers: signedIn() }).create({ where: "local", name: "ds9-a", layers: ["t3ish"] });
+  assert.equal(asked, 0);
+  assert.deepEqual(createSpec(local).secrets, []);
+  assert.deepEqual(box.warnings.filter(w => /sign in/.test(w)), []);
+});

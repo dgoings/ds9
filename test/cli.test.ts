@@ -12,7 +12,8 @@ import type { BuildOptions, CreateOptions, Ds9, RunOptions, RunOutcome } from ".
 import type { BoxInfo, ExecOptions, ExecResult, NetworkEntry, SweepResult, Where } from "../src/types.ts";
 import { makeDs9 } from "../src/core.ts";
 import { makeMover } from "../src/local/move.ts";
-import { FakeBackend, FakeRunner } from "./fakes.ts";
+import { FakeBackend, FakeCloudApi, FakeRunner } from "./fakes.ts";
+import { createDs9 } from "../src/index.ts";
 import { USAGE } from "../src/cli/output.ts";
 import { encode, render } from "../src/t3/qr.ts";
 
@@ -1328,3 +1329,97 @@ test("an interrupted kit build names what the build left behind", async () => {
   assert.equal(json.code, 130);
   assert.deepEqual(JSON.parse(json.out), { ok: false, error: { step: "interrupted", message: "interrupted before a sandbox was made", leftBehind: ["cloud sandbox ds9-a-kit"] } });
 });
+
+// ---- ds9 claude: the Claude sign-in DS9 stores for T3 threads. The token comes from the environment or the
+// keychain, and reaches the API only: never an argument, an error, a log or the --json line.
+
+const CLAUDE_TOKEN = "sk-ant-oat01-" + "Z".repeat(90);
+function claudeIo(env: Record<string, string> = { CLAUDE_CODE_OAUTH_TOKEN: CLAUDE_TOKEN }) {
+  const home = mkdtempSync(join(tmpdir(), "ds9-cli-claude-"));
+  const api = new FakeCloudApi();
+  const runner = new FakeRunner();
+  const ds9 = createDs9({ cloudApi: api, runner: runner.run, home });
+  const state = { out: "", err: "" };
+  const io: Io = { stdout: s => { state.out += s; }, stderr: s => { state.err += s; }, cwd, env, runner: runner.run, ds9, now: () => new Date("2026-12-03T15:00:00Z") };
+  const leaks = (): boolean => [state.out, state.err, JSON.stringify(runner.calls)].some(x => x.includes(CLAUDE_TOKEN) || x.includes("Z".repeat(20)));
+  return { io, api, runner, home, out: () => state.out, err: () => state.err, leaks };
+}
+
+test("claude store --json stores the OAuth kind in the cloud account and prints one line with no token", async () => {
+  const c = claudeIo();
+  assert.equal(await main(["claude", "store", "--json"], c.io), 0);
+  const saved = c.api.calls.filter(x => x[0] === "saveSecret");
+  assert.equal(saved.length, 1);
+  const input = saved[0]![1] as { displayName: string; serviceType: string; oauth: { initialAccessToken: string } };
+  assert.equal(input.displayName, "ds9-claude");
+  assert.equal(input.serviceType, "anthropic");
+  assert.equal(input.oauth.initialAccessToken, CLAUDE_TOKEN);
+  const line = JSON.parse(c.out());
+  assert.equal(line.secret, "ds9-claude");
+  assert.equal(line.laptop, "environment");
+  assert.equal(typeof line.expiresAt, "string");
+  assert.equal(c.out().split("\n").filter(l => l !== "").length, 1);
+  assert.equal(c.leaks(), false);
+  // The keychain is not read when the environment has the token, and no sbx command took it.
+  assert.deepEqual(c.runner.calls, []);
+  rmSync(c.home, { recursive: true, force: true });
+});
+
+test("claude store says where the sign-in went, in words", async () => {
+  const c = claudeIo();
+  assert.equal(await main(["claude", "store"], c.io), 0);
+  assert.match(c.out(), /Stored the Claude sign-in ds9-claude in the Docker cloud account/);
+  assert.match(c.out(), /2027-09-29/);
+  assert.match(c.out(), /laptop/);
+  assert.equal(c.leaks(), false);
+  rmSync(c.home, { recursive: true, force: true });
+});
+
+test("claude store with no token fails, and an API failure has no token in it", async () => {
+  const none = claudeIo({});
+  none.io.platform = "linux";
+  assert.equal(await main(["claude", "store", "--json"], { ...none.io, env: {} }), 1);
+  assert.match(none.out(), /no Claude token/);
+
+  const c = claudeIo();
+  c.api.fail.saveSecret = new Error(`rejected ${CLAUDE_TOKEN}`);
+  assert.equal(await main(["claude", "store"], c.io), 1);
+  assert.match(c.err(), /storing the Claude sign-in failed/);
+  assert.equal(c.leaks(), false);
+  const j = claudeIo();
+  j.api.fail.saveSecret = new Error(`rejected ${CLAUDE_TOKEN}`);
+  assert.equal(await main(["claude", "store", "--json"], j.io), 1);
+  assert.equal(j.leaks(), false);
+  for (const x of [none, c, j]) rmSync(x.home, { recursive: true, force: true });
+});
+
+test("claude status and claude rm", async () => {
+  const c = claudeIo();
+  await main(["claude", "store"], c.io);
+  c.runner.calls.length = 0;
+  const before = c.out().length;
+  assert.equal(await main(["claude", "status", "--json"], c.io), 0);
+  const s = JSON.parse(c.out().slice(before));
+  assert.deepEqual(s.cloud, { names: ["ds9-claude"], ds9: true });
+  assert.equal(s.token, "matches");
+  assert.equal(s.laptop.way, "environment");
+  const mid = c.out().length;
+  assert.equal(await main(["claude", "status"], c.io), 0);
+  assert.match(c.out().slice(mid), /ds9-claude/);
+  assert.match(c.out().slice(mid), /matches/);
+  const end = c.out().length;
+  assert.equal(await main(["claude", "rm", "--json"], c.io), 0);
+  assert.deepEqual(JSON.parse(c.out().slice(end)), { removed: ["ds9-claude"], record: true });
+  assert.equal(c.leaks(), false);
+  rmSync(c.home, { recursive: true, force: true });
+});
+
+test("claude without a known subcommand is a usage error", async () => {
+  const c = claudeIo();
+  assert.equal(await main(["claude"], c.io), 2);
+  assert.equal(await main(["claude", "login"], c.io), 2);
+  assert.equal(await main(["claude", "store", "extra"], c.io), 2);
+  rmSync(c.home, { recursive: true, force: true });
+});
+
+test("the usage names ds9 claude", () => { assert.match(USAGE, /\n {2}ds9 claude store\|status\|rm\n/); });

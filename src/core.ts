@@ -4,7 +4,7 @@ import { generateName, validateName } from "./names.ts";
 import { allowHost, hostName, isLaptop, LAPTOP, parseDuration } from "./units.ts";
 import { newlyBlocked } from "./netlog.ts";
 import { timed } from "./timing.ts";
-import type { Backend, BoxInfo, CreateSpec, ExecOptions, ExecResult, Network, NetworkEntry, KitSet, KitTemplates, Project, SweepResult, Where } from "./types.ts";
+import type { Backend, BoxInfo, ClaudeSignIns, CreateSpec, ExecOptions, ExecResult, Network, NetworkEntry, KitSet, KitTemplates, Project, SweepResult, Where } from "./types.ts";
 
 export { WORKDIR };
 
@@ -31,6 +31,9 @@ export interface Layer {
   // The hosts its kits allow. A restricted cloud create sends them in its policy: a kit's rules don't reach a sandbox the API makes.
   hosts?: string[];
   needs?: string[];                                             // layers chosen with this one, and set up before it
+  // Stored secrets of the Docker cloud account a cloud create attaches when the account has them. `missing` is the
+  // warning when it hasn't. A sandbox made by the API gets only the secrets attached at create.
+  secrets?: { name: string; missing: string }[];
   created?(box: Box): Promise<string[]>;                        // the last step of create. Its strings are warnings. A throw fails the create, which removes the sandbox.
   moved?(box: Box): Promise<string[]>;                          // on the arrival of a move
   started?(box: Box): Promise<string[]>;                        // after a stopped sandbox was started. The strings are warnings.
@@ -53,8 +56,8 @@ export interface Deps {
   repoProject?: (repo: string, ref?: string, opts?: { fetch?: boolean }) => Promise<{ project: Project; kits: string[] } | undefined>;
   gitIdentity?: () => Promise<GitIdentity | undefined>;
   saveAllow?: (dir: string, hosts: string[]) => Promise<{ added: string[]; project: Project }>;
-  // True when sbx on this laptop holds a stored Claude sign-in.
-  claudeSignIn?: () => Promise<boolean>;
+  // Why an agent run with this token must not start on that side, or undefined to go on. See src/signin.ts.
+  claudeSignIn?: (where: Where, token: string) => Promise<string | undefined>;
   // Moves a sandbox to the other side. makeDs9 turns the arrival's info into a Box.
   move?: (box: Box, opts: MoveOptions) => Promise<{ info: BoxInfo; report: MoveReport }>;
   layers?: Record<string, Layer>;
@@ -81,6 +84,8 @@ export interface Ds9 {
   sweep(opts?: { dryRun?: boolean }): Promise<SweepResult>;
   // The registered layers, for the sweep.
   layers: Record<string, Layer>;
+  // The Claude sign-in DS9 stores in the cloud account for T3 threads (ds9 claude). Only createDs9's entry has it.
+  claude?: ClaudeSignIns;
 }
 
 export const NO_BUILDER = "the cloud can't build kits, and this entry has no sbx to build them. On a laptop with sbx, run ds9 kit build --push --kit <folder>, then pass the template it prints as --base";
@@ -134,6 +139,23 @@ function step<T>(signal: AbortSignal | undefined, p: Promise<T>): Promise<T> {
     const settle = (fn: () => void): void => { signal.removeEventListener("abort", stop); if (signal.aborted) stop(); else fn(); };
     p.then(v => settle(() => resolve(v)), (e: unknown) => settle(() => reject(e)));
   });
+}
+
+// The chosen layers' secrets the cloud account has. Each one it hasn't, or all when the list can't be read, is a warning.
+async function layerSecrets(backend: Backend, chosen: [string, Layer][], warnings: string[]): Promise<string[]> {
+  const wanted = chosen.flatMap(([, layer]) => layer.secrets ?? []);
+  if (wanted.length === 0 || backend.secretNames === undefined) return [];
+  let names: string[];
+  try { names = await timed("cloud secrets", () => backend.secretNames!()); } catch (e) {
+    for (const w of wanted) warnings.push(`couldn't list the Docker account's secrets (${reason(e)}), so ${w.name} was not attached: ${w.missing}`);
+    return [];
+  }
+  const found: string[] = [];
+  for (const w of wanted) {
+    if (names.includes(w.name)) found.push(w.name);
+    else warnings.push(w.missing);
+  }
+  return found;
 }
 
 // A function, not an inline check, because TypeScript would otherwise keep an earlier check's answer.
@@ -393,12 +415,13 @@ export function makeDs9(deps: Deps): Ds9 {
         }
       }
 
+      const secrets = once([...(options.secrets ?? []), ...(where === "cloud" ? await step(signal, layerSecrets(backend, chosen, warnings)) : [])]);
       const local = where === "local";
       const spec: CreateSpec = {
         name, base: template ?? options.base ?? "claude", kits: template === undefined ? kits : [],
         cpus: options.size?.cpus ?? (local ? 4 : 2), memoryGb: options.size?.memoryGb ?? (local ? 8 : 4),
         ttlMs: parseDuration(options.ttl ?? "8h"), onTimeout: options.onTimeout ?? "stop", arch: options.arch ?? "arm64",
-        secrets: options.secrets ?? [], network, allow, labels: options.labels ?? {},
+        secrets, network, allow, labels: options.labels ?? {},
       };
       // Not raced: the removal must not run before the sandbox exists. A create that rejects may still have made one.
       made = name;

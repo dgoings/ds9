@@ -6,6 +6,8 @@ import { Ds9Error } from "../errors.ts";
 import type { Runner } from "../proc.ts";
 import { ensureService, serve } from "../tailnet/layer.ts";
 import type { ExecResult } from "../types.ts";
+import { SERVICE } from "../runs.ts";
+import { CLAUDE_SECRET } from "../signin.ts";
 import { timed } from "../timing.ts";
 import { answering, environmentsAt, hasT3, link, NO_T3_CLI, servedT3, T3_PORT, T3_ROUTE, workerUrl } from "./link.ts";
 import type { T3 } from "./t3.ts";
@@ -28,6 +30,18 @@ const BASE_DIR = "/home/agent/.t3";
 const SERVER = ["/usr/local/bin/ds9-t3-serve"];
 const ANSWERS = ["curl", "-s", "-o", "/dev/null", "--max-time", "3", `http://127.0.0.1:${T3_PORT}/`];
 const SERVER_ENV = { T3CODE_TELEMETRY_ENABLED: "false" };
+// The T3 server's processes. The brackets keep the pattern from matching the shell that runs it.
+const SERVER_PROCS = "pgrep -f '[t]3 serve'";
+// Exit 0: a T3 server holds a Claude token in its environment. 1: one runs without it. 2: none runs. Prints nothing:
+// only whether the variable is set is read, never its value.
+export const SERVER_HAS_TOKEN = `found=2; for p in $(${SERVER_PROCS}); do if tr '\\0' '\\n' < /proc/$p/environ 2>/dev/null | grep -q '^CLAUDE_CODE_OAUTH_TOKEN=.'; then exit 0; fi; found=1; done; exit $found`;
+// Stops the T3 server, and waits up to 10 seconds for it to go.
+export const SERVER_STOP = `pkill -f '[t]3 serve'; for i in $(seq 1 50); do ${SERVER_PROCS} >/dev/null || exit 0; sleep 0.2; done; pkill -9 -f '[t]3 serve'; sleep 0.5; ! ${SERVER_PROCS} >/dev/null`;
+const NO_TOKEN = (name: string): string =>
+  `T3 threads in ${name} can't sign in to Claude: there is no Claude token on this laptop (see The Claude token in docs/usage.md). `
+  + `Store one, then run ds9 stop ${name} and ds9 start ${name}`;
+const NO_SIGN_IN = "T3 threads in this sandbox can't sign in to Claude: the Docker cloud account has no Claude sign-in stored by DS9. "
+  + "Run ds9 claude store; cloud sandboxes made after that can sign in";
 const LIST_LIMIT_MS = 30_000;
 const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
@@ -49,6 +63,8 @@ const span = (ms: number): string => {
 export function t3Layer(deps: {
   t3: T3; runner: Runner; kits: string[];
   sleep?: (ms: number) => Promise<void>; now?: () => Date;
+  // The Claude token, for the T3 server of a laptop sandbox. Without it the server runs as the kit starts it.
+  claudeToken?: () => Promise<string | undefined>;
 }): Layer {
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>(r => setTimeout(r, ms)));
   const now = deps.now ?? (() => new Date());
@@ -103,19 +119,48 @@ export function t3Layer(deps: {
   // Starts the T3 server as a run when nothing answers on its port.
   const keep = (box: Box): Promise<boolean> => ensureService(box, "t3", SERVER, ANSWERS, SERVER_ENV);
 
+  // sbx on the laptop takes no OAuth sign-in, so a laptop T3 server holds the Claude token in its environment, and its
+  // threads inherit it. The token is given in memory, each time DS9 starts the server: a server the kit started
+  // without it is stopped and started again with it. A server that holds a token is left alone, so a running
+  // sandbox's threads are not cut off. In the cloud the stored sign-in is used instead. Its strings are warnings.
+  // created: the kit has just started the server, so with no token it is left to the kit.
+  async function server(box: Box, created = false): Promise<string[]> {
+    if (box.info.where === "cloud" || deps.claudeToken === undefined) { await keep(box); return []; }
+    const token = await deps.claudeToken();
+    if (token === undefined || token === "") {
+      if (!created) await keep(box);
+      return [NO_TOKEN(box.info.name)];
+    }
+    const has = await box.exec(["sh", "-c", SERVER_HAS_TOKEN]);
+    if (has.exitCode === 0) return [];
+    if (has.exitCode === 1) {
+      const stopped = await box.exec(["sh", "-c", SERVER_STOP]);
+      if (stopped.exitCode !== 0) throw new Ds9Error("t3", `could not stop the T3 server in ${box.info.name} to give it the Claude token: ${detail(stopped)}`);
+    } else if (has.exitCode !== 2) {
+      throw new Ds9Error("t3", `could not tell whether the T3 server in ${box.info.name} has the Claude token: ${detail(has)}`);
+    }
+    await box.start(SERVER, { label: SERVICE + "t3", env: { ...SERVER_ENV, CLAUDE_CODE_OAUTH_TOKEN: token } });
+    return [];
+  }
+
   return {
     kits: deps.kits,
     needs: ["tailnet"],
     hosts: T3_HOSTS,
+    secrets: [{ name: CLAUDE_SECRET, missing: NO_SIGN_IN }],
 
     async created(box) {
       if (!deps.t3.installed()) throw new Ds9Error("t3", NO_T3_CLI(deps.t3.cli));
+      const warnings: string[] = [];
       try {
-        // A sandbox made from an image has no kit files and starts no kit command. On the laptop the kit does both.
+        // A sandbox made from an image has no kit files and starts no kit command. On the laptop the kit does both,
+        // and the server is started again with the Claude token when DS9 has one.
         if (box.info.where === "cloud") {
           const w = await timed("t3 settings", () => box.exec(["sh", "-c", WRITE_SETTINGS, "sh", T3_SETTINGS_FILE], { input: T3_SETTINGS }));
           if (w.exitCode !== 0) throw new Ds9Error("t3", `could not write ${T3_SETTINGS_FILE} in ${box.info.name}: ${detail(w)}`);
           await timed("t3 start server", () => keep(box));
+        } else if (deps.claudeToken !== undefined) {
+          warnings.push(...await timed("t3 server token", () => server(box, true)));
         }
         const url = await timed("t3 tailscale serve", () => serve(box, T3_PORT, T3_ROUTE));
         await timed("t3 wait http 200", () => answering(probe, url));
@@ -126,25 +171,25 @@ export function t3Layer(deps: {
         const command = e instanceof Ds9Error ? e.command : undefined;
         throw new Ds9Error("t3", reason(e), { ...(command === undefined ? {} : { command }), cause: e });
       }
-      return [];
+      return warnings;
     },
 
     async started(box) {
       try {
         if (!(await hasT3(box))) return [];
-        await keep(box);
+        return await server(box);
       } catch (e) {
         return [`the T3 server in ${box.info.name} was not started: ${reason(e)}`];
       }
-      return [];
     },
 
     // The move itself worked, so every failure here is a warning.
     async moved(box) {
       const name = box.info.name;
+      const warnings: string[] = [];
       try {
         if (!(await hasT3(box))) return [];
-        await keep(box);
+        warnings.push(...await server(box));
         // A sandbox made before http has only the https route saved: it gets the http one here.
         await servedT3(box, T3_ROUTE);
         await answering(probe, await workerUrl(deps.runner, name));
@@ -152,13 +197,12 @@ export function t3Layer(deps: {
         return [`T3 in ${name} did not come back: ${reason(e)}`];
       }
       const id = await projectId(box);
-      if (id === undefined) return [];
+      if (id === undefined) return warnings;
       let rows: Row[];
       try { rows = await threads(box, id); } catch (e) {
-        return [`could not list the threads in ${name} to send the resume message: ${reason(e)}`];
+        return [...warnings, `could not list the threads in ${name} to send the resume message: ${reason(e)}`];
       }
       const since = now().getTime() - DAY_MS;
-      const warnings: string[] = [];
       for (const row of rows) {
         const threadId = row["threadId"];
         const updated = typeof row["updatedAt"] === "string" ? Date.parse(row["updatedAt"]) : NaN;

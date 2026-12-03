@@ -33,6 +33,7 @@ export const USAGE = `Usage: ds9 <command> [flags]
   ds9 serve <box> <port> [--cloud|--local]
   ds9 link <box> [--cloud|--local]
   ds9 pair <box> [--device D] [--cloud|--local]
+  ds9 claude store|status|rm
 
 Every command takes --json. --cloud or --local picks the copy in the cloud or on the laptop
 when both sides have a sandbox of that name.

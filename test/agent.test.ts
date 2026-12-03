@@ -195,18 +195,25 @@ test("a stopped cloud sandbox is refused with no renewal and no run", async () =
   await assert.rejects(f.box.agentRun(), (e: Ds9Error) => /ds9 start ds9-a --cloud/.test(e.message));
   assert.deepEqual(f.backend.calls, []);
 });
-test("a stored sign-in stops a local run and not a cloud one", async () => {
-  let asked = 0;
-  const claudeSignIn = async (): Promise<boolean> => { asked++; return true; };
+test("the sign-in check is asked with the side and the token, and its refusal stops the run before anything runs", async () => {
+  const asked: [string, string][] = [];
+  const claudeSignIn = async (where: string, token: string): Promise<string | undefined> => { asked.push([where, token]); return "refused: a stored sign-in"; };
   const f = fakeBox("local", {}, { claudeSignIn });
-  await assert.rejects(f.box.agent({ prompt: "p", token: "tok-secret" }), (e: Ds9Error) => e.step === "agent" && /sbx secret rm anthropic/.test(e.message) && !e.message.includes("tok-secret"));
-  assert.equal(asked, 1); assert.deepEqual(f.backend.calls, []);
+  await assert.rejects(f.box.agent({ prompt: "p", token: "tok-secret" }), (e: Ds9Error) => e.step === "agent" && e.message === "refused: a stored sign-in");
+  assert.deepEqual(f.backend.calls, []);
   const c = fakeBox("cloud", { expiresAt: hoursAway(9) }, { claudeSignIn });
-  await c.box.agent({ prompt: "p", token: "tok" });
-  assert.equal(asked, 1);
-  const none = fakeBox("local", {}, { claudeSignIn: async () => false });
+  await assert.rejects(c.box.agent({ prompt: "p", token: "tok" }), /refused/);
+  assert.deepEqual(c.backend.calls, []);
+  assert.deepEqual(asked, [["local", "tok-secret"], ["cloud", "tok"]]);
+});
+test("a run goes on when the sign-in check lets it", async () => {
+  const pass = async (): Promise<string | undefined> => undefined;
+  const none = fakeBox("local", {}, { claudeSignIn: pass });
   await none.box.agent({ prompt: "p", token: "tok" });
   assert.ok(names(none.backend).includes("spawn"));
+  const c = fakeBox("cloud", { expiresAt: hoursAway(9) }, { claudeSignIn: pass });
+  await c.box.agent({ prompt: "p", token: "tok" });
+  assert.ok(names(c.backend).includes("spawn"));
 });
 test("the run Box.agent starts has the token in its environment only", async () => {
   const f = fakeBox("local");

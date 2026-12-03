@@ -706,4 +706,52 @@ const pairCommand: Command = {
   },
 };
 
-export const commands: Record<string, Command> = { create, kit, run, exec, runs, logs, kill, ls, stop, start, rm, net, agent, move, sweep, serve, link: linkCommand, pair: pairCommand };
+// The Claude sign-in DS9 stores in the Docker cloud account for T3 threads. See src/signin.ts.
+const day = (iso: string): string => iso.slice(0, 10);
+const claude: Command = {
+  options: json,
+  plan: p => {
+    const [sub, ...extra] = p.positionals;
+    if (sub !== "store" && sub !== "status" && sub !== "rm") throw new UsageError("give a claude command: ds9 claude store|status|rm");
+    if (extra.length > 0) throw new UsageError(`claude ${sub} takes no arguments`);
+    const signIns = (ds9: Ds9) => {
+      if (ds9.claude === undefined) throw new Ds9Error("claude", "this entry can't store a Claude sign-in");
+      return ds9.claude;
+    };
+    // The token is read here, as ds9 agent reads it, and goes to the library only.
+    const token = (): Promise<string | undefined> => claudeToken(p.io.env, p.io.runner ?? spawnRunner);
+    if (sub === "store") {
+      return async ds9 => {
+        const t = await token();
+        if (t === undefined) throw new Ds9Error("claude", NO_TOKEN);
+        const r = await signIns(ds9).store(t);
+        out(p.io, p.values, r,
+          `Stored the Claude sign-in ${r.secret} in the Docker cloud account${r.replaced ? ", in place of the one DS9 stored before" : ""}. `
+          + `It lasts until ${day(r.expiresAt)}: store the token again when you renew it.\n`
+          + "Cloud T3 sandboxes made from now on use it. On the laptop, T3 threads get the token in the T3 server's environment.\n");
+        return 0;
+      };
+    }
+    if (sub === "status") {
+      return async ds9 => {
+        const s = await signIns(ds9).status(await token());
+        const cloudLine = "names" in s.cloud
+          ? (s.cloud.names.length === 0 ? "Cloud: no Claude sign-in stored." : `Cloud: ${s.cloud.names.join(", ")}${s.cloud.ds9 ? "" : " (not stored by DS9)"}.`)
+          : "error" in s.cloud ? `Cloud: can't tell (${s.cloud.error}).` : "Cloud: not set up (no Docker token).";
+        const recordLine = s.record === undefined ? "Record: DS9 has stored none from this laptop."
+          : `Record: stored ${day(s.record.storedAt)}, lasts until ${day(s.record.expiresAt)}. Your token ${s.token === "matches" ? "matches it" : s.token === "differs" ? "differs: run ds9 claude store" : "was not found"}.`;
+        const laptopLine = `Laptop: T3 threads get the token in the T3 server's environment.${s.laptop.sbxSignIn ? " sbx has a stored Claude sign-in, which DS9 refuses: sbx secret rm anthropic" : ""}`;
+        out(p.io, p.values, s, `${cloudLine}\n${recordLine}\n${laptopLine}\n`);
+        return 0;
+      };
+    }
+    return async ds9 => {
+      const r = await signIns(ds9).remove();
+      out(p.io, p.values, r, r.removed.length === 0 && !r.record ? "No Claude sign-in stored by DS9.\n"
+        : `Removed ${[...r.removed.map(n => `${n} from the Docker cloud account`), ...(r.record ? ["the record"] : [])].join(" and ")}.\n`);
+      return 0;
+    };
+  },
+};
+
+export const commands: Record<string, Command> = { claude, create, kit, run, exec, runs, logs, kill, ls, stop, start, rm, net, agent, move, sweep, serve, link: linkCommand, pair: pairCommand };

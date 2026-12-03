@@ -6,7 +6,7 @@ import type { Layer } from "../src/core.ts";
 import { Ds9Error } from "../src/errors.ts";
 import { createDs9 } from "../src/index.ts";
 import type { RunResult } from "../src/proc.ts";
-import { RENEW_WITHIN_DAYS, resumeMessage, T3_FILE, T3_HOSTS, T3_SETTINGS, T3_SETTINGS_FILE, t3Layer } from "../src/t3/layer.ts";
+import { RENEW_WITHIN_DAYS, resumeMessage, SERVER_HAS_TOKEN, SERVER_STOP, T3_FILE, T3_HOSTS, T3_SETTINGS, T3_SETTINGS_FILE, t3Layer } from "../src/t3/layer.ts";
 import { T3 } from "../src/t3/t3.ts";
 import type { BoxInfo, ExecOptions, ExecResult } from "../src/types.ts";
 import { FakeBackend, FakeRunner } from "./fakes.ts";
@@ -52,7 +52,7 @@ beforeEach(() => {
 });
 
 // A clock starts at NOW and moves forward by each sleep, and by `curlMs` per curl.
-function setup(answers: [string[], Partial<RunResult>][] = [], curlMs?: number): { runner: FakeRunner; layer: Layer } {
+function setup(answers: [string[], Partial<RunResult>][] = [], curlMs?: number, claudeToken?: () => Promise<string | undefined>): { runner: FakeRunner; layer: Layer } {
   const runner = new FakeRunner(answers);
   let t = NOW.getTime();
   const run: typeof runner.run = async (argv, opts) => {
@@ -62,6 +62,7 @@ function setup(answers: [string[], Partial<RunResult>][] = [], curlMs?: number):
   const layer = t3Layer({
     t3: new T3(run, CLI, () => installed), runner: run, kits: ["/k/base", "/k/t3"],
     sleep: async ms => { slept.push(ms); t += ms; }, now: () => new Date(t),
+    ...(claudeToken === undefined ? {} : { claudeToken }),
   });
   return { runner, layer };
 }
@@ -555,4 +556,102 @@ test("created on the laptop writes no settings and starts no server", async () =
 
 test("the T3 layer names its kits' hosts", () => {
   assert.deepEqual(setup().layer.hosts, T3_HOSTS);
+});
+
+// ---- the Claude sign-in of T3 threads. On the laptop the T3 server holds the token in its environment; in the cloud
+// the stored sign-in ds9-claude is attached at create and the server gets no token.
+
+const TOKEN = "sk-ant-oat01-" + "Q".repeat(90);
+const HAS = ["sh", "-c", SERVER_HAS_TOKEN];
+const STOP = ["sh", "-c", SERVER_STOP];
+const withToken = [["/usr/local/bin/ds9-t3-serve"], { label: "ds9 service: t3", env: { T3CODE_TELEMETRY_ENABLED: "false", CLAUDE_CODE_OAUTH_TOKEN: TOKEN } }];
+const exit = (code: number): ExecResult => ({ exitCode: code, stdout: "", stderr: "" });
+const tokenOnlyInStarts = () => {
+  assert.equal(JSON.stringify(backend.calls).includes(TOKEN), false);
+  assert.equal(JSON.stringify(starts.map(([argv]) => argv)).includes(TOKEN), false);
+};
+
+test("created on the laptop restarts the server the kit started without the token, with it in the environment", async () => {
+  const { runner, layer } = setup([[["curl"], { stdout: "200" }], ...LINK], undefined, async () => TOKEN);
+  backend.execAnswers = [exit(1), ok(), ok(), ok(), SELF, ok(), MINTED, ok(), ok("git@github.com:o/my-repo.git\n"), ADDED, ok()];
+  assert.deepEqual(await layer.created!(box), []);
+  assert.deepEqual(argvs().slice(0, 2), [HAS, STOP]);
+  assert.deepEqual(starts, [withToken]);
+  // The token is not in a command line or a file, and the laptop's commands never see it.
+  tokenOnlyInStarts();
+  assert.equal(JSON.stringify(runner.calls).includes(TOKEN), false);
+  // The server is started before the route and the link.
+  assert.equal(argvs()[2]![0], "tailscale");
+});
+
+test("a server that holds the token is left alone, and with none running one is started", async () => {
+  let { layer } = setup([[["curl"], { stdout: "200" }], ...LINK], undefined, async () => TOKEN);
+  backend.execAnswers = [exit(0), ok(), ok(), SELF, ok(), MINTED, ok(), ok(""), ADDED, ok()];
+  await layer.created!(box);
+  assert.deepEqual(starts, []);
+  assert.equal(argvs().some(a => a.join(" ") === STOP.join(" ")), false);
+
+  backend.calls.length = 0;
+  ({ layer } = setup([[["curl"], { stdout: "200" }], ...LINK], undefined, async () => TOKEN));
+  backend.execAnswers = [exit(2), ok(), ok(), SELF, ok(), MINTED, ok(), ok(""), ADDED, ok()];
+  await layer.created!(box);
+  assert.deepEqual(starts, [withToken]);
+  assert.equal(argvs().some(a => a.join(" ") === STOP.join(" ")), false);
+});
+
+test("with no Claude token on the laptop the create goes on, and warns that threads can't sign in", async () => {
+  const { layer } = setup([[["curl"], { stdout: "200" }], ...LINK], undefined, async () => undefined);
+  backend.execAnswers = [ok(), ok(), SELF, ok(), MINTED, ok(), ok(""), ADDED, ok()];
+  const warnings = await layer.created!(box);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0]!, /T3 threads in ds9-a can't sign in to Claude/);
+  assert.match(warnings[0]!, /ds9 stop ds9-a/);
+  assert.deepEqual(starts, []);
+  assert.equal(argvs().some(a => a.join(" ") === HAS.join(" ")), false);
+});
+
+test("started and moved on the laptop give the server the token", async () => {
+  let { layer } = setup([], undefined, async () => TOKEN);
+  backend.execAnswers = [ok(), exit(1), ok()];
+  assert.deepEqual(await layer.started!(box), []);
+  assert.deepEqual(argvs(), [["sh", "-c", "command -v t3"], HAS, STOP]);
+  assert.deepEqual(starts, [withToken]);
+  tokenOnlyInStarts();
+
+  starts.length = 0; backend.calls.length = 0;
+  ({ layer } = setup([[["tailscale"], SUFFIX], [["curl"], { stdout: "200" }]], undefined, async () => TOKEN));
+  backend.execAnswers = [ok(), exit(2)];
+  assert.deepEqual(await layer.moved!(box), []);
+  assert.deepEqual(argvs().slice(0, 2), [["sh", "-c", "command -v t3"], HAS]);
+  assert.deepEqual(starts, [withToken]);
+  tokenOnlyInStarts();
+});
+
+test("a server that won't take the token is a warning on start", async () => {
+  const { layer } = setup([], undefined, async () => TOKEN);
+  backend.execAnswers = [ok(), exit(1), no("busy")];
+  const [w] = await layer.started!(box);
+  assert.match(w!, /ds9-a/);
+  assert.equal(w!.includes(TOKEN), false);
+});
+
+test("in the cloud the T3 server never gets the token, and the token is not even read", async () => {
+  toCloud();
+  let read = 0;
+  const token = async () => { read++; return TOKEN; };
+  let { layer } = setup([[["curl"], { stdout: "200" }], ...LINK], undefined, token);
+  backend.execAnswers = [ok(), no(), ok(), ok(), SELF, ok(), MINTED, ok(), ok(""), ADDED, ok()];
+  await layer.created!(box);
+  ({ layer } = setup([], undefined, token));
+  backend.execAnswers = [ok(), no()];
+  await layer.started!(box);
+  assert.equal(read, 0);
+  assert.equal(JSON.stringify(starts).includes(TOKEN), false);
+});
+
+test("the T3 layer asks a cloud create for the stored Claude sign-in, and says what to do without it", () => {
+  const [s] = setup().layer.secrets!;
+  assert.equal(s!.name, "ds9-claude");
+  assert.match(s!.missing, /can't sign in to Claude/);
+  assert.match(s!.missing, /ds9 claude store/);
 });

@@ -1,5 +1,5 @@
 import type { ProcOptions, RunResult, Runner } from "../src/proc.ts";
-import type { CloudApi, CloudCreate, CloudSandbox, CloudSecret } from "../src/cloud/api.ts";
+import type { CloudApi, CloudCreate, CloudSandbox, CloudSecret, OAuthSecretInput } from "../src/cloud/api.ts";
 import type { Backend, BoxInfo, CreateSpec, ExecOptions, ExecResult, Network, NetworkLog, Rules, SpawnOptions, Where } from "../src/types.ts";
 
 export type FakeAnswer = Partial<RunResult> | ((argv: string[], opts?: ProcOptions) => Partial<RunResult>);
@@ -77,6 +77,13 @@ export class FakeCloudApi implements CloudApi {
   }
   async policyLog(id: string): Promise<{ resource: string; decision: string; count: number; reason?: string }[]> { this.note("policyLog", id); return [...this.log]; }
   async secrets(): Promise<CloudSecret[]> { this.note("secrets"); return [...this.secretList]; }
+  async saveSecret(input: OAuthSecretInput, id?: string): Promise<CloudSecret> {
+    this.note("saveSecret", input, id);
+    const row: CloudSecret = { id: id ?? `secrets/${input.displayName}`, displayName: input.displayName, serviceType: input.serviceType };
+    this.secretList = [...this.secretList.filter(s => s.id !== row.id), row];
+    return row;
+  }
+  async removeSecret(id: string): Promise<void> { this.note("removeSecret", id); this.secretList = this.secretList.filter(s => s.id !== id); }
   async sandboxPolicy(id: string): Promise<{ policyId: string; hosts: string[] } | undefined> { this.note("sandboxPolicy", id); return this.policy; }
   async setPolicyHosts(policyId: string, hosts: string[]): Promise<void> { this.note("setPolicyHosts", policyId, hosts); }
 
