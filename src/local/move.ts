@@ -148,6 +148,7 @@ export function makeMover(deps: {
         };
       }
     } catch (e) { failure = { detail: reason(e), timedOut: false }; }
+    deps.cloud.forget?.(name); // the cloud copy sbx made, or took away, has an id the cloud backend has not seen
     if (failure !== undefined) {
       let arrived: boolean | undefined;
       try { arrived = (await there.list()).some(b => b.name === name); } catch { arrived = undefined; }

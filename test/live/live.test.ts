@@ -1,5 +1,6 @@
 // The live suite: real sandboxes, real services. It runs only when DS9_LIVE=1 (npm run test:live).
-// Every sandbox is named ds9-live-<5 random> and is removed in a finally.
+// Every sandbox is named ds9-live-<5 random> and is removed in a finally. DS9_LIVE_PREFIX replaces "ds9-live-", so
+// runs side by side can tell their sandboxes apart: it must start with "ds9-" and end in "-".
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -21,13 +22,15 @@ import { RUNS } from "../../src/runs.ts";
 import { TailscaleApi } from "../../src/tailnet/api.ts";
 import { tailscaleCredentials } from "../../src/tailnet/credentials.ts";
 import { environmentsAt } from "../../src/t3/link.ts";
+import { SERVER_HAS_TOKEN, SERVER_STOP } from "../../src/t3/layer.ts";
 import { T3, t3Cli } from "../../src/t3/t3.ts";
 import type { Box } from "../../src/box.ts";
 
 const live = process.env.DS9_LIVE === "1";
 const MINUTE = 60_000;
 const ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
-const liveName = (): string => "ds9-live-" + Array.from({ length: 5 }, () => ALPHABET[Math.floor(Math.random() * ALPHABET.length)]).join("");
+const LIVE_PREFIX = /^ds9-[a-z0-9-]{0,20}-$/.test(process.env.DS9_LIVE_PREFIX ?? "") ? process.env.DS9_LIVE_PREFIX! : "ds9-live-";
+const liveName = (): string => LIVE_PREFIX + Array.from({ length: 5 }, () => ALPHABET[Math.floor(Math.random() * ALPHABET.length)]).join("");
 const sh = promisify(execFile);
 
 // The same lookups the CLI makes: the environment variables, then the keychain items. None of them is ever printed.
@@ -1012,5 +1015,95 @@ cloudTest("cloud: run with a kit builds it and runs in it", async t => {
     assert.equal(ran.stdout, "v26.13.1\n");
   } finally {
     await removeWithKit(name);
+  }
+}, 30 * MINUTE);
+
+// ---- Claude in T3 threads (docs/usage.md, "Claude in T3 threads"). A thread is started in the sandbox's own T3 and
+// waited for. Only its status and reply are read.
+
+const PONG = "Reply with the single word: pong";
+async function threadReplies(name: string, side: "--local" | "--cloud", what: string): Promise<void> {
+  const r = await ds9cli<{ exitCode: number; stdout: string; stderr?: string }>(["exec", name, side, "--timeout", "5m", "--",
+    "t3", "thread", "start", "--wait", "--json", "--provider", "claudeAgent", "--model", MODEL, ".", PONG], { timeoutMs: 8 * MINUTE });
+  assert.equal(r.exitCode, 0, `${what}: t3 thread start exited ${r.exitCode}: ${(r.stderr ?? "").trim().slice(-300) || r.stdout.trim().slice(-300)}`);
+  const thread = JSON.parse(r.stdout) as { status?: string; reply?: string; error?: unknown };
+  assert.equal(thread.status, "completed", `${what}: the thread ended ${thread.status}: ${JSON.stringify(thread.error)}`);
+  assert.match(String(thread.reply), /pong/i, `${what}: the thread did not reply pong`);
+}
+// The exit code of the T3 layer's check: 0 when the process on T3's port holds a Claude token, 1 when it doesn't, 2 when
+// nothing listens there.
+async function serverToken(name: string, side: "--local" | "--cloud"): Promise<number> {
+  return (await ds9cli<{ exitCode: number }>(["exec", name, side, "--", "sh", "-c", SERVER_HAS_TOKEN, "sh", "3773"])).exitCode;
+}
+// File names only: any file under /home or /tmp with something shaped like a Claude token in it.
+async function tokenFiles(name: string, side: "--local" | "--cloud"): Promise<string> {
+  const r = await ds9cli<{ stdout: string }>(["exec", name, side, "--", "sh", "-c",
+    "grep -rlE 'sk-ant-oat[0-9]*-[A-Za-z0-9_-]{20,}' /home /tmp 2>/dev/null | head -5; true"]);
+  return r.stdout.trim();
+}
+
+liveTest("laptop: a T3 thread runs Claude on the token in the T3 server's environment, and still does after a stop and a start",
+  { claude: true, tailnet: true, t3: true }, async t => {
+  const name = liveName();
+  let url: string | undefined;
+  try {
+    const made = await ds9cli<{ url?: string; warnings: string[] }>(["create", "--name", name, "--t3", "--repo", "octocat/Hello-World"], { timeoutMs: 20 * MINUTE });
+    url = made.url;
+    isHttpLink(url);
+    assert.deepEqual(made.warnings.filter(w => /sign in/.test(w)), [], "create warned that threads can't sign in");
+    assert.equal(await serverToken(name, "--local"), 0, "the laptop T3 server has no Claude token in its environment");
+    const first = Date.now();
+    await threadReplies(name, "--local", "after create");
+    t.diagnostic(`first thread: ${Math.round((Date.now() - first) / 1000)}s`);
+
+    await ds9cli(["stop", name, "--local"]);
+    await ds9cli(["start", name, "--local"]);
+    assert.equal(await serverToken(name, "--local"), 0, "after the start, the T3 server has no Claude token");
+    await threadReplies(name, "--local", "after a stop and a start");
+
+    // A restart DS9 didn't do, as the kit's startup command makes one: the server comes back without the token.
+    assert.equal((await ds9cli<{ exitCode: number }>(["exec", name, "--local", "--", "sh", "-c", SERVER_STOP, "sh", "3773"])).exitCode, 0);
+    await ds9cli(["exec", name, "--local", "--detach", "--", "/usr/local/bin/ds9-t3-serve"]);
+    let without = -1;
+    for (let i = 0; i < 60 && without !== 1; i++) { without = await serverToken(name, "--local"); if (without !== 1) await sleep(1000); }
+    assert.equal(without, 1, "the server started outside DS9 has the Claude token, or did not start");
+    // ds9 link gives it the token back.
+    const relinked = await ds9cli<{ warnings?: string[] }>(["link", name, "--local"]);
+    assert.deepEqual(relinked.warnings ?? [], [], "ds9 link warned");
+    assert.equal(await serverToken(name, "--local"), 0, "after ds9 link, the T3 server has no Claude token");
+    await threadReplies(name, "--local", "after ds9 link gave a restarted server the token");
+    assert.equal(await tokenFiles(name, "--local"), "", "a file in the sandbox holds a Claude token");
+  } finally {
+    await removeEverywhere(name);
+    await unlinkAt(url);
+  }
+}, 30 * MINUTE);
+
+liveTest("cloud: a T3 thread runs Claude on the sign-in ds9 claude store stored, and still does after a stop and a start",
+  { cloud: true, claude: true, tailnet: true, t3: true }, async t => {
+  const status = await ds9cli<{ cloud: { ds9?: boolean }; token: string }>(["claude", "status"], { token: true });
+  if (status.cloud.ds9 !== true || status.token !== "matches") throw new Skip("no Claude sign-in stored from this token: run ds9 claude store");
+  const name = liveName();
+  let url: string | undefined;
+  try {
+    const made0 = Date.now();
+    const made = await ds9cli<{ url?: string; warnings: string[] }>(["create", "--cloud", "--t3", "--repo", "octocat/Hello-World", "--name", name], { timeoutMs: 30 * MINUTE });
+    t.diagnostic(`create --cloud --t3: ${Math.round((Date.now() - made0) / 1000)}s`);
+    url = made.url;
+    isHttpLink(url);
+    assert.deepEqual(made.warnings.filter(w => /sign in/.test(w)), [], "create warned that threads can't sign in");
+    // The sandbox never holds the token: the server runs without it, and Docker's proxy adds the stored sign-in.
+    assert.equal(await serverToken(name, "--cloud"), 1, "the cloud T3 server is not running, or holds a Claude token");
+    await threadReplies(name, "--cloud", "after create");
+
+    await ds9cli(["stop", name, "--cloud"]);
+    await ds9cli(["start", name, "--cloud"], { timeoutMs: 20 * MINUTE });
+    assert.equal(await answers(url), 200, "the sandbox's URL did not answer 200 within 3 minutes of the start");
+    assert.equal(await serverToken(name, "--cloud"), 1, "after the start, the cloud T3 server is not running, or holds a Claude token");
+    await threadReplies(name, "--cloud", "after a stop and a start");
+    assert.equal(await tokenFiles(name, "--cloud"), "", "a file in the sandbox holds a Claude token");
+  } finally {
+    await removeWithKit(name);
+    await unlinkAt(url);
   }
 }, 30 * MINUTE);

@@ -6,7 +6,13 @@ export interface CloudCreate {
   timeoutMs: number; onTimeout: "stop" | "delete"; arch: "arm64" | "amd64"; secretIds: string[]; allowNetworks?: string[]; labels: Record<string, string>;
   open?: true; // ask for every host by rule ("**"), not by the account's default policy
 }
-export interface CloudSecret { id: string; displayName: string; serviceType?: string } // serviceType: what the secret is for, such as "github"
+// serviceType: what the secret is for, such as "github". updatedAt: when its material last changed, as the API says it.
+export interface CloudSecret { id: string; displayName: string; serviceType?: string; updatedAt?: string }
+// A stored secret of the OAuth kind, as the API takes it (docs/spikes.md, S2 part B3).
+export interface OAuthSecretInput {
+  displayName: string; serviceType: string;
+  oauth: { refreshToken: string; initialAccessToken: string; clientId: string; expiresAt: string };
+}
 export interface CloudApi {
   create(input: CloudCreate): Promise<CloudSandbox>; // resolves when the sandbox exists, not when it runs
   waitRunning(id: string): Promise<CloudSandbox>; // resolves when the sandbox is running, rejects if it fails to start
@@ -20,10 +26,12 @@ export interface CloudApi {
   stop(id: string): Promise<void>; // resolves when stopped
   start(id: string): Promise<void>; // resolves when running, rejects if it ends in another state
   renew(id: string, timeoutMs: number): Promise<void>;
-  remove(id: string): Promise<void>; // resolves when gone
+  remove(id: string, opts?: { wait?: boolean }): Promise<void>; // resolves when gone. wait: false resolves once the deletion is accepted
   networkMode(id: string): Promise<string>; // "allowAll" or "denyAll"
   policyLog(id: string): Promise<{ resource: string; decision: string; count: number; reason?: string }[]>;
   secrets(): Promise<CloudSecret[]>;
+  saveSecret(input: OAuthSecretInput, id?: string): Promise<CloudSecret>; // id: the secret to update in place; else a new one
+  removeSecret(id: string): Promise<void>;
   sandboxPolicy(id: string): Promise<{ policyId: string; hosts: string[] } | undefined>;
   setPolicyHosts(policyId: string, hosts: string[]): Promise<void>;
 }

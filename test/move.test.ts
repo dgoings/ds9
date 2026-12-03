@@ -549,3 +549,20 @@ test("a move does not list a service run as interrupted", async () => {
   const { report } = await setUp("local").move({ to: "cloud" });
   assert.deepEqual(report.interrupted, [{ run: "p2", kind: "process" }]);
 });
+
+// sbx moves the sandbox without the cloud backend, so the backend is told to forget the name's id, whatever sbx did.
+test("a move tells the cloud backend to forget the name, right after sbx move, even when sbx fails", async () => {
+  const forgot: string[] = [];
+  for (const [where, to] of [["local", "cloud"], ["cloud", "local"]] as const) {
+    fresh();
+    Object.assign(cloud, { forget: (n: string) => { forgot.push(n); } });
+    const { move } = setUp(where);
+    await move({ to });
+    assert.equal(order[order.indexOf("sbx move") + 1], "cloud.forget");
+  }
+  fresh(); moveAnswer = { code: 1, stderr: "no capacity" };
+  Object.assign(cloud, { forget: (n: string) => { forgot.push(n); } });
+  const { move } = setUp("local");
+  await assert.rejects(move({ to: "cloud" }), /sbx could not move/);
+  assert.deepEqual(forgot, ["ds9-a", "ds9-a", "ds9-a"]);
+});

@@ -1,5 +1,6 @@
 import type { ProcOptions, RunResult, Runner } from "../src/proc.ts";
-import type { CloudApi, CloudCreate, CloudSandbox, CloudSecret } from "../src/cloud/api.ts";
+import type { CloudApi, CloudCreate, CloudSandbox, CloudSecret, OAuthSecretInput } from "../src/cloud/api.ts";
+import { SandboxGone } from "../src/errors.ts";
 import type { Backend, BoxInfo, CreateSpec, ExecOptions, ExecResult, Network, NetworkLog, Rules, SpawnOptions, Where } from "../src/types.ts";
 
 export type FakeAnswer = Partial<RunResult> | ((argv: string[], opts?: ProcOptions) => Partial<RunResult>);
@@ -36,11 +37,13 @@ export class FakeCloudApi implements CloudApi {
   policy: { policyId: string; hosts: string[] } | undefined = undefined;
   allowedHosts: string[] | undefined = [];
   images: Record<string, string> = {};
+  gone = new Set<string>(); // ids a call rejects with SandboxGone, as the SDK's get by id does for a sandbox no longer there
 
   // networkMode and waitRunning are steps create makes on every sandbox: they are answered but not recorded,
   // so `calls` shows what a test did, not what the backend checked afterwards.
   private note(method: keyof CloudApi, ...args: unknown[]): void {
     this.calls.push([method, ...args]);
+    if (typeof args[0] === "string" && this.gone.has(args[0]) && method !== "setPolicyHosts") throw new SandboxGone(args[0]);
     const err = this.fail[method];
     if (err !== undefined) throw err;
   }
@@ -69,14 +72,27 @@ export class FakeCloudApi implements CloudApi {
   async stop(id: string): Promise<void> { this.note("stop", id); this.setStatus(id, "stopped"); }
   async start(id: string): Promise<void> { this.note("start", id); this.setStatus(id, "running"); }
   async renew(id: string, timeoutMs: number): Promise<void> { this.note("renew", id, timeoutMs); }
-  async remove(id: string): Promise<void> { this.note("remove", id); this.sandboxes = this.sandboxes.filter(s => s.id !== id); }
+  async remove(id: string, opts?: { wait?: boolean }): Promise<void> {
+    if (this.gone.has(id)) { this.calls.push(["remove", id]); return; } // as the SDK's remove: an id that names nothing counts as removed
+    if (opts === undefined) this.note("remove", id); else this.note("remove", id, opts);
+    this.sandboxes = this.sandboxes.filter(s => s.id !== id);
+  }
   async networkMode(id: string): Promise<string> {
     const err = this.fail.networkMode;
     if (err !== undefined) throw err;
     return this.modes[id] ?? this.defaultMode;
   }
   async policyLog(id: string): Promise<{ resource: string; decision: string; count: number; reason?: string }[]> { this.note("policyLog", id); return [...this.log]; }
+  private saves = 0;
   async secrets(): Promise<CloudSecret[]> { this.note("secrets"); return [...this.secretList]; }
+  async saveSecret(input: OAuthSecretInput, id?: string): Promise<CloudSecret> {
+    this.note("saveSecret", input, id);
+    // The API stamps each save: the time the secret's material changed.
+    const row: CloudSecret = { id: id ?? `secrets/${input.displayName}`, displayName: input.displayName, serviceType: input.serviceType, updatedAt: new Date(Date.UTC(2026, 11, 3, 0, 0, ++this.saves)).toISOString() };
+    this.secretList = [...this.secretList.filter(s => s.id !== row.id), row];
+    return row;
+  }
+  async removeSecret(id: string): Promise<void> { this.note("removeSecret", id); this.secretList = this.secretList.filter(s => s.id !== id); }
   async sandboxPolicy(id: string): Promise<{ policyId: string; hosts: string[] } | undefined> { this.note("sandboxPolicy", id); return this.policy; }
   async setPolicyHosts(policyId: string, hosts: string[]): Promise<void> { this.note("setPolicyHosts", policyId, hosts); }
 

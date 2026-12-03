@@ -181,7 +181,7 @@ export function makeSweeper(deps: { ds9: Ds9; runner: Runner; home: string; now?
         const box = await deps.ds9.get(b.name, b.where);
         for (const [x, layer] of layers) {
           try {
-            for (const s of await layer.upkeep!(box, { now, dryRun })) {
+            for (const s of await layer.upkeep!(box, { now, dryRun, warn: w => warnings.push(`${b.name}: ${w}`) })) {
               actions.push({ kind: "upkeep", name: b.name, where: b.where, reason: s, ...(dryRun ? {} : { done: true }) });
             }
           } catch (e) { warnings.push(`${b.name}: the ${x} layer's upkeep failed: ${reason(e)}`); }

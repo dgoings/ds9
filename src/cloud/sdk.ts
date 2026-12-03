@@ -1,7 +1,7 @@
 import { ClientKits, pat, Sandboxes, type ClientCreateOptions, type KitLaunchOptions, type Sandbox } from "@docker/sandboxes";
-import { TemplateGone } from "../errors.ts";
+import { SandboxGone, TemplateGone } from "../errors.ts";
 import type { ExecResult } from "../types.ts";
-import type { CloudApi, CloudCreate, CloudSandbox, CloudSecret } from "./api.ts";
+import type { CloudApi, CloudCreate, CloudSandbox, CloudSecret, OAuthSecretInput } from "./api.ts";
 
 const MIB = 1024 * 1024;
 const RETRY = /precondition|conflict|hibernat|stopping/i;
@@ -28,6 +28,12 @@ export function asTemplateGone(e: unknown): unknown {
     return new TemplateGone(raw.message, { cause: e });
   }
   return e;
+}
+
+// The SDK's get by id answers 404 (its NotFoundError) when no sandbox has that id: the sandbox is gone, and a name
+// that stood for it must be looked up again. Any other error is returned as it is.
+export function asSandboxGone(e: unknown, id: string): unknown {
+  return (e as { httpStatus?: unknown } | null | undefined)?.httpStatus === 404 ? new SandboxGone(id, { cause: e }) : e;
 }
 
 const errorFull = (e: unknown): string => {
@@ -81,9 +87,19 @@ export function createInput(input: CloudCreate): ClientCreateOptions {
 }
 
 // A stored secret as DS9 reads it. The service type is what `--secret github` matches when no display name does.
-export function secretRow(s: { name: string; displayName?: unknown; serviceType?: unknown }): CloudSecret {
+// A protobuf Timestamp as the SDK gives it: an RFC 3339 string, a Date, or { seconds, nanos }.
+function stamp(t: unknown): string | undefined {
+  if (typeof t === "string" && t !== "") return t;
+  if (t instanceof Date && !Number.isNaN(t.getTime())) return t.toISOString();
+  if (typeof t === "object" && t !== null && "seconds" in t) return JSON.stringify(t);
+  return undefined;
+}
+
+export function secretRow(s: { name: string; displayName?: unknown; serviceType?: unknown; updatedAt?: unknown }): CloudSecret {
   const row: CloudSecret = { id: s.name, displayName: String(s.displayName ?? "") };
   if (typeof s.serviceType === "string" && s.serviceType !== "") row.serviceType = s.serviceType;
+  const at = stamp(s.updatedAt);
+  if (at !== undefined) row.updatedAt = at;
   return row;
 }
 
@@ -95,10 +111,27 @@ export function effectiveMode(effective: { mode?: unknown; allowNetworks?: reado
   return String(effective?.mode);
 }
 
-export function sdkApi(docker: { username: string; token: string }): CloudApi {
-  const client = new Sandboxes({ auth: pat({ username: docker.username, personalAccessToken: docker.token }) });
+type SecretRowInput = Parameters<typeof secretRow>[0];
+// The part of the SDK client's secrets that saveSecret uses.
+export interface SecretsClient {
+  create(input: OAuthSecretInput): PromiseLike<SecretRowInput>;
+  get(id: string): PromiseLike<{ update(input: { serviceType: string; oauth: OAuthSecretInput["oauth"] }): PromiseLike<SecretRowInput> }>;
+}
 
-  const handle = (id: string): Promise<Sandbox> => client.get(id);
+// A new secret, or with an id an update in place: the id stays, so a sandbox the secret is attached to takes the new
+// material. The name is not sent again.
+export async function saveSecretWith(secrets: SecretsClient, input: OAuthSecretInput, id?: string): Promise<CloudSecret> {
+  if (id === undefined) return secretRow(await secrets.create(input));
+  const current = await secrets.get(id);
+  return secretRow(await current.update({ serviceType: input.serviceType, oauth: input.oauth }));
+}
+
+// client: a stand-in for tests. Without it, a client signed in with the Docker username and token.
+export function sdkApi(docker: { username: string; token: string }, client: Sandboxes = new Sandboxes({ auth: pat({ username: docker.username, personalAccessToken: docker.token }) })): CloudApi {
+
+  const handle = async (id: string): Promise<Sandbox> => {
+    try { return await client.get(id); } catch (e) { throw asSandboxGone(e, id); }
+  };
 
   const summary = (s: Sandbox): CloudSandbox => {
     const out: CloudSandbox = { id: s.name, displayName: s.displayName ?? "", status: String(s.status) };
@@ -197,12 +230,12 @@ export function sdkApi(docker: { username: string; token: string }): CloudApi {
       }
     },
 
-    async remove(id) {
+    async remove(id, opts) {
       const deadline = Date.now() + 90_000;
       for (;;) {
         try {
           const deleting = await (await handle(id)).delete();
-          if (deleting !== undefined) await deleting.waitUntilDeleted();
+          if (deleting !== undefined && opts?.wait !== false) await deleting.waitUntilDeleted();
           return;
         } catch (e) {
           const text = errorText(e);
@@ -233,6 +266,12 @@ export function sdkApi(docker: { username: string; token: string }): CloudApi {
       const out: CloudSecret[] = [];
       for await (const s of client.secrets.all()) out.push(secretRow(s));
       return out;
+    },
+
+    saveSecret: (input, id) => saveSecretWith(client.secrets, input, id),
+
+    async removeSecret(id) {
+      await (await client.secrets.get(id)).delete();
     },
 
     async sandboxPolicy(id) {

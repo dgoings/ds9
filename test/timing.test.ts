@@ -40,7 +40,7 @@ test("with DS9_TIMING=1 a create writes one line per step, the whole create last
   const got = lines(text);
   for (const l of got) assert.match(l, /^ds9 timing: .+ \d+ms$/);
   assert.deepEqual(got.map(l => l.replace(/^ds9 timing: /, "").replace(/ \d+ms$/, "")),
-    ["list local", "backend create", "create mkdir -p", "identity", "extra layer", "create"]);
+    ["list local", "backend create", "create mkdir -p", "identity", "workspace", "extra layer", "create"]);
 });
 
 test("a timed step that fails still writes its line, and rethrows", async t => {
@@ -63,7 +63,7 @@ function boxWith(routes: string): { backend: FakeBackend; box: Box } {
 
 test("with DS9_TIMING=1 serve writes a line for each of its parts", async t => {
   const { backend, box } = boxWith("");
-  backend.execAnswers = [okExec(), okExec(), okExec('{"Self":{"DNSName":"ds9-a.tailxxxxxx.ts.net."}}')];
+  backend.execAnswers = [okExec(), okExec('{"Self":{"DNSName":"ds9-a.tailxxxxxx.ts.net."}}')];
   let url: string | undefined;
   const text = await stderrOf(t, "1", async () => { url = await serve(box, 3773, { scheme: "http", listen: 80 }); });
   assert.deepEqual(steps(text), ["serve read routes", "serve call", "serve save routes", "serve status"]);
@@ -102,7 +102,7 @@ test("with DS9_TIMING=1 the T3 link writes a line for each of its parts, in orde
 
 test("serve and the T3 link write nothing without DS9_TIMING", async t => {
   const { backend, box } = boxWith("");
-  backend.execAnswers = [okExec(), okExec(), okExec('{"Self":{"DNSName":"ds9-a.tailxxxxxx.ts.net."}}')];
+  backend.execAnswers = [okExec(), okExec('{"Self":{"DNSName":"ds9-a.tailxxxxxx.ts.net."}}')];
   assert.equal(await stderrOf(t, undefined, () => serve(box, 3773, { scheme: "http", listen: 80 })), "");
   const linked = linkable();
   assert.equal(await stderrOf(t, undefined, () => link(linked.deps, linked.box)), "");

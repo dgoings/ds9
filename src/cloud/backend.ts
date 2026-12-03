@@ -1,4 +1,4 @@
-import { Ds9Error } from "../errors.ts";
+import { Ds9Error, isSandboxGone } from "../errors.ts";
 import { mergeEntries } from "../netlog.ts";
 import { timed } from "../timing.ts";
 import type { Backend, BoxInfo, CreateSpec, ExecOptions, ExecResult, Network, NetworkLog, Rules, SpawnOptions } from "../types.ts";
@@ -43,6 +43,11 @@ export class CloudBackend implements Backend {
 
   private cliExec: CliExec | undefined;
 
+  // Each sandbox's id by name, for this process only: a name is looked up by listing the whole account, so it is
+  // looked up once (docs/spikes.md, "Where create spends its time"). create and list fill it. rm, stop, forget and
+  // a call that finds the id gone clear a name.
+  private ids = new Map<string, string>();
+
   constructor(api: CloudApi, opts: { cliAllow?: (name: string, hosts: string[]) => Promise<void>; cliRules?: (name: string) => Promise<Rules | undefined>; cliExec?: CliExec } = {}) {
     this.api = api;
     this.cliAllow = opts.cliAllow;
@@ -79,6 +84,7 @@ export class CloudBackend implements Backend {
       try { await this.api.remove(created.id); } catch { leftBehind = [`cloud sandbox ${spec.name}`]; }
       throw new Ds9Error("create", `${spec.name} was created but didn't start: ${message(e)}`, { ...(leftBehind === undefined ? {} : { leftBehind }), cause: e });
     }
+    this.ids.set(spec.name, made.id);
     const box: BoxInfo = { name: spec.name, where: "cloud", id: made.id, status: status(made.status) };
     if (made.createdAt !== undefined) box.createdAt = made.createdAt;
     if (made.expiresAt !== undefined) box.expiresAt = made.expiresAt;
@@ -106,6 +112,7 @@ export class CloudBackend implements Backend {
 
   async list(): Promise<BoxInfo[]> {
     const all = await call("list", "listing sandboxes", () => this.api.list());
+    this.learn(all);
     return Promise.all(all.filter(s => s.displayName.startsWith("ds9-")).map(async (s): Promise<BoxInfo> => {
       const box: BoxInfo = { name: s.displayName, where: "cloud", id: s.id, status: status(s.status) };
       if (s.createdAt !== undefined) box.createdAt = s.createdAt;
@@ -118,12 +125,43 @@ export class CloudBackend implements Backend {
     }));
   }
 
-  private async find(step: string, name: string): Promise<CloudSandbox> {
+  // A listing is the whole account, so it replaces every id: a name it shows once gets that id, and any other is dropped.
+  private learn(all: CloudSandbox[]): void {
+    const seen = new Map<string, number>();
+    for (const s of all) seen.set(s.displayName, (seen.get(s.displayName) ?? 0) + 1);
+    this.ids.clear();
+    for (const s of all) if (seen.get(s.displayName) === 1) this.ids.set(s.displayName, s.id);
+  }
+
+  // Drops what this backend knows of a name's id. A move calls it: sbx moves a sandbox without this backend.
+  forget(name: string): void {
+    this.ids.delete(name);
+  }
+
+  private async find(step: string, name: string): Promise<string> {
     const all = await call(step, "listing sandboxes", () => this.api.list());
+    this.learn(all);
     const hits = all.filter(s => s.displayName === name);
     if (hits.length === 0) throw new Ds9Error(step, `no cloud sandbox named ${name}`);
     if (hits.length > 1) throw new Ds9Error(step, `two cloud sandboxes are named ${name}`);
-    return hits[0]!;
+    return hits[0]!.id;
+  }
+
+  // Runs fn with the sandbox's id: the one known, else one found by listing. When a known id turns out gone, the
+  // name is looked up once more and fn runs again: a gone sandbox ran nothing.
+  private async withId<T>(step: string, name: string, fn: (id: string) => Promise<T>): Promise<T> {
+    const known = this.ids.get(name);
+    if (known !== undefined) {
+      try { return await fn(known); } catch (e) {
+        if (!isSandboxGone(e)) throw e;
+        this.ids.delete(name);
+      }
+    }
+    const id = await this.find(step, name);
+    try { return await fn(id); } catch (e) {
+      if (isSandboxGone(e)) this.ids.delete(name);
+      throw e;
+    }
   }
 
   // Input is never dropped: without sbx it is refused. It never travels with env, so no value can reach an argv.
@@ -132,62 +170,59 @@ export class CloudBackend implements Backend {
       const cliExec = this.cliExec;
       if (cliExec === undefined) throw new Ds9Error("exec", "passing input to a cloud sandbox needs sbx");
       if (opts.env !== undefined) throw new Ds9Error("exec", "a cloud exec can't take both input and env");
-      await this.find("exec", name);
+      if (!this.ids.has(name)) await this.find("exec", name);
       const piped: { cwd?: string; timeoutMs?: number; input: string | Uint8Array } = { input: opts.input };
       if (opts.cwd !== undefined) piped.cwd = opts.cwd;
       if (opts.timeoutMs !== undefined) piped.timeoutMs = opts.timeoutMs;
       return call("exec", `running ${argv[0] ?? "the command"} in ${name}`, () => cliExec(name, argv, piped));
     }
-    const s = await this.find("exec", name);
     const run: { cwd?: string; env?: Record<string, string>; timeoutMs?: number } = {};
     if (opts.cwd !== undefined) run.cwd = opts.cwd;
     if (opts.env !== undefined) run.env = opts.env;
     if (opts.timeoutMs !== undefined) run.timeoutMs = opts.timeoutMs;
-    return call("exec", `running ${argv[0] ?? "the command"} in ${name}`, () => this.api.run(s.id, argv, run));
+    return this.withId("exec", name, id => call("exec", `running ${argv[0] ?? "the command"} in ${name}`, () => this.api.run(id, argv, run)));
   }
 
   async spawn(name: string, argv: string[], opts: SpawnOptions = {}): Promise<void> {
-    const s = await this.find("start", name);
     const run: SpawnOptions = {};
     if (opts.cwd !== undefined) run.cwd = opts.cwd;
     if (opts.env !== undefined) run.env = opts.env;
     if (opts.label !== undefined) run.label = opts.label;
-    await call("start", `starting ${argv[0] ?? "the process"} in ${name}`, () => this.api.spawn(s.id, argv, run));
+    await this.withId("start", name, id => call("start", `starting ${argv[0] ?? "the process"} in ${name}`, () => this.api.spawn(id, argv, run)));
   }
 
   async readFile(name: string, path: string): Promise<Uint8Array> {
-    const s = await this.find("readFile", name);
-    return call("readFile", `reading ${path} in ${name}`, () => this.api.read(s.id, path));
+    return this.withId("readFile", name, id => call("readFile", `reading ${path} in ${name}`, () => this.api.read(id, path)));
   }
 
   async writeFile(name: string, path: string, data: Uint8Array): Promise<void> {
-    const s = await this.find("writeFile", name);
-    await call("writeFile", `writing ${path} in ${name}`, () => this.api.write(s.id, path, data));
+    await this.withId("writeFile", name, id => call("writeFile", `writing ${path} in ${name}`, () => this.api.write(id, path, data)));
   }
 
   async stop(name: string): Promise<void> {
-    const s = await this.find("stop", name);
-    await call("stop", `stopping ${name}`, () => this.api.stop(s.id));
+    try {
+      await this.withId("stop", name, id => call("stop", `stopping ${name}`, () => this.api.stop(id)));
+    } finally { this.ids.delete(name); }
   }
 
   async start(name: string): Promise<void> {
-    const s = await this.find("start", name);
-    await call("start", `starting ${name}`, () => this.api.start(s.id));
+    await this.withId("start", name, id => call("start", `starting ${name}`, () => this.api.start(id)));
   }
 
   async renew(name: string, ttlMs: number): Promise<void> {
-    const s = await this.find("renew", name);
-    await call("renew", `renewing ${name}`, () => this.api.renew(s.id, ttlMs));
+    await this.withId("renew", name, id => call("renew", `renewing ${name}`, () => this.api.renew(id, ttlMs)));
   }
 
   async remove(name: string): Promise<void> {
-    const s = await this.find("remove", name);
-    await call("remove", `removing ${name}`, () => this.api.remove(s.id));
+    // Always looked up: the API's remove counts an id that names nothing as removed, so a stale id would hide a sandbox.
+    try {
+      const id = await this.find("remove", name);
+      await call("remove", `removing ${name}`, () => this.api.remove(id));
+    } finally { this.ids.delete(name); }
   }
 
   async networkLog(name: string): Promise<NetworkLog> {
-    const s = await this.find("networkLog", name);
-    const rows = await call("networkLog", `reading the network log of ${name}`, () => this.api.policyLog(s.id));
+    const rows = await this.withId("networkLog", name, id => call("networkLog", `reading the network log of ${name}`, () => this.api.policyLog(id)));
     const entries = (decision: string) => mergeEntries(rows.filter(r => r.decision === decision).map(r => ({
       host: r.resource, count: r.count, ...(r.reason === undefined ? {} : { reason: r.reason }),
     })));
@@ -196,14 +231,23 @@ export class CloudBackend implements Backend {
 
   async allow(name: string, hosts: string[], opts: { restart?: boolean } = {}): Promise<void> {
     if (hosts.length === 0) return;
-    const s = await this.find("allow", name);
     // Restart, when asked for, is the route taken even where sbx is there: the person chose it.
     const viaSbx = this.cliAllow !== undefined && opts.restart !== true;
-    let inForce: string[] | undefined;
-    try { inForce = await this.api.allowed(s.id); } catch (e) {
-      if (viaSbx || opts.restart === true) {
-        throw new Ds9Error("allow", `can't read ${name}'s network rules (${message(e)}), so nothing was changed`, { cause: e });
+    // Only a gone sandbox fails the read here, so that the name is looked up again; any other failure is judged below.
+    const [id, read] = await this.withId("allow", name, async (id): Promise<[string, { hosts: string[] | undefined } | { error: unknown }]> => {
+      try { return [id, { hosts: await this.api.allowed(id) }]; } catch (e) {
+        if (isSandboxGone(e)) throw e;
+        return [id, { error: e }];
       }
+    }).catch((e: unknown) => {
+      // Gone even after a fresh lookup: say so as this step, as every other method does.
+      if (isSandboxGone(e)) throw new Ds9Error("allow", `can't read ${name}'s network rules (${message(e)}), so nothing was changed`, { cause: e });
+      throw e;
+    });
+    let inForce: string[] | undefined;
+    if ("hosts" in read) inForce = read.hosts;
+    else if (viaSbx || opts.restart === true) {
+      throw new Ds9Error("allow", `can't read ${name}'s network rules (${message(read.error)}), so nothing was changed`, { cause: read.error });
     }
 
     if (viaSbx) {
@@ -219,18 +263,17 @@ export class CloudBackend implements Backend {
     if (inForce === undefined) {
       throw new Ds9Error("allow", "sbx has changed this sandbox's rules, so only sbx can change them now. Allow the host from a laptop.");
     }
-    const policy = await call("allow", `reading the rules of ${name}`, () => this.api.sandboxPolicy(s.id));
+    const policy = await call("allow", `reading the rules of ${name}`, () => this.api.sandboxPolicy(id));
     if (policy === undefined) {
       throw new Ds9Error("allow", "this sandbox has no rules of its own to change: it is open, or sbx moved it to the cloud.");
     }
     await call("allow", `changing the rules of ${name}`, () => this.api.setPolicyHosts(policy.policyId, [...new Set([...policy.hosts, ...hosts])]));
-    await call("allow", `stopping ${name}`, () => this.api.stop(s.id));
-    await call("allow", `starting ${name}`, () => this.api.start(s.id));
+    await call("allow", `stopping ${name}`, () => this.api.stop(id));
+    await call("allow", `starting ${name}`, () => this.api.start(id));
   }
 
   async rules(name: string): Promise<Rules | undefined> {
-    const s = await this.find("rules", name);
-    const hosts = await call("rules", `reading the rules of ${name}`, () => this.api.allowed(s.id));
+    const hosts = await this.withId("rules", name, id => call("rules", `reading the rules of ${name}`, () => this.api.allowed(id)));
     if (hosts === undefined) return this.cliRules === undefined ? undefined : call("rules", `reading the rules of ${name} with sbx`, () => this.cliRules!(name));
     return { open: hosts.includes("**"), hosts: [...new Set(hosts)].filter(h => h !== "**").sort() };
   }
@@ -238,9 +281,8 @@ export class CloudBackend implements Backend {
   async restore(name: string, rules: Rules): Promise<void> {
     if (this.cliAllow === undefined) throw new Ds9Error("restore", "putting rules back on a cloud sandbox needs sbx");
     if (!rules.open && rules.hosts.length === 0) return;
-    const s = await this.find("restore", name);
     // sbx's allow replaces the rules a sandbox was created with, so the hosts in force go along.
-    const inForce = await call("restore", `reading the rules of ${name}`, () => this.api.allowed(s.id));
+    const inForce = await this.withId("restore", name, id => call("restore", `reading the rules of ${name}`, () => this.api.allowed(id)));
     const send = [...new Set([...(inForce ?? []), ...(rules.open ? ["**"] : []), ...rules.hosts])];
     await call("restore", `putting rules back on ${name}`, () => this.cliAllow!(name, send));
   }

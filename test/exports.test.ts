@@ -21,7 +21,7 @@ test("the tailnet entry exports the layer, serve, the API and the credentials re
 });
 
 test("the t3 entry exports the layer, the CLI, link, pair and the QR encoder", () => {
-  assert.deepEqual(Object.keys(t3).sort(), ["T3", "encode", "link", "pair", "render", "t3Cli", "t3Layer", "workerUrl"]);
+  assert.deepEqual(Object.keys(t3).sort(), ["T3", "checkServerToken", "encode", "giveServerToken", "link", "pair", "render", "t3Cli", "t3Layer", "workerUrl"]);
   const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
   assert.equal(pkg.exports["./t3"], "./dist/t3/index.js");
 });

@@ -1,0 +1,200 @@
+// The Claude sign-in DS9 stores for T3 threads in a cloud sandbox: the `claude setup-token` token as an `anthropic`
+// secret of the OAuth kind in the Docker cloud account (docs/spikes.md, S2 part B3). Docker's proxy adds it to each
+// request, so the sandbox never holds the token. sbx on the laptop takes no OAuth material, so a laptop T3 sandbox
+// gets the token in its T3 server's environment instead (src/t3/layer.ts).
+//
+// A record in the DS9 home says DS9 stored it, and from which token: a salted hash and the date, never the token. The
+// secret is the account's and the record this laptop's: another laptop's store changes the secret in place. So the
+// record also keeps the time the API gave the secret's material when this laptop stored it. The API's secrets hold no
+// description of ours; that time is what this laptop can compare. It stays the same while sandboxes use the sign-in
+// (measured on 2026-12-03: hours of cloud thread runs left it at the store's time).
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { CloudApi, CloudSecret, OAuthSecretInput } from "./cloud/api.ts";
+import { Ds9Error } from "./errors.ts";
+import type { Runner } from "./proc.ts";
+import type { ClaudeSignIns, SignInStatus, StoreReport, Where } from "./types.ts";
+
+export type { ClaudeSignIns, SignInStatus, StoreReport };
+
+export const CLAUDE_SECRET = "ds9-claude";
+// Claude Code's public OAuth client id. The API refuses an OAuth secret without one.
+export const CLAUDE_CLIENT_ID = "9d1c250a-e61b-44d9-88ed-5944d1962f5e";
+// A setup-token token has no refresh token. A refresh with this one must fail, so expiresAt is kept well inside the
+// token's year: no refresh is asked for before it.
+export const NO_REFRESH = "ds9-no-refresh-token";
+// DS9 doesn't know when the token was made, so the sign-in lasts 300 days from the day DS9 stored it.
+export const SIGN_IN_DAYS = 300;
+export const RECORD_FILE = "claude-signin.json";
+const DAY_MS = 24 * 3600 * 1000;
+const SERVICE = "anthropic";
+const LAPTOP_SIGN_IN = "sbx has a stored Claude sign-in, and it would be sent in place of your token. Remove it: sbx secret rm anthropic";
+
+// secretUpdatedAt: the secret's updatedAt from the API at this laptop's store. Records made before it was kept lack it.
+export interface SignInRecord { version: 1; salt: string; hash: string; storedAt: string; expiresAt: string; secretUpdatedAt?: string }
+export interface SignInDeps { api?: CloudApi; home: string; runner: Runner; now?: () => Date }
+
+export function claudeSecret(token: string, at: Date): OAuthSecretInput {
+  return {
+    displayName: CLAUDE_SECRET, serviceType: SERVICE,
+    oauth: { refreshToken: NO_REFRESH, initialAccessToken: token, clientId: CLAUDE_CLIENT_ID, expiresAt: new Date(at.getTime() + SIGN_IN_DAYS * DAY_MS).toISOString() },
+  };
+}
+
+const digest = (salt: string, token: string): string => createHmac("sha256", Buffer.from(salt, "hex")).update(token).digest("hex");
+
+export function matches(record: SignInRecord, token: string): boolean {
+  const want = Buffer.from(record.hash, "hex");
+  const got = Buffer.from(digest(record.salt, token), "hex");
+  return want.length === got.length && timingSafeEqual(want, got);
+}
+
+// A record that is missing, can't be read or isn't one counts as none.
+export function readRecord(home: string): SignInRecord | undefined {
+  let parsed: unknown;
+  try { parsed = JSON.parse(readFileSync(join(home, RECORD_FILE), "utf8")); } catch { return undefined; }
+  const r = parsed as Partial<SignInRecord> | null;
+  if (r === null || typeof r !== "object" || r.version !== 1) return undefined;
+  if (typeof r.salt !== "string" || !/^[0-9a-f]{32,}$/.test(r.salt)) return undefined;
+  if (typeof r.hash !== "string" || !/^[0-9a-f]{64}$/.test(r.hash)) return undefined;
+  if (typeof r.storedAt !== "string" || typeof r.expiresAt !== "string") return undefined;
+  if (r.secretUpdatedAt !== undefined && typeof r.secretUpdatedAt !== "string") return undefined;
+  return r as SignInRecord;
+}
+
+function writeRecord(home: string, token: string, storedAt: string, expiresAt: string, secretUpdatedAt: string | undefined): void {
+  mkdirSync(home, { recursive: true, mode: 0o700 });
+  const salt = randomBytes(16).toString("hex");
+  const record: SignInRecord = { version: 1, salt, hash: digest(salt, token), storedAt, expiresAt, ...(secretUpdatedAt === undefined ? {} : { secretUpdatedAt }) };
+  const file = join(home, RECORD_FILE);
+  writeFileSync(`${file}.tmp`, JSON.stringify(record) + "\n", { mode: 0o600 });
+  renameSync(`${file}.tmp`, file);
+}
+
+const claudeOnes = (all: CloudSecret[]): CloudSecret[] => all.filter(s => s.serviceType === SERVICE);
+const foreign = (all: CloudSecret[]): CloudSecret[] => claudeOnes(all).filter(s => s.displayName !== CLAUDE_SECRET);
+const ours = (all: CloudSecret[]): CloudSecret | undefined => claudeOnes(all).find(s => s.displayName === CLAUDE_SECRET);
+
+// An API error's words, with any token-shaped text taken out. The cause is never kept: it may hold the request.
+function said(e: unknown, token?: string): string {
+  let text = e instanceof Error ? e.message : String(e);
+  if (token !== undefined && token !== "") text = text.split(token).join("[token]");
+  return text.replace(/sk-ant-[A-Za-z0-9_-]+/g, "[token]");
+}
+
+async function laptopSignIn(runner: Runner): Promise<boolean> {
+  const r = await runner(["sbx", "secret", "ls", "--service", SERVICE, "-q"]);
+  return r.code === 0 && r.stdout.trim() !== "";
+}
+
+// Did another store change DS9's secret after this laptop's? Unknown, and so not refused, when either time is missing.
+const changedSince = (record: SignInRecord, secret: CloudSecret): boolean =>
+  record.secretUpdatedAt !== undefined && secret.updatedAt !== undefined && record.secretUpdatedAt !== secret.updatedAt;
+
+// Why `ds9 agent` must not run with this token here (a string), a warning to go on with, or undefined to go on. A stored
+// sign-in is sent in place of the token. On the laptop DS9 never stores one, so any is refused. In the cloud the one
+// this laptop stored from this same token is the token, so it is let through. A cloud account whose secrets can't be
+// listed is not checked: the run goes on, with a warning.
+export async function signInRefusal(deps: SignInDeps, where: Where, token: string): Promise<string | { warning: string } | undefined> {
+  if (where === "local") return (await laptopSignIn(deps.runner)) ? LAPTOP_SIGN_IN : undefined;
+  if (deps.api === undefined) return undefined;
+  let all: CloudSecret[];
+  try { all = await deps.api.secrets(); } catch (e) {
+    return { warning: `couldn't check for a stored Claude sign-in in the Docker cloud account (${said(e, token)}). If one is there and isn't from your token, it is sent in place of yours: see ds9 claude status` };
+  }
+  const others = foreign(all);
+  if (others.length > 0) {
+    return `the Docker cloud account has a stored Claude sign-in DS9 didn't store (${others.map(s => s.displayName).join(", ")}), and it would be sent in place of your token. Remove it: sbx --cloud secret rm anthropic`;
+  }
+  const stored = ours(all);
+  if (stored === undefined) return undefined;
+  const record = readRecord(deps.home);
+  if (record === undefined) {
+    return `the Docker cloud account has the Claude sign-in ${CLAUDE_SECRET}, but this laptop has no record that DS9 stored it from your token. Store it again: ds9 claude store`;
+  }
+  if (!matches(record, token)) {
+    return `the Claude sign-in DS9 stored in the Docker cloud account was made from another token, so it would be sent in place of yours. Store the token you have now: ds9 claude store`;
+  }
+  if (changedSince(record, stored)) {
+    return `the Claude sign-in DS9 stored in the Docker cloud account changed after this laptop stored it: another laptop of this account may have stored its own token, which would be sent in place of yours. Store yours again: ds9 claude store`;
+  }
+  return undefined;
+}
+
+export function claudeSignIns(deps: SignInDeps): ClaudeSignIns {
+  const now = deps.now ?? (() => new Date());
+  const cloud = (): CloudApi => {
+    if (deps.api === undefined) {
+      throw new Ds9Error("claude", "the cloud isn't set up: DS9 stores the Claude sign-in in the Docker cloud account, and needs the Docker token for it (see The Docker token in docs/usage.md)");
+    }
+    return deps.api;
+  };
+  const list = async (api: CloudApi, token?: string): Promise<CloudSecret[]> => {
+    try { return await api.secrets(); } catch (e) {
+      throw new Ds9Error("claude", `listing the Docker account's secrets failed: ${said(e, token)}`);
+    }
+  };
+
+  return {
+    async store(token) {
+      if (token === "") throw new Ds9Error("claude", "the Claude token is empty");
+      const api = cloud();
+      const all = await list(api, token);
+      const others = foreign(all);
+      if (others.length > 0) {
+        throw new Ds9Error("claude", `the Docker cloud account already has a Claude sign-in DS9 didn't store: ${others.map(s => s.displayName).join(", ")}. A sandbox would get it in place of yours. Remove it (sbx --cloud secret rm anthropic), then run ds9 claude store again`);
+      }
+      const at = now();
+      const input = claudeSecret(token, at);
+      const existing = ours(all);
+      let saved: CloudSecret;
+      try { saved = await api.saveSecret(input, existing?.id); } catch (e) {
+        throw new Ds9Error("claude", `storing the Claude sign-in failed: ${said(e, token)}`);
+      }
+      const storedAt = at.toISOString();
+      try { writeRecord(deps.home, token, storedAt, input.oauth.expiresAt, saved.updatedAt); } catch (e) {
+        throw new Ds9Error("claude", `the Claude sign-in is stored, but the record in ${deps.home} could not be written (${said(e, token)}), so ds9 agent will refuse to run in the cloud. Fix the folder and run ds9 claude store again`);
+      }
+      return { secret: CLAUDE_SECRET, replaced: existing !== undefined, storedAt, expiresAt: input.oauth.expiresAt, laptop: "environment" };
+    },
+
+    async status(token) {
+      const record = readRecord(deps.home);
+      let cloudState: SignInStatus["cloud"];
+      if (deps.api === undefined) cloudState = { none: "no Docker token" };
+      else {
+        try {
+          const all = claudeOnes(await deps.api.secrets());
+          const stored = ours(all);
+          const known = stored?.updatedAt !== undefined && record?.secretUpdatedAt !== undefined;
+          cloudState = {
+            names: all.map(s => s.displayName), ds9: stored !== undefined,
+            ...(known ? { fromHere: !changedSince(record!, stored!) } : {}),
+          };
+        } catch (e) { cloudState = { error: said(e, token) }; }
+      }
+      let sbxSignIn = false;
+      try { sbxSignIn = await laptopSignIn(deps.runner); } catch { sbxSignIn = false; }
+      return {
+        cloud: cloudState,
+        ...(record === undefined ? {} : { record: { storedAt: record.storedAt, expiresAt: record.expiresAt } }),
+        token: token === undefined || record === undefined ? "none" : matches(record, token) ? "matches" : "differs",
+        laptop: { way: "environment", sbxSignIn },
+      };
+    },
+
+    async remove() {
+      const api = cloud();
+      const mine = claudeOnes(await list(api)).filter(s => s.displayName === CLAUDE_SECRET);
+      for (const s of mine) {
+        try { await api.removeSecret(s.id); } catch (e) {
+          throw new Ds9Error("claude", `removing ${CLAUDE_SECRET} failed: ${said(e)}`);
+        }
+      }
+      const had = readRecord(deps.home) !== undefined;
+      rmSync(join(deps.home, RECORD_FILE), { force: true });
+      return { removed: mine.map(s => s.displayName), record: had };
+    },
+  };
+}

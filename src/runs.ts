@@ -31,6 +31,10 @@ const REMOVE = 'rm -rf "$1"';
 // time any file under the runs folder changed, in seconds. A service run (see SERVICE) counts for neither. stat -c is GNU's and stat -f is BSD's: the sandbox has the first.
 const ACTIVITY = 'o=$(for d in "$1"/*/; do [ -d "$d" ] || continue; grep -q \'"label":"ds9 service: \' "${d}meta.json" 2>/dev/null && continue; s=$(sh -c "$2" ds9-run "${d%/}"); if [ "$s" = running ] || [ "$s" = starting ]; then echo yes; fi; find "$d" -type f -exec sh -c \'for f; do stat -c %Y "$f" 2>/dev/null || stat -f %m "$f"; done\' ds9-run {} + 2>/dev/null; done); if echo "$o" | grep -q yes; then echo yes; else echo no; fi; echo "$o" | grep -v yes | sort -n | tail -1; true';
 const LIST = 'for m in "$1"/*/meta.json; do [ -f "$m" ] && { cat "$m"; echo; }; done; true';
+// PREPARE for a service run. "$2" is the service's label as its record's JSON reads, and "$3" the STATE script. First
+// removes the folder of each run of that service that was lost, as a run whose folder came back with a move is. Its
+// exited runs are kept: their logs say why they ended. The clean-up can't fail the start: the mkdir's status is the script's.
+const PREPARE_SERVICE = 'umask 077; for d in "${1%/*}"/*/; do [ -f "${d}meta.json" ] || continue; grep -qF -- "$2" "${d}meta.json" || continue; [ "$(sh -c "$3" ds9-run "${d%/}")" = lost ] && rm -rf "${d%/}"; done; mkdir -p "$1"';
 
 const ACTIVITY_LIMIT_MS = 60_000;
 const ID = /^[a-z0-9-]{1,64}$/;
@@ -144,7 +148,12 @@ export async function startProc(target: Target, argv: string[], opts: StartOptio
     argv, cwd: opts.cwd ?? DEFAULT_CWD, startedAt: new Date().toISOString(),
   };
   const dir = `${target.runs}/${id}`;
-  const made = await target.exec(["sh", "-c", PREPARE, "ds9-run", dir], { cwd: "/" });
+  // A run's folder travels with a move and its process does not, so starting a service again removes the records of its
+  // runs that were lost, in the same command that makes the folder.
+  const prepare = opts.label !== undefined && isService(opts)
+    ? ["sh", "-c", PREPARE_SERVICE, "ds9-run", dir, JSON.stringify({ label: opts.label }).slice(1, -1), STATE]
+    : ["sh", "-c", PREPARE, "ds9-run", dir];
+  const made = await target.exec(prepare, { cwd: "/" });
   if (made.exitCode !== 0) throw new Ds9Error("start", `could not make the run folder in ${target.name}: ${(made.stderr || made.stdout).trim().slice(-500)}`);
   const giveUp = async (err: Ds9Error): Promise<never> => {
     let left: string[] = [];

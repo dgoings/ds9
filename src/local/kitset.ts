@@ -74,7 +74,8 @@ export async function buildKitSet(
   const warnings: string[] = [];
   try {
     const id = made.id;
-    await timed("kits remove build sandbox", () => api.remove(id));
+    // Asked for, not waited for: the template is already known, and the sandbox goes on its own.
+    await timed("kits remove build sandbox", () => api.remove(id, { wait: false }));
   } catch (e) {
     warnings.push(`couldn't remove the build sandbox ${build} (${reason(e)}). Remove it: ds9 rm ${build} --force --cloud`);
   }
