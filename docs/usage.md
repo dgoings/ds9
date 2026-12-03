@@ -177,8 +177,8 @@ Make them as [setup.md](setup.md) says in "The Tailscale OAuth client": the
 scopes Devices Core (write) and Auth Keys (write), each with the tag
 `tag:sbx`. The tailnet policy needs what "The tailnet policy" there adds:
 `tag:sbx` in `tagOwners`, a rule that lets your devices reach `tag:sbx` on
-port 443, and the `disable-captive-portal-detection` node attribute for
-`tag:sbx`. The secret stays on the laptop. A sandbox only sees a one-use
+ports 80 and 443, and the `disable-captive-portal-detection` node attribute
+for `tag:sbx`. The secret stays on the laptop. A sandbox only sees a one-use
 login key.
 
 ## The T3 CLI
@@ -644,7 +644,7 @@ arrive, and removes it once none is missing. The network rules: DS9 reads
 them from outside before the move and puts them back after it, because no
 rule travels on its own. An open sandbox arrives restricted, and DS9 opens
 it again. A sandbox made with `--tailnet` starts its tailnet daemon where
-none runs, logs in to the tailnet again, and serves its saved port again. A
+none runs, logs in to the tailnet again, and serves each saved route again. A
 sandbox made with `--t3` also starts its T3 server, keeps its T3 link (see
 `ds9 create --t3`), and gets a message in each recent thread. A failure in
 these steps is a warning, since the move worked.
@@ -931,8 +931,23 @@ https://ds9-web.tail1234.ts.net
 With `--json`: `{"name":"ds9-web","port":3000,"url":"https://ds9-web.tail1234.ts.net"}`.
 The port is a whole number from 1 to 65535; anything else is a usage error.
 Something in the sandbox has to listen on that port: start it with
-`ds9 exec <box> --detach`. `serve` saves the port in
-`/home/agent/.ds9/tailnet-serve`, so a move serves it again. After a move
+`ds9 exec <box> --detach`. `serve` saves the route in
+`/home/agent/.ds9/tailnet-serve`, so a move serves it again. The file has
+one route a line: the scheme, the port it listens on, and the sandbox's
+port, such as `https 443 3000`. A route on the same listen port replaces
+the old one, so a later `ds9 serve` takes 443 from the one before. A file
+from before this form holds a bare port, which reads as `https 443 <port>`.
+If the file is there but can't be read, `serve` fails and serves nothing,
+rather than lose the routes in it.
+
+**On a `--t3` sandbox, 443 is for pairing.** `ds9 pair` serves T3 on 443.
+`ds9 serve <box> <port>` takes 443 for that port and warns: `<box> runs T3,
+and ds9 pair needs 443 for it: pair refuses while 443 serves port <port>.
+Give 443 back to T3 with: ds9 serve <box> 3773`. Until then `ds9 pair`
+refuses with a message that names the port. `ds9 serve <box> 3773` gives
+443 back to T3 and stops serving the other port. With `--json` the warning
+is in `warnings`.
+After a move
 the arrival starts `tailscaled` where it is not running, and logs in again
 when it is not on the tailnet. A failure there is a warning, since the move
 worked.
@@ -963,11 +978,14 @@ when Docker builds the kit. Docker keeps a built kit, so a later T3 release
 arrives only when the kit is built again. The server publishes nothing by
 itself. Once the sandbox is on the tailnet, the create:
 
-1. serves port 3773, as `ds9 serve` does;
-2. waits up to 180 seconds for T3 to answer at the sandbox's tailnet
-   address, asked from the laptop;
-3. links it to the laptop's T3 Code: a pairing code made in the sandbox goes
-   to `t3 environment link`, with full access;
+1. serves port 3773 over plain HTTP on port 80 (`tailscale serve --bg
+   --http=80 http://127.0.0.1:3773`), and saves that route as `ds9 serve`
+   does;
+2. waits up to 180 seconds for T3 to answer at
+   `http://<name>.<tailnet>.ts.net`, asked from the laptop every half
+   second with a 2 second limit;
+3. links it to the laptop's T3 Code at that URL: a pairing code made in the
+   sandbox goes to `t3 environment link`, with full access;
 4. adds `/home/agent/workspace` as a T3 project, when it is a checkout, and
    keeps the project id in `/home/agent/.ds9/t3.json`.
 
@@ -976,12 +994,33 @@ create does. It prints the sandbox and its T3 address:
 
 ```
 ds9-hello-world-k3x9q  local  open
-T3: https://ds9-hello-world-k3x9q.tail1234.ts.net
+T3: http://ds9-hello-world-k3x9q.tail1234.ts.net
 ```
 
 ```json
-{"name":"ds9-hello-world-k3x9q","where":"local","network":"open","warnings":[],"url":"https://ds9-hello-world-k3x9q.tail1234.ts.net"}
+{"name":"ds9-hello-world-k3x9q","where":"local","network":"open","warnings":[],"url":"http://ds9-hello-world-k3x9q.tail1234.ts.net"}
 ```
+
+**Why plain HTTP.** An HTTPS link waits about 33 seconds for a Let's
+Encrypt certificate on every create. Inside the tailnet, WireGuard already
+encrypts the traffic and proves each peer, so the link skips TLS. That holds
+only while the request stays on the tailnet, so every URL DS9 gives out uses
+the sandbox's MagicDNS name, never its `100.x` address: off the tailnet that
+name doesn't resolve, but the address could reach someone else in clear.
+Over http, T3's web page has no notifications, its copy buttons fall back to
+⌘C, and guest sharing doesn't work; the desktop app's link is not affected.
+`ds9 pair` uses HTTPS (see `ds9 pair <box>`).
+
+**T3's port is reachable without Serve.** In the sandbox, `tailscaled` hands
+a tailnet connection to the sandbox's address and a port straight to
+`127.0.0.1` on that port. So a peer the policy lets reach other ports (an
+allow-all rule does) reaches T3 on `<name>.<tailnet>.ts.net:3773`, and any
+other server that listens on `127.0.0.1`. The rule in setup.md, ports 80
+and 443 only, doesn't let it. T3 still asks for pairing. Moving T3 to `127.0.0.2` would close
+this for T3's port, but the T3 CLI in the sandbox then fails: its requests to
+`127.0.0.2` go to the egress proxy, since `NO_PROXY` covers only
+`127.0.0.1`. So T3 stays on `127.0.0.1`, and the bypass is kept for its
+port.
 
 **In the cloud.** `ds9 create --cloud --t3 --secret github --repo
 <owner/name>` works. The kits are built into a cloud template on this
@@ -991,13 +1030,31 @@ takes about 90 seconds (see "Kits in the cloud"). A T3 thread in the sandbox
 can't sign in to Claude yet: see "What works in this version".
 
 **The link.** T3 Code holds it. DS9 keeps no record of it, and finds a
-sandbox's link by its tailnet address in `t3 environment list --json`. The
-link keeps working across a stop and a start, and across a move either way
-(measured, see `docs/spikes.md`). A link expires after 30 days. The hourly
-sweep renews it when it expires within 7 days, for a running sandbox. For a
-sandbox that was stopped past that, start it and run `ds9 link`.
+sandbox's link in `t3 environment list --json` by its host,
+`<name>.<tailnet>.ts.net`: over http or https, on the default port or 3773.
+So `rm`, the sweep and upkeep also find a link made over HTTPS before this
+version. The link keeps working across a stop and a start, and across a
+move either way (measured, see `docs/spikes.md`). A link expires after 30
+days. The hourly sweep renews it when it expires within 7 days, for a
+running sandbox. For a sandbox that was stopped past that, start it and run
+`ds9 link`.
 
-**After a move** the T3 server is started where it is not running, and each
+**A sandbox linked over HTTPS** (made before this version) moves to http
+when its link is renewed. `ds9 link`, the sweep's renewal and a move each
+serve the http route first if it isn't saved. T3 refuses a second link to
+one sandbox at another address ("already linked at another address"), so
+`ds9 link` and the sweep's renewal unlink the old https link first, but
+only once the http URL answers, and then link over http. The environment
+keeps its id. The sweep reports `unlinked the old T3 link of <box> at
+https://…`. If the http URL never answers (a policy without port 80), the
+renewal fails, and the https link is kept until it expires; each sweep
+tries again, and waits 180 seconds for the http URL each time. If the http
+link fails after the https one was unlinked, DS9 links the https URL back
+once. If that fails too, the error says the sandbox has no T3 link: run
+`ds9 link <box>`.
+
+**After a move** the T3 server is started where it is not running, the
+arrival waits for T3 at its http URL with the short probe, and each
 thread changed in the last day gets a message that names the side it
 arrived on:
 
@@ -1026,7 +1083,9 @@ running, and made with `--t3`:
 Linked ds9-hello-world-k3x9q to T3 as <environmentId>.
 ```
 
-With `--json`: `{"name":"...","url":"https://...","environmentId":"..."}`.
+With `--json`: `{"name":"...","url":"http://...","environmentId":"..."}`,
+and `"replaced":["https://..."]` when it unlinked a link of the sandbox at
+another address first (see "A sandbox linked over HTTPS").
 A stopped sandbox is refused with `<box> is stopped. Start it first: ds9
 start <box> --local` (or `--cloud`). One without T3 is refused with `<box>
 has no T3 server. Make one with ds9 create --t3`.
@@ -1043,6 +1102,20 @@ sandbox's T3 threads. `--device` is the name the device gets in T3,
 `phone` unless given: letters, digits, space, `.`, `_` and `-`, up to 40
 characters. It prints three things: the pairing URL, an app link, and a QR
 code of the URL. The link works once and expires in 10 minutes.
+
+**The pairing URL is HTTPS**, `https://<name>.<tailnet>.ts.net/pair#token=…`,
+since the phone app may refuse plain HTTP. A create doesn't serve HTTPS, so
+the first `ds9 pair` of a sandbox serves T3 on 443 (`tailscale serve --bg
+--https=443 http://127.0.0.1:3773`) and waits up to 180 seconds for that URL
+to answer, which takes about 33 seconds for the certificate. It saves the
+route, so a move serves it again, and later pairs don't wait. Guest sharing
+uses the same route.
+
+**If 443 serves another port** (`ds9 serve <box> <port>`, or a file from
+before this version), `ds9 pair` refuses rather than take it: `443 on <box>
+serves port <port> (ds9 serve), and ds9 pair needs it for T3. Give it back
+to T3, which stops serving port <port>: ds9 serve <box> 3773`. It refuses
+because taking 443 would stop serving that port with no word to anyone.
 
 **Give the person the QR.** They scan it with the phone. The app link does
 not open the app from a phone. The URL and the app link hold the pairing

@@ -18,13 +18,51 @@ const LOGIN_LIMIT_MS = 120_000;
 const SETTLED = new Set(["Running", "NeedsLogin", "NeedsMachineAuth", "Stopped"]);
 const KEY_SHAPE = /tskey-[A-Za-z0-9_-]+/g;
 const SERVE_FILE = "/home/agent/.ds9/tailnet-serve";
-const SAVE_PORT = `mkdir -p /home/agent/.ds9 && printf '%s\\n' "$1" > ${SERVE_FILE}`;
+// Fixed text: the routes come on stdin.
+const SAVE_ROUTES = `mkdir -p /home/agent/.ds9 && cat > ${SERVE_FILE}.tmp && mv ${SERVE_FILE}.tmp ${SERVE_FILE}`;
+const DEFAULT_PORT = { http: 80, https: 443 } as const;
 const NO_CLIENT = "no Tailscale OAuth client. Set DS9_TAILSCALE_OAUTH_ID and DS9_TAILSCALE_OAUTH_SECRET, or add the keychain items ds9-tailscale-oauth-id and ds9-tailscale-oauth-secret. The client needs the devices:core and auth_keys scopes and the tag tag:sbx.";
 
 const reason = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 const redact = (text: string): string => text.replace(KEY_SHAPE, "<redacted>");
 const detail = (r: ExecResult): string => r.stderr.trim() || r.stdout.trim() || `exit ${r.exitCode}`;
 const isPort = (port: number): boolean => Number.isInteger(port) && port >= 1 && port <= 65535;
+
+// A route `tailscale serve` keeps: the scheme and port it listens on, and the sandbox's loopback port it hands to.
+export type Scheme = "http" | "https";
+export interface Route { scheme: Scheme; listen: number; port: number }
+const HTTPS_443 = { scheme: "https", listen: 443 } as const;
+const line = (r: Route): string => `${r.scheme} ${r.listen} ${r.port}`;
+
+// One route a line, "<scheme> <listen> <port>". The old form, a bare port, is that port on https 443.
+function routesIn(text: string): Route[] {
+  const routes: Route[] = [];
+  for (const raw of text.split("\n")) {
+    const words = raw.trim().split(/\s+/);
+    const nums = words.map(w => (/^[0-9]+$/.test(w) ? Number(w) : NaN));
+    if (words.length === 1 && isPort(nums[0]!)) routes.push({ ...HTTPS_443, port: nums[0]! });
+    else if (words.length === 3 && (words[0] === "http" || words[0] === "https") && isPort(nums[1]!) && isPort(nums[2]!)) {
+      routes.push({ scheme: words[0], listen: nums[1]!, port: nums[2]! });
+    }
+  }
+  return routes;
+}
+
+// The routes `serve` saved in the sandbox. None when there is no file, or it can't be read.
+export async function savedRoutes(box: Box): Promise<Route[]> {
+  try { return routesIn(new TextDecoder().decode(await box.files.read(SERVE_FILE))); } catch { return []; }
+}
+
+// The saved routes, for `serve` to write back with its own. None only when there is no file: a read that fails for
+// another reason would lose them all.
+async function routesToKeep(box: Box): Promise<Route[]> {
+  try { return routesIn(new TextDecoder().decode(await box.files.read(SERVE_FILE))); } catch (e) {
+    let missing = false;
+    try { missing = (await box.exec(["test", "-e", SERVE_FILE])).exitCode !== 0; } catch { missing = false; }
+    if (missing) return [];
+    throw new Ds9Error("serve", `could not read ${SERVE_FILE} in ${box.info.name}, so its saved routes would be lost: ${reason(e)}`);
+  }
+}
 
 function parse(text: string): Record<string, unknown> | undefined {
   try {
@@ -69,15 +107,6 @@ export function tailnetLayer(deps: { api: () => Promise<TailscaleApi | undefined
     if (r.exitCode !== 0) throw failed(detail(r));
   }
 
-  // The port `serve` saved, if the file holds one.
-  async function savedPort(box: Box): Promise<number | undefined> {
-    let text: string;
-    try { text = new TextDecoder().decode(await box.files.read(SERVE_FILE)).trim(); } catch { return undefined; }
-    if (!/^[0-9]+$/.test(text)) return undefined;
-    const port = Number(text);
-    return isPort(port) ? port : undefined;
-  }
-
   return {
     kits: [deps.kit],
     hosts: TAILNET_HOSTS,
@@ -102,12 +131,13 @@ export function tailnetLayer(deps: { api: () => Promise<TailscaleApi | undefined
       } catch (e) {
         return [redact(`${name} is not on the tailnet: ${reason(e)}`)];
       }
-      const port = await savedPort(box);
-      if (port === undefined) return [];
-      try { await serve(box, port); } catch (e) {
-        return [redact(`${name} is on the tailnet, but port ${port} is not served again: ${reason(e)}`)];
+      const warnings: string[] = [];
+      for (const r of await savedRoutes(box)) {
+        try { await serve(box, r.port, r); } catch (e) {
+          warnings.push(redact(`${name} is on the tailnet, but port ${r.port} is not served again on ${r.scheme} ${r.listen}: ${reason(e)}`));
+        }
       }
-      return [];
+      return warnings;
     },
 
     // A sandbox that was moved to the laptop and started again runs no startup commands, so the daemon is started as a run.
@@ -144,24 +174,35 @@ export async function ensureService(box: Box, name: string, argv: string[], runn
   return true;
 }
 
-// Serves a port of the sandbox over HTTPS on the tailnet, and saves it so a move serves it again. The URL.
-export async function serve(box: Box, port: number): Promise<string> {
+// Serves a loopback port of the sandbox on the tailnet, over HTTPS on 443 unless told otherwise, and saves the route so
+// a move serves it again. A route on the same listen port replaces the saved one. The URL uses the sandbox's tailnet
+// name, never its address.
+export async function serve(box: Box, port: number, on: { scheme: Scheme; listen: number } = HTTPS_443): Promise<string> {
   const name = box.info.name;
   if (!isPort(port)) throw new Ds9Error("serve", `the port is a whole number from 1 to 65535, not ${port}`);
-  const run = async (argv: string[], what: string): Promise<ExecResult> => {
+  if (on.scheme !== "http" && on.scheme !== "https") throw new Ds9Error("serve", `the scheme is http or https, not ${String(on.scheme)}`);
+  if (!isPort(on.listen)) throw new Ds9Error("serve", `the listen port is a whole number from 1 to 65535, not ${on.listen}`);
+  const route: Route = { scheme: on.scheme, listen: on.listen, port };
+  const run = async (argv: string[], what: string, input?: string): Promise<ExecResult> => {
     let r: ExecResult;
     const command = argv.join(" ");
-    try { r = await box.exec(argv); } catch (e) {
+    try { r = await box.exec(argv, input === undefined ? undefined : { input }); } catch (e) {
       throw new Ds9Error("serve", `${what} failed in ${name}: ${reason(e)}`, { command, cause: e });
     }
     if (r.exitCode !== 0) throw new Ds9Error("serve", `${what} failed in ${name}: ${detail(r)}`, { command });
     return r;
   };
-  await run(["tailscale", "serve", "--bg", "--https=443", `http://127.0.0.1:${port}`], "tailscale serve");
-  await run(["sh", "-c", SAVE_PORT, "sh", String(port)], `saving the port to ${SERVE_FILE}`);
+  // Read, then written whole: two serves at once can lose one's line. That risk is accepted: T3's routes come back
+  // through servedT3 at the next link, pair or move, and a user's `ds9 serve` is one command they can run again.
+  const saved = await routesToKeep(box);
+  await run(["tailscale", "serve", "--bg", `--${route.scheme}=${route.listen}`, `http://127.0.0.1:${port}`], "tailscale serve");
+  const at = saved.findIndex(r => r.listen === route.listen);
+  if (at < 0) saved.push(route); else saved[at] = route;
+  await run(["sh", "-c", SAVE_ROUTES], `saving the route to ${SERVE_FILE}`, saved.map(r => line(r) + "\n").join(""));
   const status = parse((await run(["tailscale", "status", "--json"], "tailscale status")).stdout);
   const self = status?.["Self"];
   const dns = typeof self === "object" && self !== null ? (self as Record<string, unknown>)["DNSName"] : undefined;
   if (typeof dns !== "string" || dns === "") throw new Ds9Error("serve", `${name} has no name on the tailnet yet`);
-  return `https://${dns.replace(/\.$/, "")}`;
+  const host = dns.replace(/\.$/, "");
+  return `${route.scheme}://${host}${route.listen === DEFAULT_PORT[route.scheme] ? "" : `:${route.listen}`}`;
 }

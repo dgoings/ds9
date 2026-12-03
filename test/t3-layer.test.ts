@@ -12,7 +12,8 @@ import type { BoxInfo, ExecOptions, ExecResult } from "../src/types.ts";
 import { FakeBackend, FakeRunner } from "./fakes.ts";
 
 const CLI = "/h/.t3/bin/t3";
-const URL_A = "https://ds9-a.tail1.ts.net";
+const URL_A = "http://ds9-a.tail1.ts.net";
+const OLD_A = "https://ds9-a.tail1.ts.net";
 const ID = "24eb58fc-19f7-4fda-aa00-a46549616d04";
 const NOW = new Date("2026-11-30T12:00:00Z");
 const ok = (stdout = "", stderr = ""): ExecResult => ({ exitCode: 0, stdout, stderr });
@@ -23,7 +24,9 @@ const SELF = ok(JSON.stringify({ Self: { DNSName: "ds9-a.tail1.ts.net." } }));
 const MINTED = ok("QR QR\nToken: tok123\n");
 const ADDED = ok(`Added project ${ID} (ds9) at /home/agent/workspace.\n`);
 const env = (id: string, url: string, expiresAt: string) => ({ environmentId: id, urls: [url], expiresAt });
-const CURL = ["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", "5", `${URL_A}/`];
+const CURL = ["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", "2", `${URL_A}/`];
+const ROUTES = "/home/agent/.ds9/tailnet-serve";
+const SAVE_ROUTES = ["sh", "-c", `mkdir -p /home/agent/.ds9 && cat > ${ROUTES}.tmp && mv ${ROUTES}.tmp ${ROUTES}`];
 const ANSWERS = ["curl", "-s", "-o", "/dev/null", "--max-time", "3", "http://127.0.0.1:3773/"];
 const THREADS = ["t3", "thread", "list", "--project", ID, "--json"];
 const fixture = JSON.parse(readFileSync(new URL("./fixtures/t3_thread_list.json", import.meta.url), "utf8"))[0];
@@ -44,6 +47,8 @@ beforeEach(() => {
   box.start = (async (argv: string[], opts?: unknown) => { starts.push([argv, opts]); return {}; }) as unknown as Box["start"];
   slept = [];
   installed = true;
+  // The route the create saves. The fake's exec writes no file, so it is put here.
+  backend.files.set(ROUTES, new TextEncoder().encode("http 80 3773\n"));
 });
 
 // A clock starts at NOW and moves forward by each sleep, and by `curlMs` per curl.
@@ -63,18 +68,19 @@ function setup(answers: [string[], Partial<RunResult>][] = [], curlMs?: number):
 const execs = () => backend.calls.filter(c => c[0] === "exec");
 const argvs = () => execs().map(c => c[2] as string[]);
 const withProject = () => backend.files.set(T3_FILE, new TextEncoder().encode(JSON.stringify({ projectId: ID })));
-// The runner's answers for a link: the laptop's tailnet, the link, then the listing.
+// The runner's answers for a link: the laptop's tailnet, the listing before (no link), the link, then the listing.
 const LINK: [string[], Partial<RunResult>][] = [
-  [["tailscale"], SUFFIX], [[CLI, "environment", "link"], {}], [[CLI, "environment", "list"], json([env("e1", URL_A, "2026-12-30T00:00:00Z")])],
+  [["tailscale"], SUFFIX], [[CLI, "environment", "list"], json([])], [[CLI, "environment", "link"], {}],
+  [[CLI, "environment", "list"], json([env("e1", URL_A, "2026-12-30T00:00:00Z")])],
 ];
 
-test("created serves the port, waits for 200, links, and adds the project", async () => {
+test("created serves the port on http 80, waits for 200, links, and adds the project", async () => {
   const { runner, layer } = setup([[["curl"], { stdout: "200" }], ...LINK]);
   backend.execAnswers = [ok(), ok(), SELF, ok(), MINTED, ok(), ok("git@github.com:o/my-repo.git\n"), ADDED, ok()];
   assert.deepEqual(await layer.created!(box), []);
   assert.deepEqual(argvs(), [
-    ["tailscale", "serve", "--bg", "--https=443", "http://127.0.0.1:3773"],
-    ["sh", "-c", "mkdir -p /home/agent/.ds9 && printf '%s\\n' \"$1\" > /home/agent/.ds9/tailnet-serve", "sh", "3773"],
+    ["tailscale", "serve", "--bg", "--http=80", "http://127.0.0.1:3773"],
+    SAVE_ROUTES,
     ["tailscale", "status", "--json"],
     ["sh", "-c", "command -v t3"],
     ["t3", "pair", "--label", "hub-link", "--ttl", "10m"],
@@ -86,11 +92,13 @@ test("created serves the port, waits for 200, links, and adds the project", asyn
   const write = execs().at(-1)![3] as ExecOptions;
   assert.deepEqual(JSON.parse(write.input as string), { projectId: ID });
   assert.deepEqual(runner.calls.map(c => c.argv.slice(0, 3)), [
-    CURL.slice(0, 3), ["tailscale", "status", "--json"], [CLI, "environment", "link"], [CLI, "environment", "list"],
+    CURL.slice(0, 3), ["tailscale", "status", "--json"], [CLI, "environment", "list"], [CLI, "environment", "link"], [CLI, "environment", "list"],
   ]);
   assert.deepEqual(runner.calls[0]!.argv, CURL);
   assert.deepEqual(slept, []);
   assert.equal(T3_FILE, "/home/agent/.ds9/t3.json");
+  // No https route: a create waits for no certificate.
+  assert.equal(argvs().some(a => a.includes("--https=443")), false);
 });
 
 test("created titles the project with the sandbox's name when the clone has no origin", async () => {
@@ -105,7 +113,7 @@ test("created waits through 000 and 502 until 200", async () => {
   backend.execAnswers = [ok(), ok(), SELF, ok(), MINTED, no()];
   await layer.created!(box);
   assert.equal(runner.calls.filter(c => c.argv[0] === "curl").length, 3);
-  assert.deepEqual(slept, [3000, 3000]);
+  assert.deepEqual(slept, [500, 500]);
 });
 
 test("created gives up after 180 seconds", async () => {
@@ -114,18 +122,18 @@ test("created gives up after 180 seconds", async () => {
   await assert.rejects(layer.created!(box), (e: Ds9Error) =>
     e.step === "t3" && e.message === `timed out after 180s waiting for T3 at ${URL_A}`);
   assert.equal(slept.reduce((a, b) => a + b, 0), 180_000);
-  assert.ok(slept.every(ms => ms === 3000));
+  assert.ok(slept.every(ms => ms === 500));
   assert.ok(runner.calls.every(c => c.argv[0] === "curl"));
 });
 
 test("created counts the time curl takes toward the 180 seconds", async () => {
-  const { runner, layer } = setup([], 5_000);
+  const { runner, layer } = setup([], 2_000);
   backend.execAnswers = [ok(), ok(), SELF];
   await assert.rejects(layer.created!(box), (e: Ds9Error) =>
     e.step === "t3" && e.message === `timed out after 180s waiting for T3 at ${URL_A}`);
-  // 8 s a round (5 s curl, 3 s sleep): the 23rd curl ends at 181 s.
-  assert.equal(runner.calls.filter(c => c.argv[0] === "curl").length, 23);
-  assert.equal(slept.length, 22);
+  // 2.5 s a round (2 s curl, 0.5 s sleep): the 73rd curl ends at 182 s.
+  assert.equal(runner.calls.filter(c => c.argv[0] === "curl").length, 73);
+  assert.equal(slept.length, 72);
 });
 
 test("created adds no project when the workspace is not a checkout", async () => {
@@ -195,6 +203,16 @@ test("moved messages only fresh, unarchived threads", async () => {
   assert.equal(resumeMessage("cloud"), "This sandbox just moved to the cloud. Running processes were stopped; restart anything you need (dev servers, watchers) and carry on where you left off.");
 });
 
+test("moved serves T3 on http 80 when only the old https route is saved, then waits for the http URL", async () => {
+  backend.files.set(ROUTES, new TextEncoder().encode("3773\n"));
+  const { runner, layer } = setup([[["tailscale"], SUFFIX], [["curl"], { stdout: "200" }]]);
+  backend.execAnswers = [ok(), ok(), ok(), ok(), SELF];
+  assert.deepEqual(await layer.moved!(box), []);
+  assert.deepEqual(argvs().slice(0, 5), [["sh", "-c", "command -v t3"], ANSWERS, ["tailscale", "serve", "--bg", "--http=80", "http://127.0.0.1:3773"], SAVE_ROUTES, ["tailscale", "status", "--json"]]);
+  assert.equal((execs()[3]![3] as ExecOptions).input, "https 443 3773\nhttp 80 3773\n");
+  assert.deepEqual(runner.calls.map(c => c.argv), [["tailscale", "status", "--json"], CURL]);
+});
+
 test("moved with no project sends nothing", async () => {
   const { layer } = setup([[["tailscale"], SUFFIX], [["curl"], { stdout: "200" }]]);
   backend.execAnswers = [ok(), ok()];
@@ -230,8 +248,9 @@ test("moved turns every failure into a warning", async () => {
   assert.equal((await layer.moved!(box)).length, 1);
 });
 
-test("removed unlinks every environment at the sandbox's URL and no other", async () => {
-  const list = [env("a1", `${URL_A}/`, "2026-12-01T00:00:00Z"), env("b1", "https://ds9-b.tail1.ts.net", "2026-12-01T00:00:00Z"), env("a2", URL_A, "2026-12-02T00:00:00Z")];
+test("removed unlinks every environment at the sandbox's host, http or https, and no other", async () => {
+  const list = [env("a1", `${URL_A}/`, "2026-12-01T00:00:00Z"), env("b1", "https://ds9-b.tail1.ts.net", "2026-12-01T00:00:00Z"), env("a2", OLD_A, "2026-12-02T00:00:00Z"),
+    env("ab", "http://ds9-ab.tail1.ts.net", "2026-12-02T00:00:00Z")];
   const { runner, layer } = setup([[["tailscale"], SUFFIX], [[CLI, "environment", "list"], json(list)]]);
   assert.deepEqual(await layer.removed!(info, false), []);
   assert.deepEqual(runner.calls.map(c => c.argv), [
@@ -371,6 +390,51 @@ test("upkeep renews a link within 7 days and one that expired", async () => {
   ({ runner, layer } = setup(upkeepRunner("2026-11-30T07:00:00Z", true)));
   backend.execAnswers = [ok(), MINTED];
   assert.deepEqual(await layer.upkeep!(box, { now: NOW, dryRun: false }), ["renewed the T3 link of ds9-a (it expired 5h ago)"]);
+});
+
+test("upkeep renews an https link over http: the old link is unlinked once the http URL answers, then linked again", async () => {
+  const before = json([env("old", OLD_A, "2026-12-05T13:00:00Z"), env("x", "https://other", "2026-11-01T00:00:00Z")]);
+  const { runner, layer } = setup([
+    [["tailscale"], SUFFIX], [[CLI, "environment", "list"], before],
+    [["tailscale"], SUFFIX], [[CLI, "environment", "list"], before], [["curl"], { stdout: "200" }], [[CLI, "environment", "unlink", "old"], {}],
+    [[CLI, "environment", "link"], {}], [[CLI, "environment", "list"], json([env("old", URL_A, "2027-01-01T00:00:00Z")])],
+  ]);
+  backend.execAnswers = [ok(), MINTED];
+  assert.deepEqual(await layer.upkeep!(box, { now: NOW, dryRun: false }), [
+    "renewed the T3 link of ds9-a (it expires in 5d)", `unlinked the old T3 link of ds9-a at ${OLD_A}`,
+  ]);
+  const order = runner.calls.map(c => c.argv[0] === CLI ? c.argv[2] : c.argv[0]);
+  assert.deepEqual(order, ["list", "tailscale", "tailscale", "list", "curl", "unlink", "link", "list"]);
+  assert.equal(runner.calls.find(c => c.argv[2] === "link")!.argv.includes(URL_A), true);
+});
+
+test("upkeep unlinks nothing when the link already has the http URL", async () => {
+  const both = json([{ environmentId: "e1", urls: [URL_A, OLD_A], expiresAt: "2026-12-05T13:00:00Z" }]);
+  let { runner, layer } = setup([
+    [["tailscale"], SUFFIX], [[CLI, "environment", "list"], both],
+    [["tailscale"], SUFFIX], [[CLI, "environment", "list"], both], [[CLI, "environment", "link"], {}], [[CLI, "environment", "list"], both],
+  ]);
+  backend.execAnswers = [ok(), MINTED];
+  assert.deepEqual(await layer.upkeep!(box, { now: NOW, dryRun: false }), ["renewed the T3 link of ds9-a (it expires in 5d)"]);
+  assert.equal(runner.calls.some(c => c.argv[2] === "unlink" || c.argv[0] === "curl"), false);
+
+  ({ runner, layer } = setup(upkeepRunner("2026-12-05T13:00:00Z", true)));
+  backend.execAnswers = [ok(), MINTED];
+  assert.deepEqual(await layer.upkeep!(box, { now: NOW, dryRun: false }), ["renewed the T3 link of ds9-a (it expires in 5d)"]);
+  assert.equal(runner.calls.some(c => c.argv[2] === "unlink"), false);
+});
+
+test("an old link that can't be unlinked fails the upkeep with the command to run", async () => {
+  const before = json([env("old", OLD_A, "2026-12-05T13:00:00Z")]);
+  const { runner, layer } = setup([
+    [["tailscale"], SUFFIX], [[CLI, "environment", "list"], before],
+    [["tailscale"], SUFFIX], [[CLI, "environment", "list"], before], [["curl"], { stdout: "200" }],
+    [[CLI, "environment", "unlink", "old"], { code: 1, stderr: "busy" }],
+  ]);
+  backend.execAnswers = [ok()];
+  await assert.rejects(layer.upkeep!(box, { now: NOW, dryRun: false }), (e: Ds9Error) =>
+    e.message === `couldn't unlink the old link of ds9-a at ${OLD_A} (t3 environment unlink exited 1: busy), so it can't be linked over http. Unlink it: ${CLI} environment unlink old`);
+  assert.equal(runner.calls.some(c => c.argv[2] === "link"), false);
 });
 
 test("upkeep says hours when less than a day is left", async () => {

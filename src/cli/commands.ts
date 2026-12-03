@@ -12,7 +12,7 @@ import type { ExecOptions, NetworkEntry, Where } from "../types.ts";
 import { spawnRunner } from "../proc.ts";
 import { installSweep, uninstallSweep } from "../local/launchd.ts";
 import { serve as serveIt } from "../tailnet/layer.ts";
-import { checkDevice, link as linkIt, NO_T3_CLI, pair as pairIt, workerUrl } from "../t3/link.ts";
+import { checkDevice, hasT3, link as linkIt, NO_T3_CLI, pair as pairIt, T3_PORT, workerUrl } from "../t3/link.ts";
 import { T3, t3Cli } from "../t3/t3.ts";
 import { encode, render } from "../t3/qr.ts";
 import { parseDuration } from "../units.ts";
@@ -644,7 +644,7 @@ const sweep: Command = {
   },
 };
 
-// Serves a port of a sandbox on the tailnet over HTTPS.
+// Serves a port of a sandbox on the tailnet over HTTPS. On a T3 sandbox that takes 443 from ds9 pair, which says so.
 const serve: Command = {
   options: { ...side, ...json },
   plan: p => {
@@ -656,8 +656,12 @@ const serve: Command = {
     return async ds9 => {
       const b = await ds9.get(name, w);
       const url = await serveIt(b, port);
-      out(p.io, p.values, { name, port, url }, `${url}\n`);
-      warn(p.io, p.values, b.warnings);
+      const warnings = [...b.warnings];
+      if (port !== T3_PORT && await hasT3(b).catch(() => false)) {
+        warnings.push(`${name} runs T3, and ds9 pair needs 443 for it: pair refuses while 443 serves port ${port}. Give 443 back to T3 with: ds9 serve ${name} ${T3_PORT}`);
+      }
+      out(p.io, p.values, { name, port, url, ...(warnings.length > 0 ? { warnings } : {}) }, `${url}\n`);
+      warn(p.io, p.values, warnings);
       return 0;
     };
   },

@@ -4,7 +4,7 @@ import { Box } from "../src/box.ts";
 import type { Layer } from "../src/core.ts";
 import { Ds9Error } from "../src/errors.ts";
 import type { TailscaleApi } from "../src/tailnet/api.ts";
-import { DAEMON, ensureService, serve, TAILNET_HOSTS, tailnetLayer } from "../src/tailnet/layer.ts";
+import { DAEMON, ensureService, savedRoutes, serve, TAILNET_HOSTS, tailnetLayer } from "../src/tailnet/layer.ts";
 import type { BoxInfo, ExecOptions, ExecResult } from "../src/types.ts";
 import { FakeBackend } from "./fakes.ts";
 
@@ -13,6 +13,8 @@ const ok: ExecResult = { exitCode: 0, stdout: "", stderr: "" };
 const status = (state: string): ExecResult => ({ exitCode: 0, stdout: JSON.stringify({ BackendState: state }), stderr: "" });
 const NO_CLIENT = "no Tailscale OAuth client. Set DS9_TAILSCALE_OAUTH_ID and DS9_TAILSCALE_OAUTH_SECRET, or add the keychain items ds9-tailscale-oauth-id and ds9-tailscale-oauth-secret. The client needs the devices:core and auth_keys scopes and the tag tag:sbx.";
 const PORT_FILE = "/home/agent/.ds9/tailnet-serve";
+const SAVE = ["sh", "-c", `mkdir -p /home/agent/.ds9 && cat > ${PORT_FILE}.tmp && mv ${PORT_FILE}.tmp ${PORT_FILE}`];
+const SELF_DNS: ExecResult = { exitCode: 0, stdout: '{"Self":{"DNSName":"ds9-a.tail1234.ts.net."}}', stderr: "" };
 
 let backend: FakeBackend;
 let box: Box;
@@ -36,6 +38,8 @@ beforeEach(() => {
     mintKey: async () => { apiCalls.push("mintKey"); if (fail.mintKey) throw fail.mintKey; return KEY; },
   } as unknown as TailscaleApi;
   layer = tailnetLayer({ api: async () => (credentials ? api : undefined), kit: "/kits/tailnet", sleep: async ms => { slept.push(ms); } });
+  // An empty routes file, so serve reads it without asking whether it exists.
+  backend.files.set(PORT_FILE, new Uint8Array());
 });
 
 const execs = () => backend.calls.filter(c => c[0] === "exec");
@@ -92,20 +96,34 @@ test("no credentials is an error that says how to add them", async () => {
   assert.equal(execs().length, 1);
 });
 
-test("moved does nothing in a sandbox without tailscale, and logs in and serves the saved port in one with it", async () => {
+test("moved does nothing in a sandbox without tailscale, and logs in and serves every saved route in one with it", async () => {
   backend.execAnswers = [{ exitCode: 1, stdout: "", stderr: "" }];
   assert.deepEqual(await layer.moved!(box), []);
   assert.deepEqual(argvs(), [["sh", "-c", "command -v tailscale >/dev/null"]]);
   assert.deepEqual(apiCalls, []);
 
   backend.calls = [];
-  backend.files.set(PORT_FILE, new TextEncoder().encode("3000\n"));
-  backend.execAnswers = [ok, ok, status("NeedsLogin"), ok, ok, ok, { exitCode: 0, stdout: '{"Self":{"DNSName":"ds9-a.tail1234.ts.net."}}', stderr: "" }];
+  backend.files.set(PORT_FILE, new TextEncoder().encode("http 80 3773\nhttps 443 3000\n"));
+  backend.execAnswers = [ok, ok, status("NeedsLogin"), ok, ok, ok, SELF_DNS, ok, ok, SELF_DNS];
   assert.deepEqual(await layer.moved!(box), []);
   assert.deepEqual(apiCalls, ["free ds9-a", "mintKey"]);
   const run = argvs();
   assert.deepEqual(run[3], ["ds9-tailscale-login", "ds9-a"]);
-  assert.deepEqual(run[4], ["tailscale", "serve", "--bg", "--https=443", "http://127.0.0.1:3000"]);
+  assert.deepEqual(run.filter(a => a[1] === "serve"), [
+    ["tailscale", "serve", "--bg", "--http=80", "http://127.0.0.1:3773"],
+    ["tailscale", "serve", "--bg", "--https=443", "http://127.0.0.1:3000"],
+  ]);
+  // Serving them again saves the file as it was.
+  const saves = execs().filter(c => (c[2] as string[]).join(" ") === SAVE.join(" ")).map(c => (c[3] as ExecOptions).input);
+  assert.deepEqual(saves, ["http 80 3773\nhttps 443 3000\n", "http 80 3773\nhttps 443 3000\n"]);
+});
+
+test("moved serves a file in the old form, a bare port, on https 443", async () => {
+  backend.files.set(PORT_FILE, new TextEncoder().encode("3773\n"));
+  backend.execAnswers = [ok, ok, status("Running"), ok, ok, SELF_DNS];
+  assert.deepEqual(await layer.moved!(box), []);
+  assert.deepEqual(argvs().filter(a => a[1] === "serve"), [["tailscale", "serve", "--bg", "--https=443", "http://127.0.0.1:3773"]]);
+  assert.equal((execs().find(c => (c[2] as string[]).join(" ") === SAVE.join(" "))![3] as ExecOptions).input, "https 443 3773\n");
 });
 
 test("moved turns its failures into warnings that name the sandbox and never the key", async () => {
@@ -127,7 +145,7 @@ test("moved turns its failures into warnings that name the sandbox and never the
   assert.match(served!, /ds9-a/);
   assert.match(served!, /serve refused/);
 
-  backend.files.set(PORT_FILE, new TextEncoder().encode("not a port"));
+  backend.files.set(PORT_FILE, new TextEncoder().encode("not a port\nftp 21 22\nhttp 80\n"));
   backend.calls = [];
   backend.execAnswers = [ok, ok, status("Running")];
   assert.deepEqual(await layer.moved!(box), []);
@@ -147,16 +165,75 @@ test("removed frees the node, skips a twin, is silent without credentials, and w
   assert.deepEqual(await layer.removed!(info, false), ["the tailnet node for ds9-a was not removed: DELETE /api/v2/device/n1 answered 500"]);
 });
 
-test("serve checks the port, serves it, saves it, and returns the https URL", async () => {
-  backend.execAnswers = [ok, ok, { exitCode: 0, stdout: '{"Self":{"DNSName":"ds9-a.tail1234.ts.net."}}', stderr: "" }];
+test("serve checks the port, serves it on https 443, saves the route, and returns the https URL", async () => {
+  backend.execAnswers = [ok, ok, SELF_DNS];
   assert.equal(await serve(box, 3000), "https://ds9-a.tail1234.ts.net");
-  assert.deepEqual(backend.calls[0]![2], ["tailscale", "serve", "--bg", "--https=443", "http://127.0.0.1:3000"]);
+  assert.deepEqual(argvs(), [["tailscale", "serve", "--bg", "--https=443", "http://127.0.0.1:3000"], SAVE, ["tailscale", "status", "--json"]]);
+  assert.equal((execs()[1]![3] as ExecOptions).input, "https 443 3000\n");
   for (const bad of [0, 65536, 1.5, NaN]) await assert.rejects(serve(box, bad), (e: Ds9Error) => e.step === "serve");
-  const save = argvs()[1]!;
-  assert.equal(save[0], "sh");
-  assert.equal(save.at(-1), "3000");
-  assert.equal(save[2]!.includes("3000"), false);
   assert.equal(execs().length, 3);
+});
+
+test("serve takes a scheme and a listen port, and returns a URL with the port only when it isn't the scheme's own", async () => {
+  backend.execAnswers = [ok, ok, SELF_DNS];
+  assert.equal(await serve(box, 3773, { scheme: "http", listen: 80 }), "http://ds9-a.tail1234.ts.net");
+  assert.deepEqual(argvs()[0], ["tailscale", "serve", "--bg", "--http=80", "http://127.0.0.1:3773"]);
+  backend.execAnswers = [ok, ok, SELF_DNS];
+  assert.equal(await serve(box, 3000, { scheme: "https", listen: 8443 }), "https://ds9-a.tail1234.ts.net:8443");
+  assert.deepEqual(argvs()[3], ["tailscale", "serve", "--bg", "--https=8443", "http://127.0.0.1:3000"]);
+  backend.calls = [];
+  for (const bad of [{ scheme: "ftp", listen: 21 }, { scheme: "http", listen: 0 }, { scheme: "https", listen: 70000 }]) {
+    await assert.rejects(serve(box, 3000, bad as { scheme: "http"; listen: number }), (e: Ds9Error) => e.step === "serve");
+  }
+  assert.deepEqual(execs(), []);
+});
+
+test("serve keeps the other saved routes, one line each, and replaces the one on the same listen port", async () => {
+  backend.files.set(PORT_FILE, new TextEncoder().encode("http 80 3773\nhttps 443 3773\n"));
+  backend.execAnswers = [ok, ok, SELF_DNS];
+  await serve(box, 3000);
+  assert.equal((execs()[1]![3] as ExecOptions).input, "http 80 3773\nhttps 443 3000\n");
+  // The old form, a bare port, reads as https 443.
+  backend.files.set(PORT_FILE, new TextEncoder().encode("3773\n"));
+  backend.calls = [];
+  backend.execAnswers = [ok, ok, SELF_DNS];
+  await serve(box, 3773, { scheme: "http", listen: 80 });
+  assert.equal((execs()[1]![3] as ExecOptions).input, "https 443 3773\nhttp 80 3773\n");
+});
+
+test("savedRoutes reads one route a line, the old bare port as https 443, and skips the rest", async () => {
+  assert.deepEqual(await savedRoutes(box), []);
+  backend.files.set(PORT_FILE, new TextEncoder().encode("http 80 3773\n\nhttps 443 3000\nnot one\nftp 21 22\nhttp 0 1\n"));
+  assert.deepEqual(await savedRoutes(box), [{ scheme: "http", listen: 80, port: 3773 }, { scheme: "https", listen: 443, port: 3000 }]);
+  backend.files.set(PORT_FILE, new TextEncoder().encode("3773\n"));
+  assert.deepEqual(await savedRoutes(box), [{ scheme: "https", listen: 443, port: 3773 }]);
+});
+
+test("serve with no routes file asks whether it exists, then saves only the new route", async () => {
+  backend.files.delete(PORT_FILE);
+  backend.execAnswers = [{ exitCode: 1, stdout: "", stderr: "" }, ok, ok, SELF_DNS];
+  assert.equal(await serve(box, 3000), "https://ds9-a.tail1234.ts.net");
+  assert.deepEqual(argvs().map(a => a.slice(0, 2)), [["test", "-e"], ["tailscale", "serve"], ["sh", "-c"], ["tailscale", "status"]]);
+  assert.deepEqual(argvs()[0], ["test", "-e", PORT_FILE]);
+  assert.equal((execs()[2]![3] as ExecOptions).input, "https 443 3000\n");
+});
+
+// A read that fails for another reason would lose every saved route when the file is written again.
+test("serve refuses, serving nothing, when the routes file is there but can't be read", async () => {
+  backend.files.set(PORT_FILE, new TextEncoder().encode("http 80 3773\n"));
+  backend.fail.readFile = new Error("timed out");
+  backend.execAnswers = [ok];
+  await assert.rejects(serve(box, 3000), (e: Ds9Error) => e.step === "serve"
+    && e.message === "could not read /home/agent/.ds9/tailnet-serve in ds9-a, so its saved routes would be lost: timed out");
+  assert.deepEqual(argvs(), [["test", "-e", PORT_FILE]]);
+});
+
+test("serve's URL is the sandbox's tailnet name, never its 100.x address", async () => {
+  const withIps = { exitCode: 0, stdout: JSON.stringify({ Self: { DNSName: "ds9-a.tail1234.ts.net.", TailscaleIPs: ["100.101.102.103", "fd7a::1"] }, TailscaleIPs: ["100.101.102.103"] }), stderr: "" };
+  backend.execAnswers = [ok, ok, withIps];
+  const url = await serve(box, 3773, { scheme: "http", listen: 80 });
+  assert.equal(url, "http://ds9-a.tail1234.ts.net");
+  assert.equal(/\b100\./.test(url), false);
 });
 
 test("serve fails as a serve step when tailscale serve fails or the sandbox has no tailnet name", async () => {

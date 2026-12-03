@@ -1,4 +1,5 @@
-// The T3 layer: runs a T3 Code server in a sandbox, serves it on the tailnet, and links it to the laptop's T3 Code.
+// The T3 layer: runs a T3 Code server in a sandbox, serves it on the tailnet over plain HTTP, and links it to the
+// laptop's T3 Code.
 import type { Box } from "../box.ts";
 import type { Layer } from "../core.ts";
 import { Ds9Error } from "../errors.ts";
@@ -6,7 +7,7 @@ import type { Runner } from "../proc.ts";
 import { ensureService, serve } from "../tailnet/layer.ts";
 import type { ExecResult } from "../types.ts";
 import { timed } from "../timing.ts";
-import { environmentsAt, hasT3, link, NO_T3_CLI, T3_PORT, workerUrl } from "./link.ts";
+import { answering, environmentsAt, hasT3, link, NO_T3_CLI, servedT3, T3_PORT, T3_ROUTE, workerUrl } from "./link.ts";
 import type { T3 } from "./t3.ts";
 
 export const T3_FILE = "/home/agent/.ds9/t3.json"; // { "projectId": "<uuid>" }
@@ -27,8 +28,6 @@ const BASE_DIR = "/home/agent/.t3";
 const SERVER = ["/usr/local/bin/ds9-t3-serve"];
 const ANSWERS = ["curl", "-s", "-o", "/dev/null", "--max-time", "3", `http://127.0.0.1:${T3_PORT}/`];
 const SERVER_ENV = { T3CODE_TELEMETRY_ENABLED: "false" };
-const POLL_EVERY_MS = 3_000;
-const POLL_FOR_MS = 180_000;
 const LIST_LIMIT_MS = 30_000;
 const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
@@ -54,20 +53,7 @@ export function t3Layer(deps: {
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>(r => setTimeout(r, ms)));
   const now = deps.now ?? (() => new Date());
 
-  // Asks the URL from the laptop every 3 seconds until it answers 200.
-  async function answering(url: string): Promise<void> {
-    const argv = ["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", "5", `${url}/`];
-    const end = now().getTime() + POLL_FOR_MS;
-    for (;;) {
-      let code = "";
-      try { code = (await deps.runner(argv)).stdout.trim(); } catch { code = ""; }
-      if (code === "200") return;
-      if (now().getTime() >= end) {
-        throw new Ds9Error("t3", `timed out after ${POLL_FOR_MS / 1000}s waiting for T3 at ${url}`, { command: argv.join(" ") });
-      }
-      await sleep(POLL_EVERY_MS);
-    }
-  }
+  const probe = { runner: deps.runner, sleep, now };
 
   async function projectId(box: Box): Promise<string | undefined> {
     try {
@@ -131,9 +117,9 @@ export function t3Layer(deps: {
           if (w.exitCode !== 0) throw new Ds9Error("t3", `could not write ${T3_SETTINGS_FILE} in ${box.info.name}: ${detail(w)}`);
           await timed("t3 start server", () => keep(box));
         }
-        const url = await timed("t3 tailscale serve", () => serve(box, T3_PORT));
-        await timed("t3 wait https 200", () => answering(url));
-        await timed("t3 link", () => link(deps, box));
+        const url = await timed("t3 tailscale serve", () => serve(box, T3_PORT, T3_ROUTE));
+        await timed("t3 wait http 200", () => answering(probe, url));
+        await timed("t3 link", () => link({ ...probe, t3: deps.t3 }, box));
         await timed("t3 project add", () => addProject(box));
       } catch (e) {
         if (e instanceof Ds9Error && e.step === "t3") throw e;
@@ -159,7 +145,9 @@ export function t3Layer(deps: {
       try {
         if (!(await hasT3(box))) return [];
         await keep(box);
-        await answering(await workerUrl(deps.runner, name));
+        // A sandbox made before http has only the https route saved: it gets the http one here.
+        await servedT3(box, T3_ROUTE);
+        await answering(probe, await workerUrl(deps.runner, name));
       } catch (e) {
         return [`T3 in ${name} did not come back: ${reason(e)}`];
       }
@@ -240,8 +228,9 @@ export function t3Layer(deps: {
       if (left > RENEW_WITHIN_DAYS * DAY_MS) return [];
       const when = left > 0 ? `it expires in ${span(left)}` : `it expired ${span(-left)} ago`;
       if (dryRun) return [`would renew the T3 link of ${name} (${when})`];
-      await link(deps, box);
-      return [`renewed the T3 link of ${name} (${when})`];
+      // A link made over https before is unlinked by link() and made again over http.
+      const renewed = await link({ ...probe, t3: deps.t3 }, box);
+      return [`renewed the T3 link of ${name} (${when})`, ...(renewed.replaced ?? []).map(u => `unlinked the old T3 link of ${name} at ${u}`)];
     },
   };
 }
