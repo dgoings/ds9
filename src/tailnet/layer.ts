@@ -33,6 +33,11 @@ export type Scheme = "http" | "https";
 export interface Route { scheme: Scheme; listen: number; port: number }
 const HTTPS_443 = { scheme: "https", listen: 443 } as const;
 const line = (r: Route): string => `${r.scheme} ${r.listen} ${r.port}`;
+// The `tailscale serve` flags for a route. HTTPS is a web entry that ends TLS with the node's certificate. Plain http is
+// a TCP forward, which the client speaks http over: Tailscale 1.104 fetches a certificate for every web entry, http
+// ones too (fixed in 1.106.0), and each one counts against Let's Encrypt's weekly limit for the tailnet.
+const handler = (r: Route): string[] =>
+  r.scheme === "https" ? [`--https=${r.listen}`, `http://127.0.0.1:${r.port}`] : [`--tcp=${r.listen}`, `tcp://127.0.0.1:${r.port}`];
 
 // One route a line, "<scheme> <listen> <port>". The old form, a bare port, is that port on https 443.
 function routesIn(text: string): Route[] {
@@ -195,7 +200,7 @@ export async function serve(box: Box, port: number, on: { scheme: Scheme; listen
   // Read, then written whole: two serves at once can lose one's line. That risk is accepted: T3's routes come back
   // through servedT3 at the next link, pair or move, and a user's `ds9 serve` is one command they can run again.
   const saved = await timed("serve read routes", () => routesToKeep(box));
-  await timed("serve call", () => run(["tailscale", "serve", "--bg", `--${route.scheme}=${route.listen}`, `http://127.0.0.1:${port}`], "tailscale serve"));
+  await timed("serve call", () => run(["tailscale", "serve", "--bg", ...handler(route)], "tailscale serve"));
   const at = saved.findIndex(r => r.listen === route.listen);
   if (at < 0) saved.push(route); else saved[at] = route;
   await timed("serve save routes", () => run(["sh", "-c", SAVE_ROUTES], `saving the route to ${SERVE_FILE}`, saved.map(r => line(r) + "\n").join("")));

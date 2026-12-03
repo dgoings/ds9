@@ -110,7 +110,7 @@ test("moved does nothing in a sandbox without tailscale, and logs in and serves 
   const run = argvs();
   assert.deepEqual(run[3], ["ds9-tailscale-login", "ds9-a"]);
   assert.deepEqual(run.filter(a => a[1] === "serve"), [
-    ["tailscale", "serve", "--bg", "--http=80", "http://127.0.0.1:3773"],
+    ["tailscale", "serve", "--bg", "--tcp=80", "tcp://127.0.0.1:3773"],
     ["tailscale", "serve", "--bg", "--https=443", "http://127.0.0.1:3000"],
   ]);
   // Serving them again saves the file as it was.
@@ -177,7 +177,8 @@ test("serve checks the port, serves it on https 443, saves the route, and return
 test("serve takes a scheme and a listen port, and returns a URL with the port only when it isn't the scheme's own", async () => {
   backend.execAnswers = [ok, ok, SELF_DNS];
   assert.equal(await serve(box, 3773, { scheme: "http", listen: 80 }), "http://ds9-a.tail1234.ts.net");
-  assert.deepEqual(argvs()[0], ["tailscale", "serve", "--bg", "--http=80", "http://127.0.0.1:3773"]);
+  // Plain http is a TCP forward, not `--http`: Tailscale 1.104 fetches a certificate for any web entry, http ones too.
+  assert.deepEqual(argvs()[0], ["tailscale", "serve", "--bg", "--tcp=80", "tcp://127.0.0.1:3773"]);
   backend.execAnswers = [ok, ok, SELF_DNS];
   assert.equal(await serve(box, 3000, { scheme: "https", listen: 8443 }), "https://ds9-a.tail1234.ts.net:8443");
   assert.deepEqual(argvs()[3], ["tailscale", "serve", "--bg", "--https=8443", "http://127.0.0.1:3000"]);

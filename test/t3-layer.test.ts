@@ -79,7 +79,7 @@ test("created serves the port on http 80, waits for 200, links, and adds the pro
   backend.execAnswers = [ok(), ok(), SELF, ok(), MINTED, ok(), ok("git@github.com:o/my-repo.git\n"), ADDED, ok()];
   assert.deepEqual(await layer.created!(box), []);
   assert.deepEqual(argvs(), [
-    ["tailscale", "serve", "--bg", "--http=80", "http://127.0.0.1:3773"],
+    ["tailscale", "serve", "--bg", "--tcp=80", "tcp://127.0.0.1:3773"],
     SAVE_ROUTES,
     ["tailscale", "status", "--json"],
     ["sh", "-c", "command -v t3"],
@@ -208,7 +208,7 @@ test("moved serves T3 on http 80 when only the old https route is saved, then wa
   const { runner, layer } = setup([[["tailscale"], SUFFIX], [["curl"], { stdout: "200" }]]);
   backend.execAnswers = [ok(), ok(), ok(), ok(), SELF];
   assert.deepEqual(await layer.moved!(box), []);
-  assert.deepEqual(argvs().slice(0, 5), [["sh", "-c", "command -v t3"], ANSWERS, ["tailscale", "serve", "--bg", "--http=80", "http://127.0.0.1:3773"], SAVE_ROUTES, ["tailscale", "status", "--json"]]);
+  assert.deepEqual(argvs().slice(0, 5), [["sh", "-c", "command -v t3"], ANSWERS, ["tailscale", "serve", "--bg", "--tcp=80", "tcp://127.0.0.1:3773"], SAVE_ROUTES, ["tailscale", "status", "--json"]]);
   assert.equal((execs()[3]![3] as ExecOptions).input, "https 443 3773\nhttp 80 3773\n");
   assert.deepEqual(runner.calls.map(c => c.argv), [["tailscale", "status", "--json"], CURL]);
 });
