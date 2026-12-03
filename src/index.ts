@@ -16,6 +16,7 @@ import { tailnetLayer } from "./tailnet/layer.ts";
 import { t3Layer } from "./t3/layer.ts";
 import { T3 } from "./t3/t3.ts";
 import { Ds9Error } from "./errors.ts";
+import { claudeSignIns, signInRefusal } from "./signin.ts";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -24,10 +25,13 @@ export interface Ds9Options {
   docker?: { username: string; token: string }; runner?: Runner; cloudApi?: CloudApi;
   // The tailnet layer. The credentials are read only when a layer needs them.
   tailnet?: { credentials: () => Promise<TailscaleCredentials | undefined>; fetch?: typeof fetch };
-  // The T3 layer, with the path of the laptop's T3 CLI. It needs the tailnet layer.
-  t3?: { cli: string };
+  // The T3 layer, with the path of the laptop's T3 CLI. It needs the tailnet layer. claudeToken: read when a laptop
+  // T3 server starts, to give its threads a Claude sign-in (see src/signin.ts).
+  t3?: { cli: string; claudeToken?: () => Promise<string | undefined> };
   // More layers, added after the built-in ones in this order.
   layers?: Record<string, Layer>;
+  // DS9's own folder: DS9_HOME, else ~/.ds9.
+  home?: string;
 }
 
 // This package's tailnet kit, from src/ or dist/.
@@ -82,20 +86,18 @@ export function createDs9(options: Ds9Options = {}): Ds9 {
   });
   const layers: Record<string, Layer> = {
     ...(options.tailnet === undefined ? {} : { tailnet: tailnetLayer({ api: tailnetApi(options.tailnet), kit: TAILNET_KIT }) }),
-    ...(options.t3 === undefined ? {} : { t3: t3Layer({ t3: new T3(runner, options.t3.cli), runner, kits: [BASE_KIT, T3_KIT] }) }),
+    ...(options.t3 === undefined ? {} : { t3: t3Layer({ t3: new T3(runner, options.t3.cli), runner, kits: [BASE_KIT, T3_KIT], ...(options.t3.claudeToken === undefined ? {} : { claudeToken: options.t3.claudeToken }) }) }),
     ...options.layers,
   };
-  const home = process.env.DS9_HOME ?? join(homedir(), ".ds9");
+  const home = options.home ?? process.env.DS9_HOME ?? join(homedir(), ".ds9");
+  const signIn = { ...(api === undefined ? {} : { api }), home, runner };
   const ds9 = makeDs9({
     local,
     ...(cloud === undefined ? {} : { cloud }),
     project: findProject,
     saveAllow,
     gitIdentity: () => machineGitIdentity(runner),
-    claudeSignIn: async () => {
-      const r = await runner(["sbx", "secret", "ls", "--service", "anthropic", "-q"]);
-      return r.code === 0 && r.stdout.trim() !== "";
-    },
+    claudeSignIn: (where, token) => signInRefusal(signIn, where, token),
     kitPath: (dir, entry) => resolve(dir, entry),
     repoProject: (repo, ref, opts) => repoProject({ runner, home }, repo, ref, opts),
     snapshot: dir => snapshot(dir, runner),
@@ -105,12 +107,13 @@ export function createDs9(options: Ds9Options = {}): Ds9 {
     // A template belongs to one Docker account, so the record is kept only when the account is known.
     ...(api === undefined || options.docker === undefined ? {} : { kitTemplates: kitTemplates({ home, account: options.docker.username }) }),
   });
-  return { ...ds9, sweep: makeSweeper({ ds9, runner, home }) };
+  return { ...ds9, sweep: makeSweeper({ ds9, runner, home }), claude: claudeSignIns(signIn) };
 }
 
 export { Ds9Error } from "./errors.ts";
 export type { Ds9, CreateOptions, RunOptions, RunOutcome, GitIdentity, Layer } from "./core.ts";
 export type { Box, BoxTools, MoveOptions, MoveReport, RemoveReport } from "./box.ts";
+export type { ClaudeSignIns, SignInStatus, StoreReport } from "./signin.ts";
 export type { AgentRun, AgentOptions, AgentStatus, AgentMessage } from "./agent.ts";
 export type { Proc, ProcState, ProcInfo, OutputPage, Signal, StartOptions } from "./runs.ts";
 export type { BoxInfo, SweepAction, SweepResult, ExecOptions, ExecResult, NetworkEntry, NetworkLog, Network, Where, Project } from "./types.ts";

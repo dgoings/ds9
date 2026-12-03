@@ -18,7 +18,9 @@ export interface MoveReport {
 
 // What a Box can ask of the laptop. Each is left out where the entry has no laptop to ask.
 export interface BoxTools {
-  claudeSignIn?: () => Promise<boolean>;
+  // Why an agent run with this token must not start on this side (a stored Claude sign-in would be sent in its place),
+  // a warning to go on with, or undefined to go on.
+  claudeSignIn?: (where: Where, token: string) => Promise<string | { warning: string } | undefined>;
   move?: (box: Box, opts: MoveOptions) => Promise<{ box: Box; report: MoveReport }>;
   // Tells the layers a sandbox was removed; their warnings.
   removed?: (info: BoxInfo) => Promise<string[]>;
@@ -76,10 +78,9 @@ export class Box {
     const { name, where, expiresAt } = this.info;
     const ttl = o.ttl ?? DEFAULT_TTL;
     if (where === "local" && o.ttl !== undefined) throw new Ds9Error("agent", "a local sandbox has no time limit: --ttl is for a cloud sandbox");
-    if (where === "local" && this.tools.claudeSignIn !== undefined && await this.tools.claudeSignIn()) {
-      throw new Ds9Error("agent", "sbx has a stored Claude sign-in, and it would be sent in place of your token. Remove it: sbx secret rm anthropic");
-    }
-    const warnings: string[] = [];
+    const check = this.tools.claudeSignIn === undefined ? undefined : await this.tools.claudeSignIn(where, o.token);
+    if (typeof check === "string") throw new Ds9Error("agent", check);
+    const warnings: string[] = check === undefined ? [] : [check.warning];
     if (where === "cloud") {
       const ttlMs = parseDuration(ttl);
       if (expiresAt === undefined || Date.parse(expiresAt) < Date.now() + ttlMs) {

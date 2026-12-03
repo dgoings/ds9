@@ -13,6 +13,7 @@ import { spawnRunner } from "../proc.ts";
 import { installSweep, uninstallSweep } from "../local/launchd.ts";
 import { serve as serveIt } from "../tailnet/layer.ts";
 import { checkDevice, hasT3, link as linkIt, NO_T3_CLI, pair as pairIt, T3_PORT, workerUrl } from "../t3/link.ts";
+import { checkServerToken, giveServerToken } from "../t3/layer.ts";
 import { T3, t3Cli } from "../t3/t3.ts";
 import { encode, render } from "../t3/qr.ts";
 import { parseDuration } from "../units.ts";
@@ -678,9 +679,15 @@ const linkCommand: Command = {
       const t3 = t3Of(p.io);
       if (!t3.installed()) throw new Ds9Error("link", NO_T3_CLI(t3.cli));
       const b = await ds9.get(name, w);
-      const result = await linkIt({ t3, runner: p.io.runner ?? spawnRunner }, b);
-      out(p.io, p.values, result, `Linked ${result.name} to T3 as ${result.environmentId}.\n`);
-      warn(p.io, p.values, b.warnings);
+      const runner = p.io.runner ?? spawnRunner;
+      // A laptop T3 server that lost the Claude token in a restart DS9 didn't do gets it back before the link.
+      const warnings = [...b.warnings];
+      if (b.info.where === "local" && await hasT3(b).catch(() => false)) {
+        warnings.push(...await giveServerToken(b, { claudeToken: () => claudeToken(p.io.env, runner) }));
+      }
+      const result = await linkIt({ t3, runner }, b);
+      out(p.io, p.values, { ...result, ...(warnings.length > 0 ? { warnings } : {}) }, `Linked ${result.name} to T3 as ${result.environmentId}.\n`);
+      warn(p.io, p.values, warnings);
       return 0;
     };
   },
@@ -697,13 +704,63 @@ const pairCommand: Command = {
     return async ds9 => {
       const b = await ds9.get(name, w);
       const { url, appLink } = await pairIt({ runner: p.io.runner ?? spawnRunner }, b, device);
+      // Pairing changes nothing in the server: a laptop server without the Claude token is only a warning.
+      const warnings = [...b.warnings, ...await checkServerToken(b)];
       const matrix = encode(new TextEncoder().encode(url));
-      out(p.io, p.values, { url, appLink, qr: render(matrix, false) },
+      out(p.io, p.values, { url, appLink, qr: render(matrix, false), ...(warnings.length > 0 ? { warnings } : {}) },
         `Pairing URL (single use, expires in 10 minutes):\n  ${url}\n\nApp link:\n  ${appLink}\n\n${render(matrix, p.io.isTTY === true)}\n`);
-      warn(p.io, p.values, b.warnings);
+      warn(p.io, p.values, warnings);
       return 0;
     };
   },
 };
 
-export const commands: Record<string, Command> = { create, kit, run, exec, runs, logs, kill, ls, stop, start, rm, net, agent, move, sweep, serve, link: linkCommand, pair: pairCommand };
+// The Claude sign-in DS9 stores in the Docker cloud account for T3 threads. See src/signin.ts.
+const day = (iso: string): string => iso.slice(0, 10);
+const claude: Command = {
+  options: json,
+  plan: p => {
+    const [sub, ...extra] = p.positionals;
+    if (sub !== "store" && sub !== "status" && sub !== "rm") throw new UsageError("give a claude command: ds9 claude store|status|rm");
+    if (extra.length > 0) throw new UsageError(`claude ${sub} takes no arguments`);
+    const signIns = (ds9: Ds9) => {
+      if (ds9.claude === undefined) throw new Ds9Error("claude", "this entry can't store a Claude sign-in");
+      return ds9.claude;
+    };
+    // The token is read here, as ds9 agent reads it, and goes to the library only.
+    const token = (): Promise<string | undefined> => claudeToken(p.io.env, p.io.runner ?? spawnRunner);
+    if (sub === "store") {
+      return async ds9 => {
+        const t = await token();
+        if (t === undefined) throw new Ds9Error("claude", NO_TOKEN);
+        const r = await signIns(ds9).store(t);
+        out(p.io, p.values, r,
+          `Stored the Claude sign-in ${r.secret} in the Docker cloud account${r.replaced ? ", in place of the one DS9 stored before" : ""}. `
+          + `It lasts until ${day(r.expiresAt)}: store the token again when you renew it.\n`
+          + "Cloud T3 sandboxes made from now on use it. On the laptop, T3 threads get the token in the T3 server's environment.\n");
+        return 0;
+      };
+    }
+    if (sub === "status") {
+      return async ds9 => {
+        const s = await signIns(ds9).status(await token());
+        const cloudLine = "names" in s.cloud
+          ? (s.cloud.names.length === 0 ? "Cloud: no Claude sign-in stored." : `Cloud: ${s.cloud.names.join(", ")}${s.cloud.ds9 ? "" : " (not stored by DS9)"}${s.cloud.fromHere === false ? " (changed after this laptop stored it: run ds9 claude store)" : ""}.`)
+          : "error" in s.cloud ? `Cloud: can't tell (${s.cloud.error}).` : "Cloud: not set up (no Docker token).";
+        const recordLine = s.record === undefined ? "Record: DS9 has stored none from this laptop."
+          : `Record: stored ${day(s.record.storedAt)}, lasts until ${day(s.record.expiresAt)}. Your token ${s.token === "matches" ? "matches it" : s.token === "differs" ? "differs: run ds9 claude store" : "was not found"}.`;
+        const laptopLine = `Laptop: T3 threads get the token in the T3 server's environment.${s.laptop.sbxSignIn ? " sbx has a stored Claude sign-in, which DS9 refuses: sbx secret rm anthropic" : ""}`;
+        out(p.io, p.values, s, `${cloudLine}\n${recordLine}\n${laptopLine}\n`);
+        return 0;
+      };
+    }
+    return async ds9 => {
+      const r = await signIns(ds9).remove();
+      out(p.io, p.values, r, r.removed.length === 0 && !r.record ? "No Claude sign-in stored by DS9.\n"
+        : `Removed ${[...r.removed.map(n => `${n} from the Docker cloud account`), ...(r.record ? ["the record"] : [])].join(" and ")}.\n`);
+      return 0;
+    };
+  },
+};
+
+export const commands: Record<string, Command> = { claude, create, kit, run, exec, runs, logs, kill, ls, stop, start, rm, net, agent, move, sweep, serve, link: linkCommand, pair: pairCommand };

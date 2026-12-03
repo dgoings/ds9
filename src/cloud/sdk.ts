@@ -1,7 +1,7 @@
 import { ClientKits, pat, Sandboxes, type ClientCreateOptions, type KitLaunchOptions, type Sandbox } from "@docker/sandboxes";
 import { TemplateGone } from "../errors.ts";
 import type { ExecResult } from "../types.ts";
-import type { CloudApi, CloudCreate, CloudSandbox, CloudSecret } from "./api.ts";
+import type { CloudApi, CloudCreate, CloudSandbox, CloudSecret, OAuthSecretInput } from "./api.ts";
 
 const MIB = 1024 * 1024;
 const RETRY = /precondition|conflict|hibernat|stopping/i;
@@ -81,9 +81,19 @@ export function createInput(input: CloudCreate): ClientCreateOptions {
 }
 
 // A stored secret as DS9 reads it. The service type is what `--secret github` matches when no display name does.
-export function secretRow(s: { name: string; displayName?: unknown; serviceType?: unknown }): CloudSecret {
+// A protobuf Timestamp as the SDK gives it: an RFC 3339 string, a Date, or { seconds, nanos }.
+function stamp(t: unknown): string | undefined {
+  if (typeof t === "string" && t !== "") return t;
+  if (t instanceof Date && !Number.isNaN(t.getTime())) return t.toISOString();
+  if (typeof t === "object" && t !== null && "seconds" in t) return JSON.stringify(t);
+  return undefined;
+}
+
+export function secretRow(s: { name: string; displayName?: unknown; serviceType?: unknown; updatedAt?: unknown }): CloudSecret {
   const row: CloudSecret = { id: s.name, displayName: String(s.displayName ?? "") };
   if (typeof s.serviceType === "string" && s.serviceType !== "") row.serviceType = s.serviceType;
+  const at = stamp(s.updatedAt);
+  if (at !== undefined) row.updatedAt = at;
   return row;
 }
 
@@ -93,6 +103,21 @@ export function secretRow(s: { name: string; displayName?: unknown; serviceType?
 export function effectiveMode(effective: { mode?: unknown; allowNetworks?: readonly { network?: unknown }[] } | undefined): string {
   if (effective?.allowNetworks?.some(a => a.network === "**") === true) return "allowAll";
   return String(effective?.mode);
+}
+
+type SecretRowInput = Parameters<typeof secretRow>[0];
+// The part of the SDK client's secrets that saveSecret uses.
+export interface SecretsClient {
+  create(input: OAuthSecretInput): PromiseLike<SecretRowInput>;
+  get(id: string): PromiseLike<{ update(input: { serviceType: string; oauth: OAuthSecretInput["oauth"] }): PromiseLike<SecretRowInput> }>;
+}
+
+// A new secret, or with an id an update in place: the id stays, so a sandbox the secret is attached to takes the new
+// material. The name is not sent again.
+export async function saveSecretWith(secrets: SecretsClient, input: OAuthSecretInput, id?: string): Promise<CloudSecret> {
+  if (id === undefined) return secretRow(await secrets.create(input));
+  const current = await secrets.get(id);
+  return secretRow(await current.update({ serviceType: input.serviceType, oauth: input.oauth }));
 }
 
 export function sdkApi(docker: { username: string; token: string }): CloudApi {
@@ -233,6 +258,12 @@ export function sdkApi(docker: { username: string; token: string }): CloudApi {
       const out: CloudSecret[] = [];
       for await (const s of client.secrets.all()) out.push(secretRow(s));
       return out;
+    },
+
+    saveSecret: (input, id) => saveSecretWith(client.secrets, input, id),
+
+    async removeSecret(id) {
+      await (await client.secrets.get(id)).delete();
     },
 
     async sandboxPolicy(id) {

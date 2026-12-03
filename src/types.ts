@@ -50,3 +50,18 @@ export interface KitTemplates {
   save(kits: string[], size: { cpus?: number; memoryGb?: number }, template: string): Promise<void>;
   forget(kits: string[], size: { cpus?: number; memoryGb?: number }): Promise<void>;
 }
+
+// The Claude sign-in DS9 stores in the Docker cloud account for T3 threads (src/signin.ts, ds9 claude).
+export interface StoreReport { secret: string; replaced: boolean; storedAt: string; expiresAt: string; laptop: "environment" }
+export interface SignInStatus {
+  // names: the account's Claude sign-ins. fromHere: DS9's is the one this laptop stored, when both times are known.
+  cloud: { names: string[]; ds9: boolean; fromHere?: boolean } | { error: string } | { none: "no Docker token" };
+  record?: { storedAt: string; expiresAt: string };
+  token: "matches" | "differs" | "none"; // the token DS9 finds now, against the record
+  laptop: { way: "environment"; sbxSignIn: boolean };
+}
+export interface ClaudeSignIns {
+  store(token: string): Promise<StoreReport>;
+  status(token: string | undefined): Promise<SignInStatus>;
+  remove(): Promise<{ removed: string[]; record: boolean }>;
+}

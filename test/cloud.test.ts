@@ -6,7 +6,7 @@ import { Ds9Error } from "../src/errors.ts";
 import type { CreateSpec } from "../src/types.ts";
 import { FakeCloudApi, FakeRunner } from "./fakes.ts";
 import { createDs9 } from "../src/index.ts";
-import { asTemplateGone, claudeKit, createInput, effectiveMode, isoTime, launchOptions, secretRow, serverMessage } from "../src/cloud/sdk.ts";
+import { asTemplateGone, claudeKit, createInput, effectiveMode, isoTime, launchOptions, saveSecretWith, secretRow, serverMessage } from "../src/cloud/sdk.ts";
 import { isTemplateGone, TemplateGone } from "../src/errors.ts";
 
 const spec = (over: Partial<CreateSpec>): CreateSpec => ({
@@ -162,6 +162,11 @@ test("secretRow keeps a secret's service type, and leaves it out when it is miss
   assert.deepEqual(secretRow({ name: "secrets/s1", displayName: "docker-sbx:github", serviceType: "github" }), { id: "secrets/s1", displayName: "docker-sbx:github", serviceType: "github" });
   assert.deepEqual(secretRow({ name: "secrets/s0", displayName: "docker" }), { id: "secrets/s0", displayName: "docker" });
   assert.deepEqual(secretRow({ name: "secrets/s2", serviceType: "" }), { id: "secrets/s2", displayName: "" });
+  // The time its material last changed, in each form the SDK may give a protobuf Timestamp.
+  assert.equal(secretRow({ name: "s", updatedAt: "2026-12-03T14:51:09.446Z" }).updatedAt, "2026-12-03T14:51:09.446Z");
+  assert.equal(secretRow({ name: "s", updatedAt: new Date("2026-12-03T14:51:09.446Z") }).updatedAt, "2026-12-03T14:51:09.446Z");
+  assert.equal(secretRow({ name: "s", updatedAt: { seconds: "5", nanos: 1 } }).updatedAt, '{"seconds":"5","nanos":1}');
+  assert.equal("updatedAt" in secretRow({ name: "s", updatedAt: "" }), false);
 });
 test("isoTime writes a Date as ISO text and anything else as a string", () => {
   assert.equal(isoTime(new Date("2026-11-27T15:00:00Z")), "2026-11-27T15:00:00.000Z");
@@ -359,4 +364,21 @@ test("a cloud create from a template that is gone fails with the server's words,
   });
   api.fail.create = sdkError("RateLimitError", 429, "resourceExhausted", "sandbox quota exceeded");
   await assert.rejects(backend.create(spec({ base: "images/tmpl_x" })), (e: unknown) => e instanceof Ds9Error && !isTemplateGone(e));
+});
+
+// ds9 claude store's second store updates the secret in place: the same id, so sandboxes it is attached to get the new
+// material. The name is not sent again.
+test("saveSecretWith creates a new secret, and updates an existing one in place by its id", async () => {
+  const calls: unknown[][] = [];
+  const row = (name: string) => ({ name, displayName: "ds9-claude", serviceType: "anthropic", updatedAt: "2026-12-03T15:00:00.000Z" });
+  const secrets = {
+    create: async (input: unknown) => { calls.push(["create", input]); return row("secrets/new"); },
+    get: async (id: string) => { calls.push(["get", id]); return { update: async (input: unknown) => { calls.push(["update", id, input]); return row(id); } }; },
+  };
+  const input = { displayName: "ds9-claude", serviceType: "anthropic", oauth: { refreshToken: "r", initialAccessToken: "a", clientId: "c", expiresAt: "2027-09-29T15:00:00.000Z" } };
+  assert.deepEqual(await saveSecretWith(secrets, input), { id: "secrets/new", displayName: "ds9-claude", serviceType: "anthropic", updatedAt: "2026-12-03T15:00:00.000Z" });
+  assert.deepEqual(calls, [["create", input]]);
+  calls.length = 0;
+  assert.equal((await saveSecretWith(secrets, input, "secrets/s1")).id, "secrets/s1");
+  assert.deepEqual(calls, [["get", "secrets/s1"], ["update", "secrets/s1", { serviceType: "anthropic", oauth: input.oauth }]]);
 });

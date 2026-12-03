@@ -1,12 +1,14 @@
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { spawn, type ChildProcess } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import { connect, createServer } from "node:net";
 import { Box } from "../src/box.ts";
 import type { Layer } from "../src/core.ts";
 import { Ds9Error } from "../src/errors.ts";
 import { createDs9 } from "../src/index.ts";
-import type { RunResult } from "../src/proc.ts";
-import { RENEW_WITHIN_DAYS, resumeMessage, T3_FILE, T3_HOSTS, T3_SETTINGS, T3_SETTINGS_FILE, t3Layer } from "../src/t3/layer.ts";
+import { spawnRunner, type RunResult } from "../src/proc.ts";
+import { checkServerToken, giveServerToken, RENEW_WITHIN_DAYS, resumeMessage, SERVER_HAS_TOKEN, SERVER_STOP, T3_FILE, T3_HOSTS, T3_SETTINGS, T3_SETTINGS_FILE, t3Layer } from "../src/t3/layer.ts";
 import { T3 } from "../src/t3/t3.ts";
 import type { BoxInfo, ExecOptions, ExecResult } from "../src/types.ts";
 import { FakeBackend, FakeRunner } from "./fakes.ts";
@@ -52,7 +54,7 @@ beforeEach(() => {
 });
 
 // A clock starts at NOW and moves forward by each sleep, and by `curlMs` per curl.
-function setup(answers: [string[], Partial<RunResult>][] = [], curlMs?: number): { runner: FakeRunner; layer: Layer } {
+function setup(answers: [string[], Partial<RunResult>][] = [], curlMs?: number, claudeToken?: () => Promise<string | undefined>): { runner: FakeRunner; layer: Layer } {
   const runner = new FakeRunner(answers);
   let t = NOW.getTime();
   const run: typeof runner.run = async (argv, opts) => {
@@ -62,6 +64,7 @@ function setup(answers: [string[], Partial<RunResult>][] = [], curlMs?: number):
   const layer = t3Layer({
     t3: new T3(run, CLI, () => installed), runner: run, kits: ["/k/base", "/k/t3"],
     sleep: async ms => { slept.push(ms); t += ms; }, now: () => new Date(t),
+    ...(claudeToken === undefined ? {} : { claudeToken }),
   });
   return { runner, layer };
 }
@@ -555,4 +558,302 @@ test("created on the laptop writes no settings and starts no server", async () =
 
 test("the T3 layer names its kits' hosts", () => {
   assert.deepEqual(setup().layer.hosts, T3_HOSTS);
+});
+
+// ---- the Claude sign-in of T3 threads. On the laptop the T3 server holds the token in its environment; in the cloud
+// the stored sign-in ds9-claude is attached at create and the server gets no token.
+
+const TOKEN = "sk-ant-oat01-" + "Q".repeat(90);
+// The checks name the port: the process that holds it is the server, whatever its command line says.
+const HAS = ["sh", "-c", SERVER_HAS_TOKEN, "sh", "3773"];
+const STOP = ["sh", "-c", SERVER_STOP, "sh", "3773"];
+const withToken = [["/usr/local/bin/ds9-t3-serve"], { label: "ds9 service: t3", env: { T3CODE_TELEMETRY_ENABLED: "false", CLAUDE_CODE_OAUTH_TOKEN: TOKEN } }];
+const exit = (code: number): ExecResult => ({ exitCode: code, stdout: "", stderr: "" });
+const tokenOnlyInStarts = () => {
+  assert.equal(JSON.stringify(backend.calls).includes(TOKEN), false);
+  assert.equal(JSON.stringify(starts.map(([argv]) => argv)).includes(TOKEN), false);
+};
+// After DS9 starts the server: the port answers, and the process on it has the token.
+const CONFIRMED = [ok(), exit(0)];
+
+test("created on the laptop restarts the server the kit started without the token, with it in the environment", async () => {
+  const { runner, layer } = setup([[["curl"], { stdout: "200" }], ...LINK], undefined, async () => TOKEN);
+  backend.execAnswers = [exit(1), ok(), ...CONFIRMED, ok(), ok(), SELF, ok(), MINTED, ok(), ok("git@github.com:o/my-repo.git\n"), ADDED, ok()];
+  assert.deepEqual(await layer.created!(box), []);
+  assert.deepEqual(argvs().slice(0, 4), [HAS, STOP, ANSWERS, HAS]);
+  assert.deepEqual(starts, [withToken]);
+  // The token is not in a command line or a file, and the laptop's commands never see it.
+  tokenOnlyInStarts();
+  assert.equal(JSON.stringify(runner.calls).includes(TOKEN), false);
+  // The server is started, and answers, before the route and the link.
+  assert.equal(argvs()[4]![0], "tailscale");
+});
+
+test("a server that holds the token is left alone, and with none running one is started", async () => {
+  let { layer } = setup([[["curl"], { stdout: "200" }], ...LINK], undefined, async () => TOKEN);
+  backend.execAnswers = [exit(0), ok(), ok(), SELF, ok(), MINTED, ok(), ok(""), ADDED, ok()];
+  await layer.created!(box);
+  assert.deepEqual(starts, []);
+  assert.equal(argvs().some(a => a.join(" ") === STOP.join(" ")), false);
+
+  backend.calls.length = 0;
+  ({ layer } = setup([[["curl"], { stdout: "200" }], ...LINK], undefined, async () => TOKEN));
+  backend.execAnswers = [exit(2), ...CONFIRMED, ok(), ok(), SELF, ok(), MINTED, ok(), ok(""), ADDED, ok()];
+  assert.deepEqual(await layer.created!(box), []);
+  assert.deepEqual(starts, [withToken]);
+  assert.equal(argvs().some(a => a.join(" ") === STOP.join(" ")), false);
+});
+
+// The kit's startup command and DS9 can both find the port free. If the kit's server takes it, DS9's run exits.
+test("a server on the port without the token after DS9 started one is a warning that says what to run", async () => {
+  const { layer } = setup([], undefined, async () => TOKEN);
+  backend.execAnswers = [ok(), exit(2), ok(), exit(1)];
+  const [w, ...more] = await layer.started!(box);
+  assert.deepEqual(more, []);
+  assert.match(w!, /T3 threads in ds9-a can't sign in to Claude/);
+  assert.match(w!, /another server took the port/);
+  assert.match(w!, /ds9 stop ds9-a/);
+  assert.deepEqual(argvs(), [["sh", "-c", "command -v t3"], HAS, ANSWERS, HAS]);
+  assert.equal(w!.includes(TOKEN), false);
+});
+
+test("a server DS9 started that doesn't answer in 30 seconds is a warning", async () => {
+  const { layer } = setup([], undefined, async () => TOKEN);
+  backend.execAnswers = [ok(), exit(2), ...Array.from({ length: 100 }, () => exit(7))];
+  const [w] = await layer.started!(box);
+  assert.match(w!, /did not answer on port 3773 within 30s/);
+  assert.equal(slept.reduce((a, b) => a + b, 0), 30_000);
+  assert.equal(argvs().filter(a => a.join(" ") === HAS.join(" ")).length, 1);
+});
+
+test("with no Claude token on the laptop the create goes on, and warns that threads can't sign in", async () => {
+  const { layer } = setup([[["curl"], { stdout: "200" }], ...LINK], undefined, async () => undefined);
+  backend.execAnswers = [ok(), ok(), SELF, ok(), MINTED, ok(), ok(""), ADDED, ok()];
+  const warnings = await layer.created!(box);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0]!, /T3 threads in ds9-a can't sign in to Claude/);
+  assert.match(warnings[0]!, /ds9 stop ds9-a/);
+  assert.deepEqual(starts, []);
+  assert.equal(argvs().some(a => a.join(" ") === HAS.join(" ")), false);
+});
+
+test("started and moved on the laptop give the server the token", async () => {
+  let { layer } = setup([], undefined, async () => TOKEN);
+  backend.execAnswers = [ok(), exit(1), ok(), ...CONFIRMED];
+  assert.deepEqual(await layer.started!(box), []);
+  assert.deepEqual(argvs(), [["sh", "-c", "command -v t3"], HAS, STOP, ANSWERS, HAS]);
+  assert.deepEqual(starts, [withToken]);
+  tokenOnlyInStarts();
+
+  starts.length = 0; backend.calls.length = 0;
+  ({ layer } = setup([[["tailscale"], SUFFIX], [["curl"], { stdout: "200" }]], undefined, async () => TOKEN));
+  backend.execAnswers = [ok(), exit(2), ...CONFIRMED];
+  assert.deepEqual(await layer.moved!(box), []);
+  assert.deepEqual(argvs().slice(0, 4), [["sh", "-c", "command -v t3"], HAS, ANSWERS, HAS]);
+  assert.deepEqual(starts, [withToken]);
+  tokenOnlyInStarts();
+});
+
+test("a server that won't take the token is a warning on start", async () => {
+  const { layer } = setup([], undefined, async () => TOKEN);
+  backend.execAnswers = [ok(), exit(1), no("busy")];
+  const [w] = await layer.started!(box);
+  assert.match(w!, /ds9-a/);
+  assert.equal(w!.includes(TOKEN), false);
+  assert.deepEqual(starts, []);
+});
+
+test("a server that won't stop on a laptop create is a warning, and the create goes on", async () => {
+  const { layer } = setup([[["curl"], { stdout: "200" }], ...LINK], undefined, async () => TOKEN);
+  backend.execAnswers = [exit(1), no("busy"), ok(), ok(), SELF, ok(), MINTED, ok(), ok(""), ADDED, ok()];
+  const warnings = await layer.created!(box);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0]!, /could not stop the T3 server in ds9-a/);
+  assert.deepEqual(starts, []);
+  // The create went on to the link.
+  assert.ok(argvs().some(a => a[0] === "t3" && a[1] === "pair"));
+});
+
+test("a port check that can't tell is a warning, and the server is left as it is", async () => {
+  const { layer } = setup([], undefined, async () => TOKEN);
+  backend.execAnswers = [ok(), exit(3)];
+  const [w] = await layer.started!(box);
+  assert.match(w!, /couldn't tell whether the T3 server in ds9-a has the Claude token/);
+  assert.deepEqual(starts, []);
+});
+
+// ds9 link gives a token-less server the token; ds9 pair only says so.
+test("giveServerToken restarts a token-less laptop server, and checkServerToken only warns", async () => {
+  backend.execAnswers = [exit(1), ok(), ...CONFIRMED];
+  assert.deepEqual(await giveServerToken(box, { claudeToken: async () => TOKEN, sleep: async () => {} }), []);
+  assert.deepEqual(argvs(), [HAS, STOP, ANSWERS, HAS]);
+  assert.deepEqual(starts, [withToken]);
+  tokenOnlyInStarts();
+
+  starts.length = 0; backend.calls.length = 0;
+  backend.execAnswers = [exit(1)];
+  const [w] = await checkServerToken(box);
+  assert.match(w!, /T3 threads in ds9-a can't sign in to Claude: its T3 server runs without the Claude token/);
+  assert.match(w!, /ds9 stop ds9-a, then ds9 start ds9-a/);
+  assert.deepEqual(argvs(), [HAS]);
+  assert.deepEqual(starts, []);
+  backend.execAnswers = [exit(0)];
+  assert.deepEqual(await checkServerToken(box), []);
+  // In the cloud there is nothing to check: the stored sign-in is used.
+  toCloud();
+  backend.calls.length = 0;
+  assert.deepEqual(await checkServerToken(box), []);
+  assert.deepEqual(await giveServerToken(box, { claudeToken: async () => TOKEN }), []);
+  assert.deepEqual(execs(), []);
+});
+
+// The hourly upkeep. An exec in the sandbox counts as use (sbx's last use is refreshed), so it looks on the laptop
+// first: the sbx exec that holds a server DS9 started with the token.
+const HELD = (name: string) => `sbx exec -e T3CODE_TELEMETRY_ENABLED -e CLAUDE_CODE_OAUTH_TOKEN ${name} -- sh -c d="$1"; shift; ds9-run /home/agent/.ds9/runs/x /usr/local/bin/ds9-t3-serve`;
+const linked = (ps: Partial<RunResult>): [string[], Partial<RunResult>][] => [
+  [["tailscale"], SUFFIX], [[CLI, "environment", "list"], json([env("e1", URL_A, "2026-12-20T00:00:00Z")])], [["ps"], ps],
+];
+const warned = () => { const all: string[] = []; return { all, warn: (s: string) => { all.push(s); } }; };
+
+test("upkeep leaves a laptop server alone when the laptop holds DS9's token server for it, and runs nothing in the sandbox", async () => {
+  const { runner, layer } = setup(linked({ stdout: `/usr/bin/other\n${HELD("ds9-a")}\n` }), undefined, async () => TOKEN);
+  const w = warned();
+  assert.deepEqual(await layer.upkeep!(box, { now: NOW, dryRun: false, warn: w.warn }), []);
+  assert.deepEqual(w.all, []);
+  assert.deepEqual(execs(), []);
+  assert.deepEqual(runner.calls.find(c => c.argv[0] === "ps")!.argv, ["ps", "-A", "-o", "args="]);
+});
+
+test("upkeep restarts a token-less server with the token when no thread runs", async () => {
+  withProject();
+  // Another sandbox's token server is not this one's.
+  const { layer } = setup(linked({ stdout: `${HELD("ds9-ab")}\n` }), undefined, async () => TOKEN);
+  backend.execAnswers = [exit(1), ok(JSON.stringify([thread({ status: "idle" })])), exit(1), ok(), ...CONFIRMED];
+  const w = warned();
+  assert.deepEqual(await layer.upkeep!(box, { now: NOW, dryRun: false, warn: w.warn }), ["restarted the T3 server of ds9-a with the Claude token"]);
+  assert.deepEqual(w.all, []);
+  assert.deepEqual(argvs(), [HAS, THREADS, HAS, STOP, ANSWERS, HAS]);
+  assert.deepEqual(starts, [withToken]);
+  tokenOnlyInStarts();
+});
+
+test("upkeep with a dry run says it would restart, and does nothing", async () => {
+  const { layer } = setup(linked({ stdout: "" }), undefined, async () => TOKEN);
+  backend.execAnswers = [exit(2)];
+  assert.deepEqual(await layer.upkeep!(box, { now: NOW, dryRun: true }), ["would restart the T3 server of ds9-a with the Claude token"]);
+  assert.deepEqual(starts, []);
+  assert.deepEqual(argvs(), [HAS]);
+});
+
+test("upkeep warns, and restarts nothing, when a thread runs, the threads can't be listed, or the token can't be read", async () => {
+  withProject();
+  let { layer } = setup(linked({ stdout: "" }), undefined, async () => TOKEN);
+  backend.execAnswers = [exit(1), ok(JSON.stringify([thread({ status: "running" })]))];
+  let w = warned();
+  assert.deepEqual(await layer.upkeep!(box, { now: NOW, dryRun: false, warn: w.warn }), []);
+  assert.equal(w.all.length, 1);
+  assert.match(w.all[0]!, /runs without the Claude token/);
+  assert.match(w.all[0]!, /a thread is running/);
+  assert.match(w.all[0]!, /ds9 stop ds9-a, then ds9 start ds9-a/);
+
+  ({ layer } = setup(linked({ stdout: "" }), undefined, async () => TOKEN));
+  backend.calls.length = 0;
+  backend.execAnswers = [exit(1), no("t3 is down")];
+  w = warned();
+  await layer.upkeep!(box, { now: NOW, dryRun: false, warn: w.warn });
+  assert.match(w.all[0]!, /its threads can't be listed/);
+
+  ({ layer } = setup(linked({ stdout: "" }), undefined, async () => undefined));
+  backend.calls.length = 0;
+  backend.execAnswers = [exit(1)];
+  w = warned();
+  await layer.upkeep!(box, { now: NOW, dryRun: false, warn: w.warn });
+  assert.match(w.all[0]!, /can't read the Claude token on this laptop/);
+  assert.deepEqual(argvs(), [HAS]);
+  assert.deepEqual(starts, []);
+  assert.equal(JSON.stringify(w.all).includes(TOKEN), false);
+});
+
+test("upkeep checks the token only for a laptop sandbox that has a link", async () => {
+  let read = 0;
+  const token = async () => { read++; return TOKEN; };
+  // No link: no ps, no exec.
+  let { runner, layer } = setup([[["tailscale"], SUFFIX], [[CLI, "environment", "list"], json([])]], undefined, token);
+  assert.deepEqual(await layer.upkeep!(box, { now: NOW, dryRun: false }), []);
+  assert.equal(runner.calls.some(c => c.argv[0] === "ps"), false);
+  assert.deepEqual(execs(), []);
+  // In the cloud the stored sign-in is used.
+  toCloud();
+  ({ runner, layer } = setup(linked({ stdout: "" }), undefined, token));
+  assert.deepEqual(await layer.upkeep!(box, { now: NOW, dryRun: false }), []);
+  assert.equal(runner.calls.some(c => c.argv[0] === "ps"), false);
+  assert.deepEqual(execs(), []);
+  assert.equal(read, 0);
+});
+
+test("in the cloud the T3 server never gets the token, and the token is not even read", async () => {
+  toCloud();
+  let read = 0;
+  const token = async () => { read++; return TOKEN; };
+  let { layer } = setup([[["curl"], { stdout: "200" }], ...LINK], undefined, token);
+  backend.execAnswers = [ok(), no(), ok(), ok(), SELF, ok(), MINTED, ok(), ok(""), ADDED, ok()];
+  await layer.created!(box);
+  ({ layer } = setup([], undefined, token));
+  backend.execAnswers = [ok(), no()];
+  await layer.started!(box);
+  assert.equal(read, 0);
+  assert.equal(JSON.stringify(starts).includes(TOKEN), false);
+});
+
+test("the T3 layer asks a cloud create for the stored Claude sign-in, and says what to do without it", () => {
+  const [s] = setup().layer.secrets!;
+  assert.equal(s!.name, "ds9-claude");
+  assert.match(s!.missing, /can't sign in to Claude/);
+  assert.match(s!.missing, /ds9 claude store/);
+});
+
+// The port scripts on real processes. They read /proc, so they run where it is: in a sandbox, on Linux.
+const freePort = (): Promise<number> => new Promise((resolve, reject) => {
+  const s = createServer().listen(0, "127.0.0.1", () => { const a = s.address(); s.close(() => (typeof a === "object" && a !== null ? resolve(a.port) : reject(new Error("no port")))); });
+});
+const answers = (port: number): Promise<boolean> => new Promise(resolve => {
+  const c = connect(port, "127.0.0.1", () => { c.destroy(); resolve(true); });
+  c.on("error", () => resolve(false));
+});
+async function listener(port: number, env: Record<string, string | undefined>): Promise<ChildProcess> {
+  const child = spawn(process.execPath, ["-e", `require("net").createServer().listen(${port}, "127.0.0.1")`], { env, stdio: "ignore" });
+  for (let i = 0; i < 100 && !(await answers(port)); i++) await new Promise(r => setTimeout(r, 50));
+  return child;
+}
+const gone = (child: ChildProcess): Promise<void> => new Promise(resolve => { if (child.exitCode !== null || child.signalCode !== null) resolve(); else child.on("exit", () => resolve()); });
+
+test("the port scripts find the T3 server by its port, on real processes", { skip: existsSync("/proc/net/tcp") ? false : "needs /proc: run on Linux" }, async () => {
+  const port = await freePort();
+  const run = (script: string) => spawnRunner(["sh", "-c", script, "sh", String(port)]);
+  const bare: Record<string, string | undefined> = { ...process.env };
+  delete bare["CLAUDE_CODE_OAUTH_TOKEN"];
+  // A thread whose command line says "t3 serve", listening on nothing, is not the server, and is not stopped.
+  const decoy = spawn("sh", ["-c", "sleep 60", "t3 serve --port " + port], { stdio: "ignore" });
+  try {
+    assert.equal((await run(SERVER_HAS_TOKEN)).code, 2);
+    assert.equal((await run(SERVER_STOP)).code, 0);
+
+    const withIt = await listener(port, { ...bare, CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat01-test" });
+    const has = await run(SERVER_HAS_TOKEN);
+    assert.equal(has.code, 0);
+    // Only whether the variable is set is read: nothing is printed.
+    assert.equal(has.stdout + has.stderr, "");
+    assert.equal((await run(SERVER_STOP)).code, 0);
+    await gone(withIt);
+    assert.equal(await answers(port), false);
+
+    const without = await listener(port, bare);
+    assert.equal((await run(SERVER_HAS_TOKEN)).code, 1);
+    assert.equal((await run(SERVER_STOP)).code, 0);
+    await gone(without);
+    assert.equal((await run(SERVER_HAS_TOKEN)).code, 2);
+    assert.equal(decoy.exitCode, null);
+  } finally {
+    decoy.kill("SIGKILL");
+  }
 });
