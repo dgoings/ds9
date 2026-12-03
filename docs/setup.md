@@ -186,7 +186,7 @@ and edit the policy file. Add these three parts to what is already there.
 Don't replace your existing rules: a policy with only the rule below would
 cut your other devices off from each other. If your policy uses `grants`
 instead of `acls`, add the same rule as a grant
-(`{"src": ["autogroup:member"], "dst": ["tag:sbx"], "ip": ["443"]}`).
+(`{"src": ["autogroup:member"], "dst": ["tag:sbx"], "ip": ["80", "443"]}`).
 
 ```json
 {
@@ -195,8 +195,9 @@ instead of `acls`, add the same rule as a grant
   },
 
   "acls": [
-    // Your own devices open sandboxes over HTTPS.
-    {"action": "accept", "src": ["autogroup:member"], "dst": ["tag:sbx:443"]}
+    // Your own devices open sandboxes: T3's link over HTTP on the
+    // tailnet (80), pairing and `ds9 serve` over HTTPS (443).
+    {"action": "accept", "src": ["autogroup:member"], "dst": ["tag:sbx:80,443"]}
   ],
 
   "nodeAttrs": [
@@ -214,7 +215,12 @@ If your policy has an allow-all rule, such as
 `{"action": "accept", "src": ["*"], "dst": ["*:*"]}`, sandboxes can reach
 each other and every other node on any port. Narrowing that is up to you.
 DS9 doesn't ship or test a narrower policy. If you narrow it, keep one
-thing: your devices, the laptop included, must reach `tag:sbx` on 443.
+thing: your devices, the laptop included, must reach `tag:sbx` on 80 and
+443.
+
+A policy that lets your devices reach `tag:sbx` on 443 only (the rule
+before this version) breaks `--t3`: a `--t3` create waits 180 seconds for T3
+at its http URL and fails. `ds9 pair` and `ds9 serve` still work on 443.
 
 Check: the policy saves in the admin console without errors.
 
