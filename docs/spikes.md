@@ -3174,3 +3174,37 @@ hours in between, so use doesn't change it. The record keeps it, to notice a
 store from another laptop.
 
 Removed: `ds9-live-clock`, by name. `ds9 ls` showed no `ds9-live-` sandbox.
+
+## The early return from the login, measured (2026-12-03)
+
+For the story "Probe T3's http link by the node's IP, and add the project
+while it waits", which builds the early return only if it pays. Branch
+`ds9/speed-t3`, with the story's probe by IP and the two other speed stories
+in ("Link faster in a create", "Start a new cloud sandbox's daemons with fewer
+round trips"). A switch, not committed, ran the login with `tailscale up` in
+the background, returned once the state was Starting, and waited for Running
+before the link. Ten `create --cloud --t3`, plain and early in turn, each
+removed by name.
+
+| | Run 1 | Run 2 | Run 3 | Run 4 | Run 5 | Mean |
+|---|---|---|---|---|---|---|
+| plain: login to the link's end | 11.7 s | 11.6 s | 11.8 s | 12.7 s | 12.4 s | 12.0 s |
+| early: login to the link's end | 14.0 s | 13.4 s | 13.6 s | 13.2 s | 13.2 s | 13.5 s |
+| plain: create | 30.2 s | 22.3 s | 22.5 s | 24.7 s | 30.2 s | 26.0 s |
+| early: create | 25.9 s | 25.4 s | 25.0 s | 26.4 s | 23.9 s | 25.3 s |
+
+"Login to the link's end" is the login, `serve`, the wait for http 200, the
+wait for Running (early only) and the link call.
+
+- **The early return costs about 1.5 s.** The login took 3.0–3.1 s against
+  6.9–7.3 s. But the probe then took 5.4–5.5 s in every early run, against
+  0.4–0.5 s: two tries that ran into curl's 2 s limit, then the answer. The
+  wait for Running took 0.7–1.0 s more. The sandbox's address was known at
+  Starting in all five, so every probe went by IP.
+- **So it is left out.** Only the probe by IP was built.
+- **The create totals mislead here.** In four of the ten runs (plain 1 and 5,
+  early 2 and 4) the laptop's `t3 environment list` took 10.8 s. It asks
+  each linked environment whether it answers, and one that doesn't (here
+  probably another agent's sandbox) costs about 10 s. The list runs beside
+  `serve` and the probe now, so the early runs' long probe hid it. Before,
+  a create listed twice, one after the other.
