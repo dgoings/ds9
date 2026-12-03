@@ -40,8 +40,9 @@ export interface Layer {
   removed?(info: BoxInfo, twin: boolean): Promise<string[]>;    // after a removal. twin: a sandbox of that name may still be on the other side.
   // What is going on in a sandbox that DS9's own runs don't show. Undefined: nothing of this layer's is in it.
   activity?(box: Box): Promise<{ running: boolean; last?: string } | undefined>;
-  // Hourly care of a running sandbox. The strings say what was done, or with dryRun what would be.
-  upkeep?(box: Box, opts: { now: Date; dryRun: boolean }): Promise<string[]>;
+  // Hourly care of a running sandbox. The strings say what was done, or with dryRun what would be. warn: something it
+  // found and left as it is, for the sweep's warnings.
+  upkeep?(box: Box, opts: { now: Date; dryRun: boolean; warn?: (text: string) => void }): Promise<string[]>;
 }
 
 export interface Deps {

@@ -1155,9 +1155,13 @@ test("create --t3 without a T3 CLI is refused before the create", async () => {
   assert.equal(t.err, `ds9 create: no T3 CLI at ${cli}. Install T3 Code, or set DS9_T3_CLI.\n`);
   assert.deepEqual(t.ds9.created, []);
 });
+const CLAUDE = "sk-ant-oat01-" + "L".repeat(90);
+const EXIT = (code: number) => ({ exitCode: code, stdout: "", stderr: "" });
 test("link prints the environment", async () => {
   t3Io();
-  t.ds9.execResults = [OK, MINT];
+  t.env = { ...t.env, CLAUDE_CODE_OAUTH_TOKEN: CLAUDE };
+  // On the laptop: T3 is there, and its server has the Claude token.
+  t.ds9.execResults = [OK, EXIT(0), OK, MINT];
   assert.equal(await main(["link", "ds9-a"], t), 0);
   assert.equal(t.out, `Linked ds9-a to T3 as env-1.\n`);
   assert.deepEqual(t.ds9.got[0], ["ds9-a", undefined]);
@@ -1169,6 +1173,34 @@ test("link prints the environment", async () => {
   assert.deepEqual(JSON.parse(t.out), { name: "ds9-a", url: URL_A, environmentId: "env-1" });
   assert.equal(t.out.trim().includes("\n"), false);
   assert.deepEqual(t.ds9.got[1], ["ds9-a", "cloud"]);
+});
+// A laptop T3 server can lose the token in a restart DS9 didn't do: link gives it back, pair only says so.
+test("link gives a laptop T3 server without the Claude token the token, and pair only warns", async () => {
+  t3Io();
+  t.env = { ...t.env, CLAUDE_CODE_OAUTH_TOKEN: CLAUDE };
+  // T3 is there; the server lacks the token; stopped; the new one answers and has it; then the link.
+  t.ds9.execResults = [OK, EXIT(1), OK, OK, EXIT(0), OK, MINT];
+  assert.equal(await main(["link", "ds9-a"], t), 0);
+  assert.equal(t.err, "");
+  assert.deepEqual(t.ds9.startedProcs.map(([argv]) => argv), [["/usr/local/bin/ds9-t3-serve"]]);
+  assert.equal((t.ds9.startedProcs[0]![1] as { env: Record<string, string> }).env["CLAUDE_CODE_OAUTH_TOKEN"], CLAUDE);
+  assert.equal(JSON.stringify(t.ds9.execed).includes(CLAUDE), false);
+  assert.equal((t.out + t.err).includes(CLAUDE), false);
+
+  t3Io();
+  t.out = ""; t.err = "";
+  t.env = { ...t.env, CLAUDE_CODE_OAUTH_TOKEN: CLAUDE };
+  t.ds9.startedProcs = [];
+  t.ds9.execResults = [OK, MINT, EXIT(1)];
+  assert.equal(await main(["pair", "ds9-a"], t), 0);
+  assert.match(t.err, /warning: T3 threads in ds9-a can't sign in to Claude: its T3 server runs without the Claude token/);
+  assert.match(t.err, /ds9 stop ds9-a, then ds9 start ds9-a/);
+  assert.deepEqual(t.ds9.startedProcs, []);
+  t3Io();
+  t.out = "";
+  t.ds9.execResults = [OK, MINT, EXIT(1)];
+  assert.equal(await main(["pair", "ds9-a", "--json"], t), 0);
+  assert.match(JSON.parse(t.out).warnings[0], /runs without the Claude token/);
 });
 test("link without a T3 CLI is refused", async () => {
   const { cli } = t3Io(false);

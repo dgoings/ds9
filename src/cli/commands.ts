@@ -13,6 +13,7 @@ import { spawnRunner } from "../proc.ts";
 import { installSweep, uninstallSweep } from "../local/launchd.ts";
 import { serve as serveIt } from "../tailnet/layer.ts";
 import { checkDevice, hasT3, link as linkIt, NO_T3_CLI, pair as pairIt, T3_PORT, workerUrl } from "../t3/link.ts";
+import { checkServerToken, giveServerToken } from "../t3/layer.ts";
 import { T3, t3Cli } from "../t3/t3.ts";
 import { encode, render } from "../t3/qr.ts";
 import { parseDuration } from "../units.ts";
@@ -678,9 +679,15 @@ const linkCommand: Command = {
       const t3 = t3Of(p.io);
       if (!t3.installed()) throw new Ds9Error("link", NO_T3_CLI(t3.cli));
       const b = await ds9.get(name, w);
-      const result = await linkIt({ t3, runner: p.io.runner ?? spawnRunner }, b);
-      out(p.io, p.values, result, `Linked ${result.name} to T3 as ${result.environmentId}.\n`);
-      warn(p.io, p.values, b.warnings);
+      const runner = p.io.runner ?? spawnRunner;
+      // A laptop T3 server that lost the Claude token in a restart DS9 didn't do gets it back before the link.
+      const warnings = [...b.warnings];
+      if (b.info.where === "local" && await hasT3(b).catch(() => false)) {
+        warnings.push(...await giveServerToken(b, { claudeToken: () => claudeToken(p.io.env, runner) }));
+      }
+      const result = await linkIt({ t3, runner }, b);
+      out(p.io, p.values, { ...result, ...(warnings.length > 0 ? { warnings } : {}) }, `Linked ${result.name} to T3 as ${result.environmentId}.\n`);
+      warn(p.io, p.values, warnings);
       return 0;
     };
   },
@@ -697,10 +704,12 @@ const pairCommand: Command = {
     return async ds9 => {
       const b = await ds9.get(name, w);
       const { url, appLink } = await pairIt({ runner: p.io.runner ?? spawnRunner }, b, device);
+      // Pairing changes nothing in the server: a laptop server without the Claude token is only a warning.
+      const warnings = [...b.warnings, ...await checkServerToken(b)];
       const matrix = encode(new TextEncoder().encode(url));
-      out(p.io, p.values, { url, appLink, qr: render(matrix, false) },
+      out(p.io, p.values, { url, appLink, qr: render(matrix, false), ...(warnings.length > 0 ? { warnings } : {}) },
         `Pairing URL (single use, expires in 10 minutes):\n  ${url}\n\nApp link:\n  ${appLink}\n\n${render(matrix, p.io.isTTY === true)}\n`);
-      warn(p.io, p.values, b.warnings);
+      warn(p.io, p.values, warnings);
       return 0;
     };
   },

@@ -30,19 +30,33 @@ const BASE_DIR = "/home/agent/.t3";
 const SERVER = ["/usr/local/bin/ds9-t3-serve"];
 const ANSWERS = ["curl", "-s", "-o", "/dev/null", "--max-time", "3", `http://127.0.0.1:${T3_PORT}/`];
 const SERVER_ENV = { T3CODE_TELEMETRY_ENABLED: "false" };
-// The T3 server's processes. The brackets keep the pattern from matching the shell that runs it.
-const SERVER_PROCS = "pgrep -f '[t]3 serve'";
-// Exit 0: a T3 server holds a Claude token in its environment. 1: one runs without it. 2: none runs. Prints nothing:
-// only whether the variable is set is read, never its value.
-export const SERVER_HAS_TOKEN = `found=2; for p in $(${SERVER_PROCS}); do if tr '\\0' '\\n' < /proc/$p/environ 2>/dev/null | grep -q '^CLAUDE_CODE_OAUTH_TOKEN=.'; then exit 0; fi; found=1; done; exit $found`;
-// Stops the T3 server, and waits up to 10 seconds for it to go.
-export const SERVER_STOP = `pkill -f '[t]3 serve'; for i in $(seq 1 50); do ${SERVER_PROCS} >/dev/null || exit 0; sleep 0.2; done; pkill -9 -f '[t]3 serve'; sleep 0.5; ! ${SERVER_PROCS} >/dev/null`;
+// The T3 server is the process that holds its port, whatever its command line says: a thread's `grep "t3 serve"` is not
+// it. Read from /proc, as the image has neither awk nor pgrep. "$1" is the port. inodes: the inodes of the TCP sockets
+// listening on it. pids: the processes that hold one of them.
+const PORT_FNS = 'inodes() { h=$(printf ":%04X" "$1"); for f in /proc/net/tcp /proc/net/tcp6; do [ -r "$f" ] || continue; while read -r _ l _ s _ _ _ _ _ i _; do [ "$s" = 0A ] && case "$l" in *"$h") echo "$i" ;; esac; done < "$f"; done; }; '
+  + 'pids() { n=$(inodes "$1"); [ -n "$n" ] || return 0; for fd in /proc/[0-9]*/fd/*; do k=$(readlink "$fd" 2>/dev/null) || continue; for i in $n; do [ "$k" = "socket:[$i]" ] && { p=${fd#/proc/}; echo "${p%%/*}"; }; done; done | sort -u; }';
+// "$1" is the port. Exit 0: the process listening on it holds a Claude token in its environment. 1: it doesn't. 2: nothing
+// listens. 3: something listens, and its process can't be found. Prints nothing: only whether the variable is set is
+// read, never its value.
+export const SERVER_HAS_TOKEN = `${PORT_FNS}; [ -n "$(inodes "$1")" ] || exit 2; p=$(pids "$1"); [ -n "$p" ] || exit 3; for x in $p; do tr '\\0' '\\n' < /proc/$x/environ 2>/dev/null | grep -q '^CLAUDE_CODE_OAUTH_TOKEN=.' || exit 1; done; exit 0`;
+// "$1" is the port. Stops the process listening on it, and waits up to 10 seconds for the port to be free.
+export const SERVER_STOP = `${PORT_FNS}; p=$(pids "$1"); [ -n "$(inodes "$1")" ] || exit 0; [ -n "$p" ] || { echo "no process found on port $1" >&2; exit 1; }; kill $p; for i in $(seq 1 50); do [ -n "$(inodes "$1")" ] || exit 0; sleep 0.2; done; kill -9 $p 2>/dev/null; sleep 0.5; [ -z "$(inodes "$1")" ] || { echo "port $1 is still held" >&2; exit 1; }`;
 const NO_TOKEN = (name: string): string =>
   `T3 threads in ${name} can't sign in to Claude: there is no Claude token on this laptop (see The Claude token in docs/usage.md). `
   + `Store one, then run ds9 stop ${name} and ds9 start ${name}`;
+const WITHOUT_TOKEN = (name: string): string =>
+  `T3 threads in ${name} can't sign in to Claude: its T3 server runs without the Claude token, as after a restart DS9 didn't do. `
+  + `Run ds9 stop ${name}, then ds9 start ${name}`;
+const NOT_OURS = (name: string): string =>
+  `T3 threads in ${name} can't sign in to Claude: the T3 server DS9 started with the Claude token did not get the port (another server took the port first). `
+  + `Run ds9 stop ${name}, then ds9 start ${name}`;
 const NO_SIGN_IN = "T3 threads in this sandbox can't sign in to Claude: the Docker cloud account has no Claude sign-in stored by DS9. "
   + "Run ds9 claude store; cloud sandboxes made after that can sign in";
 const LIST_LIMIT_MS = 30_000;
+const ANSWER_WAIT_MS = 30_000;
+const ANSWER_EVERY_MS = 500;
+// The laptop's processes, to find the sbx exec that holds a server DS9 started with the token (see SbxCli.spawn).
+const PS = ["ps", "-A", "-o", "args="];
 const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
 const ID = /^[0-9a-f-]{36}$/;
@@ -59,6 +73,77 @@ const span = (ms: number): string => {
   const hours = Math.floor(ms / HOUR_MS);
   return hours >= 24 ? `${Math.floor(hours / 24)}d` : `${hours}h`;
 };
+
+const portCheck = (box: Box, script: string): Promise<ExecResult> => box.exec(["sh", "-c", script, "sh", String(T3_PORT)]);
+// Starts the T3 server as a run when nothing answers on its port.
+const keep = (box: Box): Promise<boolean> => ensureService(box, "t3", SERVER, ANSWERS, SERVER_ENV);
+
+export interface ServerTokenDeps {
+  claudeToken: () => Promise<string | undefined>;
+  sleep?: (ms: number) => Promise<void>; now?: () => Date;
+}
+
+// Starts the T3 server with the token, then waits for its port to answer and checks the process on it is the one with
+// the token. `was`: what SERVER_HAS_TOKEN said, 1 (a server without it, stopped first) or 2 (none). Its strings are warnings.
+async function restartWithToken(box: Box, deps: ServerTokenDeps, token: string, was: number): Promise<string[]> {
+  const name = box.info.name;
+  const sleep = deps.sleep ?? ((ms: number) => new Promise<void>(r => setTimeout(r, ms)));
+  const now = deps.now ?? (() => new Date());
+  if (was === 1) {
+    const stopped = await portCheck(box, SERVER_STOP);
+    if (stopped.exitCode !== 0) return [`could not stop the T3 server in ${name} to give it the Claude token (${detail(stopped)}), so T3 threads there can't sign in to Claude. Run ds9 stop ${name}, then ds9 start ${name}`];
+  }
+  await box.start(SERVER, { label: SERVICE + "t3", env: { ...SERVER_ENV, CLAUDE_CODE_OAUTH_TOKEN: token } });
+  const end = now().getTime() + ANSWER_WAIT_MS;
+  while ((await box.exec(ANSWERS)).exitCode !== 0) {
+    if (now().getTime() >= end) return [`the T3 server DS9 started in ${name} with the Claude token did not answer on port ${T3_PORT} within ${ANSWER_WAIT_MS / 1000}s`];
+    await sleep(ANSWER_EVERY_MS);
+  }
+  return (await portCheck(box, SERVER_HAS_TOKEN)).exitCode === 0 ? [] : [NOT_OURS(name)];
+}
+
+// sbx on the laptop takes no OAuth sign-in, so a laptop T3 server holds the Claude token in its environment, and its
+// threads inherit it. The token is given in memory, each time DS9 starts the server: a server the kit started
+// without it is stopped and started again with it. A server that holds a token is left alone, so a running
+// sandbox's threads are not cut off. In the cloud the stored sign-in is used instead. Its strings are warnings: it
+// never throws. created: the kit has just started the server, so with no token it is left to the kit.
+export async function giveServerToken(box: Box, deps: ServerTokenDeps, opts: { created?: boolean } = {}): Promise<string[]> {
+  if (box.info.where === "cloud") return [];
+  const name = box.info.name;
+  try {
+    const token = await deps.claudeToken();
+    if (token === undefined || token === "") {
+      if (opts.created !== true) await keep(box);
+      return [NO_TOKEN(name)];
+    }
+    const has = (await portCheck(box, SERVER_HAS_TOKEN)).exitCode;
+    if (has === 0) return [];
+    if (has !== 1 && has !== 2) return [`couldn't tell whether the T3 server in ${name} has the Claude token (exit ${has}), so it was left as it is`];
+    return await restartWithToken(box, deps, token, has);
+  } catch (e) {
+    return [`the T3 server in ${name} was not given the Claude token: ${reason(e)}`];
+  }
+}
+
+// For ds9 pair: a warning when a laptop T3 server runs without the token. Nothing is changed.
+export async function checkServerToken(box: Box): Promise<string[]> {
+  if (box.info.where === "cloud") return [];
+  try {
+    return (await portCheck(box, SERVER_HAS_TOKEN)).exitCode === 1 ? [WITHOUT_TOKEN(box.info.name)] : [];
+  } catch { return []; }
+}
+
+// Whether the laptop holds the sbx exec of a server DS9 started in this sandbox with the token. Undefined: can't tell.
+async function heldOnLaptop(runner: Runner, name: string): Promise<boolean | undefined> {
+  try {
+    const r = await runner(PS);
+    if (r.code !== 0) return undefined;
+    return r.stdout.split("\n").some(line => {
+      const w = line.trim().split(/\s+/);
+      return w.includes("exec") && w.includes("CLAUDE_CODE_OAUTH_TOKEN") && w.includes(name) && w.includes(SERVER[0]!);
+    });
+  } catch { return undefined; }
+}
 
 export function t3Layer(deps: {
   t3: T3; runner: Runner; kits: string[];
@@ -116,31 +201,60 @@ export function t3Layer(deps: {
     return parsed.filter((t): t is Row => typeof t === "object" && t !== null);
   }
 
-  // Starts the T3 server as a run when nothing answers on its port.
-  const keep = (box: Box): Promise<boolean> => ensureService(box, "t3", SERVER, ANSWERS, SERVER_ENV);
-
-  // sbx on the laptop takes no OAuth sign-in, so a laptop T3 server holds the Claude token in its environment, and its
-  // threads inherit it. The token is given in memory, each time DS9 starts the server: a server the kit started
-  // without it is stopped and started again with it. A server that holds a token is left alone, so a running
-  // sandbox's threads are not cut off. In the cloud the stored sign-in is used instead. Its strings are warnings.
-  // created: the kit has just started the server, so with no token it is left to the kit.
+  const tokenDeps = (claudeToken: () => Promise<string | undefined>): ServerTokenDeps => ({ claudeToken, sleep, now });
+  // The T3 server of a started or moved sandbox: on the laptop with the token when DS9 has one. Its strings are warnings.
   async function server(box: Box, created = false): Promise<string[]> {
-    if (box.info.where === "cloud" || deps.claudeToken === undefined) { await keep(box); return []; }
-    const token = await deps.claudeToken();
+    if (box.info.where === "cloud" || deps.claudeToken === undefined) { if (!created) await keep(box); return []; }
+    return giveServerToken(box, tokenDeps(deps.claudeToken), { created });
+  }
+
+  // A laptop server that runs without the token, as after a restart DS9 didn't do, is restarted with it when DS9 can
+  // read the token and no thread runs. Otherwise a warning says so. An exec in the sandbox refreshes sbx's last use, so
+  // the laptop is asked first: while it holds the sbx exec of DS9's token server, nothing runs in the sandbox.
+  async function tokenUpkeep(box: Box, dryRun: boolean, warn: (text: string) => void): Promise<string[]> {
+    const name = box.info.name;
+    if (await heldOnLaptop(deps.runner, name) === true) return [];
+    const has = (await portCheck(box, SERVER_HAS_TOKEN)).exitCode;
+    if (has === 0) return [];
+    if (has !== 1 && has !== 2) { warn(`couldn't tell whether the T3 server has the Claude token (exit ${has})`); return []; }
+    const fix = `Run ds9 stop ${name}, then ds9 start ${name}`;
+    let token: string | undefined;
+    try { token = await deps.claudeToken!(); } catch { token = undefined; }
     if (token === undefined || token === "") {
-      if (!created) await keep(box);
-      return [NO_TOKEN(box.info.name)];
+      warn(`the T3 server runs without the Claude token, and DS9 can't read the Claude token on this laptop, so T3 threads can't sign in to Claude (see The Claude token in docs/usage.md). Store it, then: ${fix.charAt(0).toLowerCase()}${fix.slice(1)}`);
+      return [];
     }
-    const has = await box.exec(["sh", "-c", SERVER_HAS_TOKEN]);
-    if (has.exitCode === 0) return [];
-    if (has.exitCode === 1) {
-      const stopped = await box.exec(["sh", "-c", SERVER_STOP]);
-      if (stopped.exitCode !== 0) throw new Ds9Error("t3", `could not stop the T3 server in ${box.info.name} to give it the Claude token: ${detail(stopped)}`);
-    } else if (has.exitCode !== 2) {
-      throw new Ds9Error("t3", `could not tell whether the T3 server in ${box.info.name} has the Claude token: ${detail(has)}`);
+    let running: boolean | undefined;
+    try {
+      const id = await projectId(box);
+      running = id === undefined ? false : (await threads(box, id)).some(r => r["status"] === "running");
+    } catch { running = undefined; }
+    if (running !== false) {
+      warn(`the T3 server runs without the Claude token, so T3 threads can't sign in to Claude, and ${running === true ? "a thread is running" : "its threads can't be listed"}, so it was not restarted. A later sweep restarts it once no thread runs. ${fix}`);
+      return [];
     }
-    await box.start(SERVER, { label: SERVICE + "t3", env: { ...SERVER_ENV, CLAUDE_CODE_OAUTH_TOKEN: token } });
-    return [];
+    if (dryRun) return [`would restart the T3 server of ${name} with the Claude token`];
+    const warnings = await giveServerToken(box, tokenDeps(deps.claudeToken!));
+    for (const w of warnings) warn(w);
+    return warnings.length === 0 ? [`restarted the T3 server of ${name} with the Claude token`] : [];
+  }
+
+  // Renews a link that expires within RENEW_WITHIN_DAYS.
+  async function renew(box: Box, linked: Awaited<ReturnType<typeof environmentsAt>>, at: Date, dryRun: boolean): Promise<string[]> {
+    const name = box.info.name;
+    let expires = -Infinity;
+    for (const e of linked) {
+      const t = e.expiresAt === undefined ? NaN : Date.parse(e.expiresAt);
+      if (!Number.isNaN(t) && t > expires) expires = t;
+    }
+    if (expires === -Infinity) return [];
+    const left = expires - at.getTime();
+    if (left > RENEW_WITHIN_DAYS * DAY_MS) return [];
+    const when = left > 0 ? `it expires in ${span(left)}` : `it expired ${span(-left)} ago`;
+    if (dryRun) return [`would renew the T3 link of ${name} (${when})`];
+    // A link made over https before is unlinked by link() and made again over http.
+    const renewed = await link({ ...probe, t3: deps.t3 }, box);
+    return [`renewed the T3 link of ${name} (${when})`, ...(renewed.replaced ?? []).map(u => `unlinked the old T3 link of ${name} at ${u}`)];
   }
 
   return {
@@ -159,7 +273,7 @@ export function t3Layer(deps: {
           const w = await timed("t3 settings", () => box.exec(["sh", "-c", WRITE_SETTINGS, "sh", T3_SETTINGS_FILE], { input: T3_SETTINGS }));
           if (w.exitCode !== 0) throw new Ds9Error("t3", `could not write ${T3_SETTINGS_FILE} in ${box.info.name}: ${detail(w)}`);
           await timed("t3 start server", () => keep(box));
-        } else if (deps.claudeToken !== undefined) {
+        } else {
           warnings.push(...await timed("t3 server token", () => server(box, true)));
         }
         const url = await timed("t3 tailscale serve", () => serve(box, T3_PORT, T3_ROUTE));
@@ -252,7 +366,7 @@ export function t3Layer(deps: {
 
     // Only the laptop is asked until a link is found: a command in the sandbox could count as use, and keep a laptop
     // sandbox from ever going idle. link() checks the sandbox has T3.
-    async upkeep(box, { now: at, dryRun }) {
+    async upkeep(box, { now: at, dryRun, warn = () => {} }) {
       if (!deps.t3.installed()) return [];
       const name = box.info.name;
       // A laptop that can't say whether a link exists is quiet: this runs for every running sandbox, T3 or not, each hour.
@@ -262,19 +376,12 @@ export function t3Layer(deps: {
       } catch {
         return [];
       }
-      let expires = -Infinity;
-      for (const e of linked) {
-        const t = e.expiresAt === undefined ? NaN : Date.parse(e.expiresAt);
-        if (!Number.isNaN(t) && t > expires) expires = t;
+      // A failed token check does not keep the link from being renewed.
+      let done: string[] = [];
+      if (linked.length > 0 && box.info.where === "local" && deps.claudeToken !== undefined) {
+        try { done = await tokenUpkeep(box, dryRun, warn); } catch (e) { warn(`couldn't check the T3 server's Claude token: ${reason(e)}`); }
       }
-      if (expires === -Infinity) return [];
-      const left = expires - at.getTime();
-      if (left > RENEW_WITHIN_DAYS * DAY_MS) return [];
-      const when = left > 0 ? `it expires in ${span(left)}` : `it expired ${span(-left)} ago`;
-      if (dryRun) return [`would renew the T3 link of ${name} (${when})`];
-      // A link made over https before is unlinked by link() and made again over http.
-      const renewed = await link({ ...probe, t3: deps.t3 }, box);
-      return [`renewed the T3 link of ${name} (${when})`, ...(renewed.replaced ?? []).map(u => `unlinked the old T3 link of ${name} at ${u}`)];
+      return [...done, ...await renew(box, linked, at, dryRun)];
     },
   };
 }

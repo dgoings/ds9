@@ -21,7 +21,7 @@ import { RUNS } from "../../src/runs.ts";
 import { TailscaleApi } from "../../src/tailnet/api.ts";
 import { tailscaleCredentials } from "../../src/tailnet/credentials.ts";
 import { environmentsAt } from "../../src/t3/link.ts";
-import { SERVER_HAS_TOKEN } from "../../src/t3/layer.ts";
+import { SERVER_HAS_TOKEN, SERVER_STOP } from "../../src/t3/layer.ts";
 import { T3, t3Cli } from "../../src/t3/t3.ts";
 import type { Box } from "../../src/box.ts";
 
@@ -1035,9 +1035,10 @@ async function threadReplies(name: string, side: "--local" | "--cloud", what: st
   assert.equal(thread.status, "completed", `${what}: the thread ended ${thread.status}: ${JSON.stringify(thread.error)}`);
   assert.match(String(thread.reply), /pong/i, `${what}: the thread did not reply pong`);
 }
-// The exit code of the T3 layer's check: 0 when a T3 server holds a Claude token, 1 when one runs without, 2 when none runs.
+// The exit code of the T3 layer's check: 0 when the process on T3's port holds a Claude token, 1 when it doesn't, 2 when
+// nothing listens there.
 async function serverToken(name: string, side: "--local" | "--cloud"): Promise<number> {
-  return (await ds9cli<{ exitCode: number }>(["exec", name, side, "--", "sh", "-c", SERVER_HAS_TOKEN])).exitCode;
+  return (await ds9cli<{ exitCode: number }>(["exec", name, side, "--", "sh", "-c", SERVER_HAS_TOKEN, "sh", "3773"])).exitCode;
 }
 // File names only: any file under /home or /tmp with something shaped like a Claude token in it.
 async function tokenFiles(name: string, side: "--local" | "--cloud"): Promise<string> {
@@ -1064,6 +1065,18 @@ liveTest("laptop: a T3 thread runs Claude on the token in the T3 server's enviro
     await ds9cli(["start", name, "--local"]);
     assert.equal(await serverToken(name, "--local"), 0, "after the start, the T3 server has no Claude token");
     await threadReplies(name, "--local", "after a stop and a start");
+
+    // A restart DS9 didn't do, as the kit's startup command makes one: the server comes back without the token.
+    assert.equal((await ds9cli<{ exitCode: number }>(["exec", name, "--local", "--", "sh", "-c", SERVER_STOP, "sh", "3773"])).exitCode, 0);
+    await ds9cli(["exec", name, "--local", "--detach", "--", "/usr/local/bin/ds9-t3-serve"]);
+    let without = -1;
+    for (let i = 0; i < 60 && without !== 1; i++) { without = await serverToken(name, "--local"); if (without !== 1) await sleep(1000); }
+    assert.equal(without, 1, "the server started outside DS9 has the Claude token, or did not start");
+    // ds9 link gives it the token back.
+    const relinked = await ds9cli<{ warnings?: string[] }>(["link", name, "--local"]);
+    assert.deepEqual(relinked.warnings ?? [], [], "ds9 link warned");
+    assert.equal(await serverToken(name, "--local"), 0, "after ds9 link, the T3 server has no Claude token");
+    await threadReplies(name, "--local", "after ds9 link gave a restarted server the token");
     assert.equal(await tokenFiles(name, "--local"), "", "a file in the sandbox holds a Claude token");
   } finally {
     await removeEverywhere(name);
