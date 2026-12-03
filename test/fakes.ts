@@ -104,6 +104,8 @@ export class FakeBackend implements Backend {
   files: Map<string, Uint8Array> = new Map();
   createNetwork: Network | undefined = undefined;
   execAnswers: (ExecResult | Error)[] = [];
+  // Answers an exec by its command, for steps that run at once and so in no fixed order. Undefined: the next of execAnswers.
+  execBy: ((argv: string[], opts?: ExecOptions) => ExecResult | Error | undefined) | undefined = undefined;
   ruleSet: Rules | undefined = undefined;
   secretNames?: () => Promise<string[]>; // set by a test: only the cloud's real backend has it
 
@@ -148,7 +150,7 @@ export class FakeBackend implements Backend {
   async exec(name: string, argv: string[], opts?: ExecOptions): Promise<ExecResult> {
     this.note("exec", name, argv, opts);
     await this.held("exec", name, argv, opts);
-    const answer = this.execAnswers.shift();
+    const answer = this.execBy?.(argv, opts) ?? this.execAnswers.shift();
     if (answer instanceof Error) throw answer;
     return answer ?? { exitCode: 0, stdout: "", stderr: "" };
   }

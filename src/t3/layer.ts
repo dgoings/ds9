@@ -9,7 +9,7 @@ import type { ExecResult } from "../types.ts";
 import { SERVICE } from "../runs.ts";
 import { CLAUDE_SECRET } from "../signin.ts";
 import { timed } from "../timing.ts";
-import { answering, environmentsAt, hasT3, link, NO_T3_CLI, servedT3, T3_PORT, T3_ROUTE, workerUrl } from "./link.ts";
+import { answering, environmentsAt, hasT3, link, LINK_LABEL, mintToken, NO_T3_CLI, servedT3, T3_PORT, T3_ROUTE, workerUrl } from "./link.ts";
 import type { T3 } from "./t3.ts";
 
 export const T3_FILE = "/home/agent/.ds9/t3.json"; // { "projectId": "<uuid>" }
@@ -83,22 +83,28 @@ export interface ServerTokenDeps {
   sleep?: (ms: number) => Promise<void>; now?: () => Date;
 }
 
+// Whether the T3 server answers on its port in the sandbox, asked every half second for up to 30 seconds.
+async function answers(box: Box, deps: { sleep?: (ms: number) => Promise<void>; now?: () => Date }): Promise<boolean> {
+  const sleep = deps.sleep ?? ((ms: number) => new Promise<void>(r => setTimeout(r, ms)));
+  const now = deps.now ?? (() => new Date());
+  const end = now().getTime() + ANSWER_WAIT_MS;
+  while ((await box.exec(ANSWERS)).exitCode !== 0) {
+    if (now().getTime() >= end) return false;
+    await sleep(ANSWER_EVERY_MS);
+  }
+  return true;
+}
+
 // Starts the T3 server with the token, then waits for its port to answer and checks the process on it is the one with
 // the token. `was`: what SERVER_HAS_TOKEN said, 1 (a server without it, stopped first) or 2 (none). Its strings are warnings.
 async function restartWithToken(box: Box, deps: ServerTokenDeps, token: string, was: number): Promise<string[]> {
   const name = box.info.name;
-  const sleep = deps.sleep ?? ((ms: number) => new Promise<void>(r => setTimeout(r, ms)));
-  const now = deps.now ?? (() => new Date());
   if (was === 1) {
     const stopped = await portCheck(box, SERVER_STOP);
     if (stopped.exitCode !== 0) return [`could not stop the T3 server in ${name} to give it the Claude token (${detail(stopped)}), so T3 threads there can't sign in to Claude. Run ds9 stop ${name}, then ds9 start ${name}`];
   }
   await box.start(SERVER, { label: SERVICE + "t3", env: { ...SERVER_ENV, CLAUDE_CODE_OAUTH_TOKEN: token } });
-  const end = now().getTime() + ANSWER_WAIT_MS;
-  while ((await box.exec(ANSWERS)).exitCode !== 0) {
-    if (now().getTime() >= end) return [`the T3 server DS9 started in ${name} with the Claude token did not answer on port ${T3_PORT} within ${ANSWER_WAIT_MS / 1000}s`];
-    await sleep(ANSWER_EVERY_MS);
-  }
+  if (!(await answers(box, deps))) return [`the T3 server DS9 started in ${name} with the Claude token did not answer on port ${T3_PORT} within ${ANSWER_WAIT_MS / 1000}s`];
   return (await portCheck(box, SERVER_HAS_TOKEN)).exitCode === 0 ? [] : [NOT_OURS(name)];
 }
 
@@ -257,6 +263,32 @@ export function t3Layer(deps: {
     return [`renewed the T3 link of ${name} (${when})`, ...(renewed.replaced ?? []).map(u => `unlinked the old T3 link of ${name} at ${u}`)];
   }
 
+  // A create's link. Beside serve and the probe: the code is minted once the T3 server answers (`t3 pair` needs it up),
+  // and the laptop lists its environments and reads the URL. The link waits for all of them. A failure here waits for
+  // the rest to end, so nothing runs on after the create has failed. A code minted for a link that then doesn't happen
+  // lives in the sandbox's T3 server, which the failed create removes; if that removal fails too, the code expires on
+  // its own after 10 minutes.
+  async function linkCreated(box: Box): Promise<void> {
+    const name = box.info.name;
+    const code = timed("t3 mint code", async () => {
+      if (!(await answers(box, { sleep, now }))) throw new Ds9Error("t3", `the T3 server in ${name} did not answer on port ${T3_PORT} within ${ANSWER_WAIT_MS / 1000}s`);
+      return mintToken(box, LINK_LABEL);
+    });
+    const listed = timed("t3 list", () => deps.t3.environments());
+    const laptopUrl = timed("t3 laptop url", () => workerUrl(deps.runner, name));
+    const beside = [code, listed, laptopUrl];
+    // Handled here, so one that fails while serve or the probe runs is not an unhandled rejection. Each is awaited below.
+    for (const p of beside) p.catch(() => {});
+    try {
+      const url = await timed("t3 tailscale serve", () => serve(box, T3_PORT, T3_ROUTE));
+      await timed("t3 wait http 200", () => answering(probe, url));
+      await timed("t3 link", async () => link({ ...probe, t3: deps.t3 }, box, { url: await laptopUrl, code, listed }));
+    } catch (e) {
+      await Promise.allSettled(beside);
+      throw e;
+    }
+  }
+
   return {
     kits: deps.kits,
     needs: ["tailnet"],
@@ -276,9 +308,7 @@ export function t3Layer(deps: {
         } else {
           warnings.push(...await timed("t3 server token", () => server(box, true)));
         }
-        const url = await timed("t3 tailscale serve", () => serve(box, T3_PORT, T3_ROUTE));
-        await timed("t3 wait http 200", () => answering(probe, url));
-        await timed("t3 link", () => link({ ...probe, t3: deps.t3 }, box));
+        await linkCreated(box);
         await timed("t3 project add", () => addProject(box));
       } catch (e) {
         if (e instanceof Ds9Error && e.step === "t3") throw e;

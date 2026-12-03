@@ -20,6 +20,16 @@ test("link runs environment link with the code and full access", async () => {
   assert.deepEqual(r.calls.map(c => c.argv), [[CLI, "environment", "link", "https://a.ts.net", "--pairing-code", "code-1", "--access", "full-access"]]);
 });
 
+// T3 0.1.13 prints one line on a link. The id is read from it; any other output gives none, and the caller lists.
+test("link gives the environment id from T3's Linked line, and none from any other output", async () => {
+  const linked = (stdout: string) => new T3(new FakeRunner([[[CLI], { stdout }]]).run, CLI).link("http://a.ts.net", "code-1");
+  assert.equal(await linked("Linked ds9-a (3f2a9c1e-0b7d-4c5e-9a1f-2b3c4d5e6f70) with full-access access, until 2027-03-03.\n"), "3f2a9c1e-0b7d-4c5e-9a1f-2b3c4d5e6f70");
+  assert.equal(await linked("warming up\nLinked My (old) box (env_7) with full-access access, until 2027-03-03.\n"), "env_7");
+  for (const other of ["", "Linked.\n", "Linked ds9-a with full-access access\n", "Linked ds9-a (two words) with full-access access\n", "Done (e1) with x\n"]) {
+    assert.equal(await linked(other), undefined, other);
+  }
+});
+
 test("a failed link redacts the code", async () => {
   const r = new FakeRunner([[[CLI], { code: 1, stderr: "bad code code-1 given\n", stdout: "code-1" }]]);
   await assert.rejects(new T3(r.run, CLI).link("https://a.ts.net", "code-1"), (e: Ds9Error) => {

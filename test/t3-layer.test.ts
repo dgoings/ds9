@@ -42,6 +42,7 @@ let installed: boolean;
 const info: BoxInfo = { name: "ds9-a", where: "local", id: "ds9-a", status: "running" };
 
 beforeEach(() => {
+  order = [];
   backend = new FakeBackend("local");
   backend.boxes = [info];
   box = new Box(info, backend, undefined);
@@ -71,94 +72,203 @@ function setup(answers: [string[], Partial<RunResult>][] = [], curlMs?: number, 
 const execs = () => backend.calls.filter(c => c[0] === "exec");
 const argvs = () => execs().map(c => c[2] as string[]);
 const withProject = () => backend.files.set(T3_FILE, new TextEncoder().encode(JSON.stringify({ projectId: ID })));
-// The runner's answers for a link: the laptop's tailnet, the listing before (no link), the link, then the listing.
-const LINK: [string[], Partial<RunResult>][] = [
-  [["tailscale"], SUFFIX], [[CLI, "environment", "list"], json([])], [[CLI, "environment", "link"], {}],
-  [[CLI, "environment", "list"], json([env("e1", URL_A, "2026-12-30T00:00:00Z")])],
-];
+// ---- created. The mint and the laptop's list run beside serve and the probe, so the sandbox's commands are answered
+// by what they are, not by their order.
+
+type Kind = "hasT3" | "serve" | "saveRoutes" | "status" | "answers" | "mint" | "isRepo" | "origin" | "add" | "saveProject"
+  | "settings" | "has" | "stop" | "other";
+function kind(argv: string[]): Kind {
+  const line = argv.join(" ");
+  if (line === "sh -c command -v t3") return "hasT3";
+  if (argv[0] === "tailscale" && argv[1] === "serve") return "serve";
+  if (argv[0] === "tailscale" && argv[1] === "status") return "status";
+  if (line === SAVE_ROUTES.join(" ")) return "saveRoutes";
+  if (line === ANSWERS.join(" ")) return "answers";
+  if (argv[0] === "t3" && argv[1] === "pair") return "mint";
+  if (argv[0] === "test" && argv[2] === "/home/agent/workspace/.git") return "isRepo";
+  if (argv[0] === "git" && argv.includes("get-url")) return "origin";
+  if (argv[0] === "t3" && argv[1] === "project") return "add";
+  if (argv[0] === "sh" && String(argv[2]).includes("t3.json")) return "saveProject";
+  if (argv[0] === "sh" && argv[4] === T3_SETTINGS_FILE) return "settings";
+  if (argv[0] === "sh" && argv[2] === SERVER_HAS_TOKEN) return "has";
+  if (argv[0] === "sh" && argv[2] === SERVER_STOP) return "stop";
+  return "other";
+}
+type Answer = ExecResult | Error;
+const CREATE: Partial<Record<Kind, Answer>> = {
+  hasT3: ok(), serve: ok(), saveRoutes: ok(), status: SELF, answers: ok(), mint: MINTED,
+  isRepo: ok(), origin: ok("git@github.com:o/my-repo.git\n"), add: ADDED, saveProject: ok(), settings: ok(),
+};
+// Each kind answers with its next answer, and keeps the last. The sandbox's and the laptop's commands go in `order`.
+let order: string[];
+function respond(over: Partial<Record<Kind, Answer | Answer[]>> = {}): void {
+  const queues = new Map<Kind, Answer[]>();
+  for (const [k, a] of Object.entries({ ...CREATE, ...over })) queues.set(k as Kind, Array.isArray(a) ? [...a] : [a!]);
+  backend.execBy = argv => {
+    const k = kind(argv);
+    order.push(`box ${k}`);
+    const q = queues.get(k);
+    if (q === undefined) return ok();
+    return q.length > 1 ? q.shift() : q[0];
+  };
+}
+const LINKED = { stdout: "Linked ds9-a (e1) with full-access access, until 2026-12-30.\n" };
+// The runner's answers for a create's link: the laptop's tailnet, the listing (no link), and the link.
+const LINK: [string[], Partial<RunResult>][] = [[["tailscale"], SUFFIX], [[CLI, "environment", "list"], json([])], [[CLI, "environment", "link"], LINKED]];
+const at = (what: string): number => { const i = order.indexOf(what); assert.ok(i >= 0, `${what} in ${order.join(", ")}`); return i; };
+const flush = () => new Promise<void>(r => setImmediate(r));
 
 test("created serves the port on http 80, waits for 200, links, and adds the project", async () => {
   const { runner, layer } = setup([[["curl"], { stdout: "200" }], ...LINK]);
-  backend.execAnswers = [ok(), ok(), SELF, ok(), MINTED, ok(), ok("git@github.com:o/my-repo.git\n"), ADDED, ok()];
+  respond();
   assert.deepEqual(await layer.created!(box), []);
-  assert.deepEqual(argvs(), [
-    ["tailscale", "serve", "--bg", "--http=80", "http://127.0.0.1:3773"],
-    SAVE_ROUTES,
-    ["tailscale", "status", "--json"],
-    ["sh", "-c", "command -v t3"],
-    ["t3", "pair", "--label", "hub-link", "--ttl", "10m"],
-    ["test", "-e", "/home/agent/workspace/.git"],
-    ["git", "-C", "/home/agent/workspace", "remote", "get-url", "origin"],
-    ["t3", "project", "add", "--base-dir", "/home/agent/.t3", "--title", "my-repo", "/home/agent/workspace"],
-    ["sh", "-c", `mkdir -p /home/agent/.ds9 && cat > ${T3_FILE}.tmp && mv ${T3_FILE}.tmp ${T3_FILE}`],
-  ]);
-  const write = execs().at(-1)![3] as ExecOptions;
+  const kinds = argvs().map(kind);
+  for (const k of ["serve", "saveRoutes", "status", "answers", "mint", "isRepo", "origin", "add", "saveProject"] as const) {
+    assert.equal(kinds.filter(x => x === k).length, 1, k);
+  }
+  assert.equal(kinds.length, 9);
+  assert.deepEqual(argvs().find(a => kind(a) === "serve"), ["tailscale", "serve", "--bg", "--http=80", "http://127.0.0.1:3773"]);
+  assert.deepEqual(argvs().find(a => kind(a) === "mint"), ["t3", "pair", "--label", "hub-link", "--ttl", "10m"]);
+  assert.deepEqual(argvs().find(a => kind(a) === "add"), ["t3", "project", "add", "--base-dir", "/home/agent/.t3", "--title", "my-repo", "/home/agent/workspace"]);
+  const write = execs().find(c => kind(c[2] as string[]) === "saveProject")![3] as ExecOptions;
   assert.deepEqual(JSON.parse(write.input as string), { projectId: ID });
-  assert.deepEqual(runner.calls.map(c => c.argv.slice(0, 3)), [
-    CURL.slice(0, 3), ["tailscale", "status", "--json"], [CLI, "environment", "list"], [CLI, "environment", "link"], [CLI, "environment", "list"],
-  ]);
-  assert.deepEqual(runner.calls[0]!.argv, CURL);
+  // One list, before the link: the id is read from the link's own output.
+  assert.deepEqual(runner.calls.map(c => c.argv.slice(0, 3)).sort(), [
+    CURL.slice(0, 3), ["tailscale", "status", "--json"], [CLI, "environment", "link"], [CLI, "environment", "list"],
+  ].sort());
+  assert.deepEqual(runner.calls.find(c => c.argv[0] === "curl")!.argv, CURL);
   assert.deepEqual(slept, []);
   assert.equal(T3_FILE, "/home/agent/.ds9/t3.json");
   // No https route: a create waits for no certificate.
   assert.equal(argvs().some(a => a.includes("--https=443")), false);
 });
 
+test("a create's link skips the checks the layer just made: no command -v t3, and the routes are read once, by serve", async () => {
+  const { layer } = setup([[["curl"], { stdout: "200" }], ...LINK]);
+  respond();
+  await layer.created!(box);
+  assert.equal(argvs().some(a => kind(a) === "hasT3"), false);
+  assert.equal(backend.calls.filter(c => c[0] === "readFile" && c[2] === ROUTES).length, 1);
+});
+
+test("the mint and the laptop's list run while serve is still going, and the mint waits for the T3 server", async () => {
+  const { runner, layer } = setup([[["curl"], { stdout: "200" }], ...LINK]);
+  respond();
+  const held = backend.hold("exec", args => kind(args[1] as string[]) === "serve");
+  const done = layer.created!(box);
+  await held.reached;
+  for (let i = 0; i < 20; i++) await flush();
+  assert.ok(order.includes("box mint"), order.join(", "));
+  assert.ok(at("box answers") < at("box mint"));
+  assert.ok(runner.calls.some(c => c.argv[1] === "environment" && c.argv[2] === "list"));
+  assert.equal(runner.calls.some(c => c.argv[0] === "curl"), false);
+  held.release();
+  assert.deepEqual(await done, []);
+});
+
+test("the mint waits until the T3 server answers on its port", async () => {
+  const { layer } = setup([[["curl"], { stdout: "200" }], ...LINK]);
+  respond({ answers: [no(), no(), ok()] });
+  await layer.created!(box);
+  assert.equal(argvs().filter(a => kind(a) === "answers").length, 3);
+  assert.deepEqual(slept, [500, 500]);
+  assert.ok(order.lastIndexOf("box answers") < at("box mint"));
+});
+
+test("a T3 server that never answers fails the create after 30 seconds, and mints nothing", async () => {
+  const { layer } = setup([[["curl"], { stdout: "200" }], ...LINK]);
+  respond({ answers: no() });
+  await assert.rejects(layer.created!(box), (e: Ds9Error) =>
+    e.step === "t3" && e.message === "the T3 server in ds9-a did not answer on port 3773 within 30s");
+  assert.equal(order.includes("box mint"), false);
+});
+
+test("created lists again when the link's output has no id", async () => {
+  const { runner, layer } = setup([[["curl"], { stdout: "200" }], [["tailscale"], SUFFIX], [[CLI, "environment", "list"], json([])],
+    [[CLI, "environment", "link"], { stdout: "ok\n" }], [[CLI, "environment", "list"], json([env("e1", URL_A, "2026-12-30T00:00:00Z")])]]);
+  respond();
+  assert.deepEqual(await layer.created!(box), []);
+  assert.equal(runner.calls.filter(c => c.argv[2] === "list").length, 2);
+});
+
 test("created titles the project with the sandbox's name when the clone has no origin", async () => {
   const { layer } = setup([[["curl"], { stdout: "200" }], ...LINK]);
-  backend.execAnswers = [ok(), ok(), SELF, ok(), MINTED, ok(), no("no origin"), ADDED, ok()];
+  respond({ origin: no("no origin") });
   await layer.created!(box);
-  assert.deepEqual(argvs()[7], ["t3", "project", "add", "--base-dir", "/home/agent/.t3", "--title", "ds9-a", "/home/agent/workspace"]);
+  assert.deepEqual(argvs().find(a => kind(a) === "add"), ["t3", "project", "add", "--base-dir", "/home/agent/.t3", "--title", "ds9-a", "/home/agent/workspace"]);
 });
 
 test("created waits through 000 and 502 until 200", async () => {
   const { runner, layer } = setup([[["curl"], { stdout: "000", code: 28 }], [["curl"], { stdout: "502" }], [["curl"], { stdout: "200" }], ...LINK]);
-  backend.execAnswers = [ok(), ok(), SELF, ok(), MINTED, no()];
+  respond({ isRepo: no() });
   await layer.created!(box);
   assert.equal(runner.calls.filter(c => c.argv[0] === "curl").length, 3);
   assert.deepEqual(slept, [500, 500]);
 });
 
-test("created gives up after 180 seconds", async () => {
-  const { runner, layer } = setup();
-  backend.execAnswers = [ok(), ok(), SELF];
-  await assert.rejects(layer.created!(box), (e: Ds9Error) =>
-    e.step === "t3" && e.message === `timed out after 180s waiting for T3 at ${URL_A}`);
-  assert.equal(slept.reduce((a, b) => a + b, 0), 180_000);
-  assert.ok(slept.every(ms => ms === 500));
-  assert.ok(runner.calls.every(c => c.argv[0] === "curl"));
+// The code minted beside the probe lives in the sandbox's T3 server. A failed create removes the sandbox, and the code
+// with it; if that removal fails too, the code expires on its own after 10 minutes.
+test("created gives up after 180 seconds, links nothing, and fails only once the mint and the list are done", async () => {
+  const { runner, layer } = setup([[[CLI, "environment", "list"], json([])]]);
+  respond();
+  const mint = backend.hold("exec", args => kind(args[1] as string[]) === "mint");
+  let settled = false;
+  const done = layer.created!(box).finally(() => { settled = true; });
+  done.catch(() => {});
+  await mint.reached;
+  for (let i = 0; i < 20; i++) await flush();
+  assert.equal(settled, false);
+  mint.release();
+  await assert.rejects(done, (e: Ds9Error) => e.step === "t3" && e.message === `timed out after 180s waiting for T3 at ${URL_A}`);
+  assert.equal(slept.filter(ms => ms === 500).length * 500, 180_000);
+  assert.equal(runner.calls.some(c => c.argv[2] === "link"), false);
+  assert.equal(order.includes("box add"), false);
 });
 
 test("created counts the time curl takes toward the 180 seconds", async () => {
   const { runner, layer } = setup([], 2_000);
-  backend.execAnswers = [ok(), ok(), SELF];
+  respond();
   await assert.rejects(layer.created!(box), (e: Ds9Error) =>
     e.step === "t3" && e.message === `timed out after 180s waiting for T3 at ${URL_A}`);
   // 2.5 s a round (2 s curl, 0.5 s sleep): the 73rd curl ends at 182 s.
   assert.equal(runner.calls.filter(c => c.argv[0] === "curl").length, 73);
-  assert.equal(slept.length, 72);
+});
+
+test("a failed mint fails the create, and hides the command's output", async () => {
+  const { runner, layer } = setup([[["curl"], { stdout: "200" }], ...LINK]);
+  respond({ mint: { exitCode: 1, stdout: "Token: leaked", stderr: "" } });
+  await assert.rejects(layer.created!(box), (e: Ds9Error) =>
+    e.step === "t3" && e.message === "could not mint a pairing code in ds9-a. Is T3 running there?" && !e.message.includes("leaked"));
+  assert.equal(runner.calls.some(c => c.argv[2] === "link"), false);
+});
+
+test("a failed list fails the create, and links nothing", async () => {
+  const { runner, layer } = setup([[["curl"], { stdout: "200" }], [["tailscale"], SUFFIX], [[CLI, "environment", "list"], { code: 1, stderr: "list broke" }]]);
+  respond();
+  await assert.rejects(layer.created!(box), (e: Ds9Error) => e.step === "t3" && /list broke/.test(e.message));
+  assert.equal(runner.calls.some(c => c.argv[2] === "link"), false);
 });
 
 test("created adds no project when the workspace is not a checkout", async () => {
   const { layer } = setup([[["curl"], { stdout: "200" }], ...LINK]);
-  backend.execAnswers = [ok(), ok(), SELF, ok(), MINTED, no()];
+  respond({ isRepo: no() });
   assert.deepEqual(await layer.created!(box), []);
-  assert.deepEqual(argvs().at(-1), ["test", "-e", "/home/agent/workspace/.git"]);
+  assert.equal(argvs().some(a => kind(a) === "add"), false);
 });
 
 test("created does not add the project twice", async () => {
   withProject();
   const { layer } = setup([[["curl"], { stdout: "200" }], ...LINK]);
-  backend.execAnswers = [ok(), ok(), SELF, ok(), MINTED, ok()];
+  respond();
   assert.deepEqual(await layer.created!(box), []);
   assert.equal(argvs().some(a => a[1] === "project"), false);
 });
 
 test("created fails when the project id can't be read", async () => {
   const { layer } = setup([[["curl"], { stdout: "200" }], ...LINK]);
-  backend.execAnswers = [ok(), ok(), SELF, ok(), MINTED, ok(), ok("https://github.com/o/r\n"), ok("something else\n")];
+  respond({ origin: ok("https://github.com/o/r\n"), add: ok("something else\n") });
   await assert.rejects(layer.created!(box), (e: Ds9Error) => e.step === "t3" && e.message === "could not read the project id from t3 project add");
-  assert.equal(argvs().some(a => a[0] === "sh" && String(a[2]).includes("t3.json")), false);
+  assert.equal(argvs().some(a => kind(a) === "saveProject"), false);
 });
 
 test("created refuses when the laptop has no T3 CLI", async () => {
@@ -171,8 +281,8 @@ test("created refuses when the laptop has no T3 CLI", async () => {
 });
 
 test("a failed serve fails the create at the t3 step", async () => {
-  const { layer } = setup();
-  backend.execAnswers = [no("serve refused")];
+  const { layer } = setup([[[CLI, "environment", "list"], json([])]]);
+  respond({ serve: no("serve refused") });
   await assert.rejects(layer.created!(box), (e: Ds9Error) => e.step === "t3" && /serve refused/.test(e.message));
 });
 
@@ -521,19 +631,19 @@ const toCloud = () => {
 test("created in the cloud writes the settings when they are missing, and starts the server before serve", async () => {
   toCloud();
   const { layer } = setup([[["curl"], { stdout: "200" }], ...LINK]);
-  backend.execAnswers = [ok(), no(), ok(), ok(), SELF, ok(), MINTED, ok(), ok("git@github.com:o/my-repo.git\n"), ADDED, ok()];
+  respond({ settings: ok(), answers: [no(), ok()] });
   await layer.created!(box);
-  const all = argvs();
-  assert.deepEqual(all.slice(0, 2), [SETTINGS, ANSWERS]);
+  assert.deepEqual(argvs()[0], SETTINGS);
   assert.equal((execs()[0]![3] as ExecOptions).input, T3_SETTINGS);
+  assert.deepEqual(argvs()[1], ANSWERS);
   assert.deepEqual(starts, [[["/usr/local/bin/ds9-t3-serve"], { label: "ds9 service: t3", env: { T3CODE_TELEMETRY_ENABLED: "false" } }]]);
-  assert.ok(all.findIndex(a => a[0] === "tailscale") > 1);
+  assert.ok(at("box settings") < at("box serve"));
 });
 
 test("created in the cloud keeps settings that are there", async () => {
   toCloud();
   const { layer } = setup([[["curl"], { stdout: "200" }], ...LINK]);
-  backend.execAnswers = [ok(), ok(), ok(), ok(), SELF, ok(), MINTED, ok(), ok("git@github.com:o/my-repo.git\n"), ADDED, ok()];
+  respond();
   await layer.created!(box);
   assert.deepEqual(argvs()[0], SETTINGS);
   assert.equal(argvs()[0]!.some(a => a.includes(T3_SETTINGS_FILE) && a !== T3_SETTINGS_FILE), false);
@@ -543,16 +653,17 @@ test("created in the cloud keeps settings that are there", async () => {
 test("a failed settings write in the cloud is a t3 error", async () => {
   toCloud();
   const { layer } = setup();
-  backend.execAnswers = [no("read-only")];
+  respond({ settings: no("read-only") });
   await assert.rejects(layer.created!(box), (e: Ds9Error) => e.step === "t3" && e.message.includes("read-only"));
 });
 
 test("created on the laptop writes no settings and starts no server", async () => {
   const { layer } = setup([[["curl"], { stdout: "200" }], ...LINK]);
-  backend.execAnswers = [ok(), ok(), SELF, ok(), MINTED, ok(), ok("git@github.com:o/my-repo.git\n"), ADDED, ok()];
+  respond();
   await layer.created!(box);
-  assert.equal(argvs().some(a => a[0] === "sh" && a[3] === "sh" && a[4] === T3_SETTINGS_FILE), false);
-  assert.equal(argvs().some(a => a.join(" ") === ANSWERS.join(" ")), false);
+  assert.equal(argvs().some(a => kind(a) === "settings"), false);
+  // The port is asked once, before the mint, and nothing is started.
+  assert.equal(argvs().filter(a => kind(a) === "answers").length, 1);
   assert.deepEqual(starts, []);
 });
 
@@ -578,27 +689,27 @@ const CONFIRMED = [ok(), exit(0)];
 
 test("created on the laptop restarts the server the kit started without the token, with it in the environment", async () => {
   const { runner, layer } = setup([[["curl"], { stdout: "200" }], ...LINK], undefined, async () => TOKEN);
-  backend.execAnswers = [exit(1), ok(), ...CONFIRMED, ok(), ok(), SELF, ok(), MINTED, ok(), ok("git@github.com:o/my-repo.git\n"), ADDED, ok()];
+  respond({ has: [exit(1), exit(0)], stop: ok() });
   assert.deepEqual(await layer.created!(box), []);
-  assert.deepEqual(argvs().slice(0, 4), [HAS, STOP, ANSWERS, HAS]);
+  assert.deepEqual(argvs().filter(a => ["has", "stop", "answers"].includes(kind(a))).slice(0, 4), [HAS, STOP, ANSWERS, HAS]);
   assert.deepEqual(starts, [withToken]);
   // The token is not in a command line or a file, and the laptop's commands never see it.
   tokenOnlyInStarts();
   assert.equal(JSON.stringify(runner.calls).includes(TOKEN), false);
-  // The server is started, and answers, before the route and the link.
-  assert.equal(argvs()[4]![0], "tailscale");
+  // The code is minted from the server that has the token.
+  assert.ok(order.lastIndexOf("box has") < at("box mint"));
 });
 
 test("a server that holds the token is left alone, and with none running one is started", async () => {
   let { layer } = setup([[["curl"], { stdout: "200" }], ...LINK], undefined, async () => TOKEN);
-  backend.execAnswers = [exit(0), ok(), ok(), SELF, ok(), MINTED, ok(), ok(""), ADDED, ok()];
+  respond({ has: exit(0) });
   await layer.created!(box);
   assert.deepEqual(starts, []);
   assert.equal(argvs().some(a => a.join(" ") === STOP.join(" ")), false);
 
   backend.calls.length = 0;
   ({ layer } = setup([[["curl"], { stdout: "200" }], ...LINK], undefined, async () => TOKEN));
-  backend.execAnswers = [exit(2), ...CONFIRMED, ok(), ok(), SELF, ok(), MINTED, ok(), ok(""), ADDED, ok()];
+  respond({ has: [exit(2), exit(0)] });
   assert.deepEqual(await layer.created!(box), []);
   assert.deepEqual(starts, [withToken]);
   assert.equal(argvs().some(a => a.join(" ") === STOP.join(" ")), false);
@@ -628,7 +739,7 @@ test("a server DS9 started that doesn't answer in 30 seconds is a warning", asyn
 
 test("with no Claude token on the laptop the create goes on, and warns that threads can't sign in", async () => {
   const { layer } = setup([[["curl"], { stdout: "200" }], ...LINK], undefined, async () => undefined);
-  backend.execAnswers = [ok(), ok(), SELF, ok(), MINTED, ok(), ok(""), ADDED, ok()];
+  respond();
   const warnings = await layer.created!(box);
   assert.equal(warnings.length, 1);
   assert.match(warnings[0]!, /T3 threads in ds9-a can't sign in to Claude/);
@@ -665,7 +776,7 @@ test("a server that won't take the token is a warning on start", async () => {
 
 test("a server that won't stop on a laptop create is a warning, and the create goes on", async () => {
   const { layer } = setup([[["curl"], { stdout: "200" }], ...LINK], undefined, async () => TOKEN);
-  backend.execAnswers = [exit(1), no("busy"), ok(), ok(), SELF, ok(), MINTED, ok(), ok(""), ADDED, ok()];
+  respond({ has: exit(1), stop: no("busy") });
   const warnings = await layer.created!(box);
   assert.equal(warnings.length, 1);
   assert.match(warnings[0]!, /could not stop the T3 server in ds9-a/);
@@ -796,9 +907,10 @@ test("in the cloud the T3 server never gets the token, and the token is not even
   let read = 0;
   const token = async () => { read++; return TOKEN; };
   let { layer } = setup([[["curl"], { stdout: "200" }], ...LINK], undefined, token);
-  backend.execAnswers = [ok(), no(), ok(), ok(), SELF, ok(), MINTED, ok(), ok(""), ADDED, ok()];
+  respond({ answers: [no(), ok()] });
   await layer.created!(box);
   ({ layer } = setup([], undefined, token));
+  backend.execBy = undefined;
   backend.execAnswers = [ok(), no()];
   await layer.started!(box);
   assert.equal(read, 0);

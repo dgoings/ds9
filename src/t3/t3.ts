@@ -10,6 +10,10 @@ export function t3Cli(env: Record<string, string | undefined>, home: string): st
   return set !== undefined && set !== "" ? set : join(home, ".t3", "bin", "t3");
 }
 
+// T3 0.1.13's line on a link: "Linked <name> (<environment id>) with full-access access, until <date>." Human-readable
+// text that a later T3 may change, so a caller that finds no id lists the environments instead.
+const LINKED = /^Linked .+ \(([A-Za-z0-9._:-]+)\) with /m;
+
 // The T3 Code CLI on the laptop.
 export class T3 {
   private runner: Runner;
@@ -25,7 +29,8 @@ export class T3 {
   installed(): boolean { return this.exists(this.cli); }
 
   // The T3 CLI takes the pairing code only as an argument. A failure has the code replaced in its command and its output.
-  async link(url: string, code: string): Promise<void> {
+  // The environment id, read from the output, or undefined when the output has none. The output is never shown.
+  async link(url: string, code: string): Promise<string | undefined> {
     const argv = [this.cli, "environment", "link", url, "--pairing-code", code, "--access", "full-access"];
     const scrub = (text: string): string => text.split(code).join("<redacted>");
     const command = scrub(argv.join(" "));
@@ -37,6 +42,7 @@ export class T3 {
       const detail = scrub((r.stderr.trim() !== "" ? r.stderr : r.stdout).trim()).slice(-2000);
       throw new Ds9Error("t3", `t3 environment link exited ${r.code}: ${detail}`, { command });
     }
+    return LINKED.exec(r.stdout)?.[1];
   }
 
   async environments(): Promise<T3Environment[]> {

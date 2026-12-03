@@ -241,6 +241,40 @@ test("link serves T3 on http 80 first when the route isn't saved, and waits for 
   assert.equal(runner.calls.filter(c => c.argv[0] === "curl").length, 1);
 });
 
+test("link takes the environment id from the link's own output, and lists only before it", async () => {
+  backend.execAnswers = [ok(), minted];
+  const d = deps([env("other", "2027-01-01T00:00:00Z")]);
+  const t3 = { ...d.t3, cli: CLI, link: async (url: string, code: string) => { d.calls.push(`link ${url} ${code}`); return "e-new"; } } as unknown as T3;
+  const got = await link({ t3, runner: d.runner.run }, box);
+  assert.deepEqual(got, { name: "ds9-a", url: "http://ds9-a.tail1.ts.net", environmentId: "e-new" });
+  assert.deepEqual(d.calls, ["environments", "link http://ds9-a.tail1.ts.net tok123"]);
+});
+
+// A create has just checked T3, served its route and probed it, and minted the code and listed beside the probe.
+test("a create's link skips the checks, and uses the code and the list it was given", async () => {
+  const d = deps([env("x", "2027-01-01T00:00:00Z")]);
+  const listed = d.t3.environments();
+  d.calls.length = 0;
+  const got = await link({ t3: d.t3, runner: d.runner.run }, box, { url: "http://ds9-a.tail1.ts.net", code: Promise.resolve("tok9"), listed });
+  assert.deepEqual(got, { name: "ds9-a", url: "http://ds9-a.tail1.ts.net", environmentId: "x" });
+  // No `command -v t3`, no routes read, no laptop URL, no mint, no probe: only the call, and the list after it as the fallback.
+  assert.deepEqual(argvs(), []);
+  assert.equal(backend.calls.some(c => c[0] === "readFile"), false);
+  assert.deepEqual(d.runner.calls, []);
+  assert.deepEqual(d.calls, ["link http://ds9-a.tail1.ts.net tok9", "environments"]);
+});
+
+test("a create's link still unlinks an old link at another address, and links it back on failure", async () => {
+  backend.execAnswers = [minted];
+  const d = deps([OLD]);
+  const listed = d.t3.environments();
+  d.calls.length = 0;
+  d.linkFails.set("http://ds9-a.tail1.ts.net", new Ds9Error("t3", "t3 environment link exited 1: refused"));
+  await assert.rejects(link({ t3: d.t3, runner: d.runner.run }, box, { url: "http://ds9-a.tail1.ts.net", code: Promise.resolve("tok9"), listed }),
+    (e: Ds9Error) => e.message === "t3 environment link exited 1: refused. The old link at https://ds9-a.tail1.ts.net was unlinked first, and was linked back");
+  assert.deepEqual(d.calls, ["unlink e1", "link http://ds9-a.tail1.ts.net tok9", "link https://ds9-a.tail1.ts.net tok123"]);
+});
+
 test("link links again when a link exists", async () => {
   backend.execAnswers = [ok(), minted, ok(), minted];
   const d = deps([env("e", "2026-12-01T00:00:00Z")]);

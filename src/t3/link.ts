@@ -20,7 +20,7 @@ export const NO_T3_CLI = (path: string): string => `no T3 CLI at ${path}. Instal
 const NAME = /^[a-z0-9][a-z0-9-]{1,38}$/;
 const DEVICE = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,39}$/;
 const TOKEN = /^Token:\s*(\S+)/m;
-const LINK_LABEL = "hub-link";
+export const LINK_LABEL = "hub-link";
 const MINT_LIMIT_MS = 60_000;
 
 const fail = (message: string, command?: string): Ds9Error =>
@@ -142,19 +142,31 @@ const time = (e: T3Environment): number => {
   return Number.isNaN(t) ? -Infinity : t;
 };
 
+// What a create has for the link. It has just checked T3, served its route and had the URL answer, so the link
+// checks none of it again. The code was minted and the laptop's environments listed beside serve and the probe.
+export interface Prepared { url: string; code: Promise<string>; listed: Promise<T3Environment[]> }
+
 // Links again even where a link exists: that is how one is renewed. A sandbox linked before http gets the http route
 // first. T3 refuses a second link to one server at another address, so a link of the sandbox at another address (https,
 // or T3's own port) is unlinked first, but only once the http URL answers. `replaced` lists those old addresses. If
 // the http link then fails, the first old address is linked back, so a failure never leaves the sandbox unlinked
-// without saying so.
-export async function link(deps: { t3: T3 } & Probe, box: Box): Promise<{ name: string; url: string; environmentId: string; replaced?: string[] }> {
+// without saying so. The environment id is read from the link's output, and listed only when it can't be.
+export async function link(deps: { t3: T3 } & Probe, box: Box, made?: Prepared): Promise<{ name: string; url: string; environmentId: string; replaced?: string[] }> {
   const name = box.info.name;
-  await timed("link ready", () => ready(box));
-  const url = await timed("link laptop url", () => workerUrl(deps.runner, name));
-  const served = await timed("link routes", () => servedT3(box, T3_ROUTE));
+  let url: string;
+  let listed: Promise<T3Environment[]>;
+  if (made === undefined) {
+    await timed("link ready", () => ready(box));
+    url = await timed("link laptop url", () => workerUrl(deps.runner, name));
+    const served = await timed("link routes", () => servedT3(box, T3_ROUTE));
+    listed = timed("link list", () => deps.t3.environments());
+    const here = address(url);
+    if (served || environmentsAt(await listed, url).some(e => !e.urls.some(u => address(u) === here))) await answering(deps, url);
+  } else {
+    ({ url, listed } = made);
+  }
   const here = address(url);
-  const old = environmentsAt(await timed("link list", () => deps.t3.environments()), url).filter(e => !e.urls.some(u => address(u) === here));
-  if (served || old.length > 0) await answering(deps, url);
+  const old = environmentsAt(await listed, url).filter(e => !e.urls.some(u => address(u) === here));
   const replaced: string[] = [];
   try {
     for (const e of old) {
@@ -169,13 +181,15 @@ export async function link(deps: { t3: T3 } & Probe, box: Box): Promise<{ name: 
       }
       replaced.push(was);
     }
-    const code = await timed("link mint code", () => mintToken(box, LINK_LABEL));
-    await timed("link call", () => deps.t3.link(url, code));
-    const at = environmentsAt(await timed("link list after", () => deps.t3.environments()), url);
-    let best: T3Environment | undefined;
-    for (const e of at) if (best === undefined || time(e) > time(best)) best = e;
-    if (best === undefined) throw fail(`linked ${url}, but it is not in t3 environment list`);
-    return { name, url, environmentId: best.environmentId, ...(replaced.length > 0 ? { replaced } : {}) };
+    const code = await (made?.code ?? timed("link mint code", () => mintToken(box, LINK_LABEL)));
+    const printed = await timed("link call", () => deps.t3.link(url, code));
+    const environmentId = printed ?? await timed("link list after", async () => {
+      let best: T3Environment | undefined;
+      for (const e of environmentsAt(await deps.t3.environments(), url)) if (best === undefined || time(e) > time(best)) best = e;
+      if (best === undefined) throw fail(`linked ${url}, but it is not in t3 environment list`);
+      return best.environmentId;
+    });
+    return { name, url, environmentId, ...(replaced.length > 0 ? { replaced } : {}) };
   } catch (e) {
     const was = replaced[0];
     if (was === undefined) throw e;
