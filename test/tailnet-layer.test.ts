@@ -203,6 +203,26 @@ test("serve takes a scheme and a listen port, and returns a URL with the port on
   assert.deepEqual(execs(), []);
 });
 
+test("serve takes an old web entry off its http port when Tailscale won't put a TCP forward over it", async () => {
+  const busy: ExecResult = { exitCode: 1, stdout: "", stderr: "error: cannot serve TCP; already serving web on 80" };
+  backend.execAnswers = [busy, ok, ok, SELF_DNS];
+  assert.equal(await serve(box, 3773, { scheme: "http", listen: 80 }), "http://ds9-a.tail1234.ts.net");
+  assert.deepEqual(argvs().slice(0, 3), [
+    ["tailscale", "serve", "--bg", "--tcp=80", "tcp://127.0.0.1:3773"],
+    ["tailscale", "serve", "--http=80", "off"],
+    ["tailscale", "serve", "--bg", "--tcp=80", "tcp://127.0.0.1:3773"],
+  ]);
+  // Any other failure, or one on https, is the serve's own error, with nothing taken off.
+  backend.calls = [];
+  backend.execAnswers = [{ exitCode: 1, stdout: "", stderr: "error: something else" }];
+  await assert.rejects(serve(box, 3773, { scheme: "http", listen: 80 }), (e: Ds9Error) => e.step === "serve" && /something else/.test(e.message));
+  assert.equal(execs().length, 1);
+  backend.calls = [];
+  backend.execAnswers = [busy];
+  await assert.rejects(serve(box, 3000), (e: Ds9Error) => e.step === "serve");
+  assert.equal(execs().length, 1);
+});
+
 test("serve keeps the other saved routes, one line each, and replaces the one on the same listen port", async () => {
   backend.files.set(PORT_FILE, new TextEncoder().encode("http 80 3773\nhttps 443 3773\n"));
   backend.execAnswers = [ok, SELF_DNS];

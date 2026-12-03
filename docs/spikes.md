@@ -3190,12 +3190,14 @@ The `tailscaled` log, names replaced:
 - **Why `pair` waited 180 s and said nothing.** The ACME client retries a
   429 until its context ends. The refresh loop gives it 2 minutes, then logs
   the error. `ds9 pair` only probes the URL, so it times out at 180 s.
-- **Where the 50 went.** Every `--t3` create fetched one (below), and so did
-  every move of a `--t3` sandbox, since the arrival is a new node. Counted
-  from the tests, not measured: a full live run fetched about 9 (the serve
-  test 1, the pair test 1, the https link test 1, the laptop move test 3,
-  the two cloud `--t3` tests 3). The spikes this week made dozens of `--t3`
-  creates.
+- **Where the 50 went.** Every `--t3` create fetched one (below): each
+  new sandbox name is a new certificate. A move keeps the name, and Let's
+  Encrypt counts a renewal of the exact same name under its own limit (5 a
+  week for one set of names), not the 50, so moves likely used up none;
+  that is from Let's Encrypt's rules, not checked here. Asks refused with a
+  429 issue nothing, so they use up none either. The spikes this week made
+  dozens of `--t3` creates, and a full live run makes several more new
+  names.
 
 ### Why a create fetched one with only http served
 
@@ -3248,7 +3250,8 @@ read as root; only a word is printed), the first and second `pair`,
 an https link moved to http by `ds9 link`, `ds9 serve` of another port on
 443 answering the laptop, 443 given back to T3, `rm` finding an https link,
 and no link or node after. The plain `--tailnet` test no longer serves. A
-full live run then fetches one certificate, not about 9.
+full live run then fetches one certificate, not one for each `--t3`
+sandbox it makes.
 
 ### Live results
 
@@ -3279,9 +3282,10 @@ full live run then fetches one certificate, not about 9.
 The limit frees one certificate every 202 minutes: the next at
 21:48:40 UTC, then about every 3 h 22 min. Whoever asks first gets it. On
 main, every `--t3` create, every move of a `--t3` sandbox, and every hour of
-a running `--t3` sandbox without a certificate asks for one. So until this
-branch is on main and those sandboxes are gone, `pair` keeps losing the
-race. After that, only `ds9 pair` and `ds9 serve` ask. The limit is fully
+a running `--t3` sandbox without a certificate asks for one. Only a new
+name uses up one of the 50, but any of them can take a freed slot first. So
+until this branch is on main and those sandboxes are gone, `pair` can keep
+losing the race. After that, only `ds9 pair` and `ds9 serve` ask. The limit is fully
 clear once fewer than 50 certificates were issued in the last 7 days; when
 that is depends on when this week's were issued, which wasn't looked up (a
 certificate-transparency search would send the tailnet's name out).

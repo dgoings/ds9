@@ -741,17 +741,18 @@ async function linkOverHttps(name: string, url: string): Promise<void> {
 }
 
 // Whether tailscaled in the sandbox has asked Let's Encrypt for a certificate: it logs the fetch, and registers an ACME
-// account the first time. "fetched" or "none"; anything else is a failed check. The log and the state folder are never
+// account the first time (somewhere in its state folder). "fetched" or "none"; anything else, a missing log too, is a
+// failed check. The log and the state folder are never
 // printed.
 async function certificateAsked(name: string): Promise<string> {
   const r = await ds9cli<{ exitCode: number; stdout: string }>(["exec", name, "--local", "--", "sudo", "-n", "sh", "-c",
-    "if grep -q 'certificate via ACME' /var/log/ds9-tailscaled.log || test -e /var/lib/tailscale/acme-account.key.pem; then echo fetched; else echo none; fi"]);
+    "test -f /var/log/ds9-tailscaled.log || exit 3; if grep -q 'certificate via ACME' /var/log/ds9-tailscaled.log || find /var/lib/tailscale -name 'acme-account*' | grep -q .; then echo fetched; else echo none; fi"]);
   return r.exitCode === 0 ? r.stdout.trim() : `exit ${r.exitCode}`;
 }
 
 // Every check that needs HTTPS shares this one sandbox. A certificate is fetched once per new name, and Let's Encrypt
 // allows 50 a week for the whole tailnet, so each https check on a sandbox of its own would cost one more.
-liveTest("a --t3 sandbox is linked over http with no certificate, pairs and serves over https, moves an https link to http, and leaves no link or node",
+liveTest("a --t3 sandbox is linked over http with no certificate, pairs and serves over https, moves an https link to http, and leaves no link or node (the steps from pair on need a free certificate)",
   { tailnet: true, t3: true }, async t => {
   const name = liveName();
   const api = new TailscaleApi(async () => tailnet!);
@@ -759,7 +760,7 @@ liveTest("a --t3 sandbox is linked over http with no certificate, pairs and serv
   let removed = false;
   try {
     const made0 = Date.now();
-    const made = await ds9cli<{ url?: string }>(["create", "--name", name, "--t3", "--repo", "dgoings/ds9"], { timeoutMs: 20 * MINUTE });
+    const made = await ds9cli<{ url?: string }>(["create", "--name", name, "--t3", "--repo", "octocat/Hello-World"], { timeoutMs: 20 * MINUTE });
     t.diagnostic(`create --t3: ${Math.round((Date.now() - made0) / 1000)}s`);
     url = made.url;
     isHttpLink(url);

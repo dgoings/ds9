@@ -1216,7 +1216,11 @@ Over http, T3's web page has no notifications, its copy buttons fall back to
 certificate for every web route it serves, plain http ones too (fixed in
 1.106.0). A TCP forward is not a web route, so a create fetches no
 certificate. A sandbox fetches one only when it first serves HTTPS:
-`ds9 pair`, or `ds9 serve`.
+`ds9 pair`, or `ds9 serve`. A TCP forward passes bytes through, so T3 gets
+no `X-Forwarded-*` or `Tailscale-User-*` headers on the http link; nothing in
+DS9 or T3 reads them today. A sandbox made before this change still has a
+web route on port 80; when DS9 serves T3 there again, it takes that route off
+first.
 
 **T3's port is reachable without Serve.** In the sandbox, `tailscaled` hands
 a tailnet connection to the sandbox's address and a port straight to

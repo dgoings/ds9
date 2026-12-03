@@ -320,7 +320,15 @@ export async function serve(box: Box, port: number, on: { scheme: Scheme; listen
   // Read, then written whole: two serves at once can lose one's line. That risk is accepted: T3's routes come back
   // through servedT3 at the next link, pair or move, and a user's `ds9 serve` is one command they can run again.
   const { routes: saved, missing } = await timed("serve read routes", () => routesToKeep(box));
-  await timed("serve call", () => run(["tailscale", "serve", "--bg", ...handler(route)], "tailscale serve"));
+  await timed("serve call", async () => {
+    try { await run(["tailscale", "serve", "--bg", ...handler(route)], "tailscale serve"); } catch (e) {
+      // A sandbox made before http became a TCP forward can still have a web entry on this port, and Tailscale won't
+      // put a TCP forward over it ("already serving web"). Take that entry off and serve again.
+      if (route.scheme !== "http" || !(e instanceof Ds9Error) || !/already serving web/.test(e.message)) throw e;
+      await run(["tailscale", "serve", `--http=${route.listen}`, "off"], "tailscale serve off");
+      await run(["tailscale", "serve", "--bg", ...handler(route)], "tailscale serve");
+    }
+  });
   const at = saved.findIndex(r => r.listen === route.listen);
   if (at < 0) saved.push(route); else saved[at] = route;
   // Written whole with the file API, not on stdin through an exec: in the cloud that costs about a second more. The
