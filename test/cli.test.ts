@@ -1510,3 +1510,101 @@ test("claude without a known subcommand is a usage error", async () => {
 });
 
 test("the usage names ds9 claude", () => { assert.match(USAGE, /\n {2}ds9 claude store\|status\|rm\n/); });
+
+// ds9 thread: a T3 thread in the sandbox, through the sandbox's own T3 CLI.
+const threadShown = { thread: { threadId: "mcp:t1", title: "Fix", status: "running", link: "https://app.t3.codes/threads/e1/mcp%3At1" }, messages: [{ role: "user", text: "p" }], error: null };
+const jsonOut = (data: unknown): ExecResult => ({ exitCode: 0, stdout: JSON.stringify(data) + "\n", stderr: "" });
+test("thread starts a thread in the sandbox and prints its id, link and the command that reads it", async () => {
+  t.ds9.execResults = [jsonOut({ threadId: "mcp:t1", projectId: "p1", runId: "run:1" }), jsonOut(threadShown)];
+  assert.equal(await main(["thread", "ds9-a", "Fix it", "--model", "claude-haiku-5-5", "--title", "Fix"], t), 0);
+  assert.deepEqual(t.ds9.got[0], ["ds9-a", undefined]);
+  assert.deepEqual(t.ds9.execed[0]![0], ["t3", "thread", "start", "--title=Fix", "--provider", "claudeAgent", "--model", "claude-haiku-5-5", "--json", "--", "/home/agent/workspace", "Fix it"]);
+  assert.equal(t.out, "Started thread mcp:t1 in ds9-a.\nOpen it: https://app.t3.codes/threads/e1/mcp%3At1\nRead it: ds9 thread status ds9-a mcp:t1 --local\n");
+});
+test("thread --json prints one line with the thread, the box and the link", async () => {
+  t.ds9.execResults = [jsonOut({ threadId: "mcp:t1", runId: "run:1" }), jsonOut(threadShown)];
+  assert.equal(await main(["thread", "ds9-a", "--cloud", "--effort", "low", "--json", "--", "-x"], t), 0);
+  assert.deepEqual(t.ds9.got[0], ["ds9-a", "cloud"]);
+  assert.deepEqual(t.ds9.execed[0]![0].slice(3), ["--provider", "claudeAgent", "--model", "claude-opus-5-5", "--option", "effort=low", "--json", "--", "/home/agent/workspace", "-x"]);
+  assert.deepEqual(JSON.parse(t.out), { thread: "mcp:t1", box: "ds9-a", where: "cloud", run: "run:1", link: "https://app.t3.codes/threads/e1/mcp%3At1" });
+});
+test("thread keeps the start when the link can't be read, and warns", async () => {
+  t.ds9.execResults = [jsonOut({ threadId: "mcp:t1", runId: "run:1" }), { exitCode: 1, stdout: "", stderr: "busy" }];
+  assert.equal(await main(["thread", "ds9-a", "p", "--json"], t), 0);
+  assert.deepEqual(JSON.parse(t.out), { thread: "mcp:t1", box: "ds9-a", where: "local", run: "run:1", warnings: ["couldn't read the link of thread mcp:t1: t3 thread show exited 1 in ds9-a: busy"] });
+});
+test("thread --wait prints the outcome and the error, and exits 0: status carries a failed run", async () => {
+  t.ds9.execResults = [{ exitCode: 1, stdout: JSON.stringify({ threadId: "mcp:t1", runId: "run:1", status: "failed", reply: null, error: "boom" }), stderr: "" }, jsonOut(threadShown)];
+  assert.equal(await main(["thread", "ds9-a", "p", "--wait"], t), 0);
+  assert.equal(t.ds9.execed[0]![0].includes("--wait"), true);
+  assert.equal(t.out, "Thread mcp:t1 in ds9-a: failed.\nOpen it: https://app.t3.codes/threads/e1/mcp%3At1\n");
+  assert.equal(t.err, "ds9 thread: boom\n");
+});
+test("thread send sends a follow-up and prints the reply", async () => {
+  t.ds9.execResults = [jsonOut({ threadId: "mcp:t1", runId: "run:2", status: "completed", reply: "pong again", error: null })];
+  assert.equal(await main(["thread", "send", "ds9-a", "mcp:t1", "again", "--wait", "--local"], t), 0);
+  assert.deepEqual(t.ds9.got[0], ["ds9-a", "local"]);
+  assert.deepEqual(t.ds9.execed[0]![0], ["t3", "thread", "send", "--wait", "--json", "--", "mcp:t1", "again"]);
+  assert.equal(t.out, "Thread mcp:t1 in ds9-a: completed.\n\npong again\n");
+});
+test("thread status reads the thread", async () => {
+  t.ds9.execResults = [jsonOut({ ...threadShown, thread: { ...threadShown.thread, status: "completed" }, messages: [{ role: "assistant", text: "done" }] })];
+  assert.equal(await main(["thread", "status", "ds9-a", "mcp:t1", "--json"], t), 0);
+  assert.deepEqual(JSON.parse(t.out), { box: "ds9-a", where: "local", thread: "mcp:t1", title: "Fix", status: "completed", link: "https://app.t3.codes/threads/e1/mcp%3At1", reply: "done" });
+});
+test("thread status prints the status, the link and the reply", async () => {
+  t.ds9.execResults = [jsonOut({ ...threadShown, thread: { ...threadShown.thread, status: "completed" }, messages: [{ role: "assistant", text: "done" }] })];
+  await main(["thread", "status", "ds9-a", "mcp:t1"], t);
+  assert.equal(t.out, "Thread mcp:t1 in ds9-a: completed.\nOpen it: https://app.t3.codes/threads/e1/mcp%3At1\n\ndone\n");
+});
+test("thread usage errors", async () => {
+  for (const argv of [["thread"], ["thread", "ds9-a"], ["thread", "ds9-a", "a", "b"], ["thread", "status", "ds9-a"], ["thread", "send", "ds9-a", "mcp:t1"],
+    ["thread", "status", "ds9-a", "mcp:t1", "--wait"], ["thread", "send", "ds9-a", "mcp:t1", "m", "--model", "x"], ["thread", "ds9-a", "p", "--cloud", "--local"]]) {
+    t.err = "";
+    assert.equal(await main(argv, t), 2, argv.join(" "));
+  }
+  assert.deepEqual(t.ds9.execed, []);
+});
+test("thread --wait on a run that waits for an answer exits 0, with the status and the question in the JSON", async () => {
+  t.ds9.execResults = [{ exitCode: 2, stdout: JSON.stringify({ threadId: "mcp:t1", runId: "run:1", status: "waiting", reply: "Should I force-push?", error: null }), stderr: "" }, jsonOut(threadShown)];
+  assert.equal(await main(["thread", "ds9-a", "p", "--wait", "--json"], t), 0);
+  assert.deepEqual(JSON.parse(t.out), { thread: "mcp:t1", box: "ds9-a", where: "local", run: "run:1", status: "waiting", reply: "Should I force-push?", link: "https://app.t3.codes/threads/e1/mcp%3At1" });
+});
+test("thread send without --wait says it was sent and how to read it", async () => {
+  t.ds9.execResults = [jsonOut({ threadId: "mcp:t1", runId: "run:2" })];
+  assert.equal(await main(["thread", "send", "ds9-a", "mcp:t1", "again"], t), 0);
+  assert.equal(t.out, "Thread mcp:t1 in ds9-a: sent.\nRead it: ds9 thread status ds9-a mcp:t1 --local\n");
+});
+test("thread status prints the thread's error", async () => {
+  t.ds9.execResults = [jsonOut({ ...threadShown, thread: { ...threadShown.thread, status: "failed", error: "sign-in failed" } })];
+  assert.equal(await main(["thread", "status", "ds9-a", "mcp:t1"], t), 0);
+  assert.equal(t.out, "Thread mcp:t1 in ds9-a: failed.\nOpen it: https://app.t3.codes/threads/e1/mcp%3At1\n");
+  assert.equal(t.err, "ds9 thread: sign-in failed\n");
+});
+test("thread in a sandbox without T3 fails with the --json failure shape", async () => {
+  t.ds9.execResults = [{ exitCode: 127, stdout: "", stderr: "sh: t3: not found" }];
+  assert.equal(await main(["thread", "ds9-a", "p", "--json"], t), 1);
+  const r = JSON.parse(t.out);
+  assert.equal(r.ok, false);
+  assert.equal(r.error.step, "thread");
+  assert.match(r.error.message, /ds9-a has no T3 server\. Make one with ds9 create --t3/);
+});
+test("thread in a stopped sandbox says to start it", async () => {
+  t.ds9.status = "stopped";
+  assert.equal(await main(["thread", "ds9-a", "p"], t), 1);
+  assert.equal(t.err, "ds9 thread: ds9-a is stopped. Start it first: ds9 start ds9-a --local\n");
+  assert.deepEqual(t.ds9.execed, []);
+});
+test("thread start and send warn when the laptop T3 server runs without the Claude token", async () => {
+  t.ds9.execResults = [jsonOut({ threadId: "mcp:t1", runId: "run:1" }), jsonOut(threadShown), EXIT(1)];
+  assert.equal(await main(["thread", "ds9-a", "p", "--json"], t), 0);
+  assert.match(JSON.parse(t.out).warnings[0], /T3 threads in ds9-a can't sign in to Claude: its T3 server runs without the Claude token/);
+  t.out = ""; t.err = "";
+  t.ds9.execResults = [jsonOut({ threadId: "mcp:t1", runId: "run:2" }), EXIT(1)];
+  assert.equal(await main(["thread", "send", "ds9-a", "mcp:t1", "again"], t), 0);
+  assert.match(t.err, /warning: T3 threads in ds9-a can't sign in to Claude/);
+});
+test("thread with a prompt that starts with - says to put it after --", async () => {
+  assert.equal(await main(["thread", "ds9-a", "-x"], t), 2);
+  assert.match(t.err, /A prompt that starts with "-" goes after --/);
+});

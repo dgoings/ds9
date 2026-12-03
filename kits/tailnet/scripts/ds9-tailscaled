@@ -2,6 +2,10 @@
 # Startup hook (root, background). Runs tailscaled for the life of the
 # sandbox. Userspace networking because the VM has no /dev/net/tun; the
 # control plane and DERP go out through HTTPS_PROXY like everything else.
+#
+# DS9 denies the tailnet through Docker's proxy, which would reach it as the
+# laptop. Port 1055 on loopback is this node as an HTTP and SOCKS5 proxy
+# instead: what goes through it is tag:sbx, held to the tailnet policy.
 set -eu
 
 if pgrep -x tailscaled >/dev/null 2>&1; then
@@ -15,4 +19,6 @@ exec /usr/local/bin/tailscaled \
   --tun=userspace-networking \
   --statedir=/var/lib/tailscale \
   --socket=/var/run/tailscale/tailscaled.sock \
+  --outbound-http-proxy-listen=127.0.0.1:1055 \
+  --socks5-server=127.0.0.1:1055 \
   >>/var/log/ds9-tailscaled.log 2>&1

@@ -5,7 +5,11 @@ description: Use when a task should run in a DS9 sandbox instead of an ordinary 
 
 # DS9 sandboxes with a Claude agent
 
-DS9 makes a sandbox on the laptop or in the cloud and runs a headless Claude agent in it.
+DS9 makes a sandbox on the laptop or in the cloud and runs Claude in it, in one of two ways:
+
+- **A T3 thread**, when you are a T3 thread and Dylan wants to watch the work. He sees each step live and can write in the thread. See "Work Dylan watches: a T3 thread".
+- **A headless agent** (`ds9 agent`), when you are not a T3 thread, or nobody watches. See "The lifecycle".
+
 The command is `ds9`.
 Add `--json` to every command. It prints one line of JSON. A failure prints `{"ok":false,"error":{"step":...,"message":...}}` and exits with a code other than 0.
 
@@ -13,7 +17,7 @@ Add `--json` to every command. It prints one line of JSON. A failure prints `{"o
 
 - The task needs the project's environment, or must not touch the laptop.
 - The task must go on while the laptop sleeps or is closed.
-- Dylan asks for it to run in a sandbox.
+- Dylan asks for it to run in a sandbox, or to watch it in T3.
 
 Otherwise use an ordinary subagent. A sandbox takes time to make, and a cloud one costs money.
 
@@ -27,6 +31,8 @@ A process on the laptop keeps a laptop run going. When the laptop sleeps, or tha
 A cloud run goes on with the laptop closed.
 
 ## The lifecycle
+
+This is the headless agent, `ds9 agent`. For work Dylan watches from a T3 thread, see "Work Dylan watches: a T3 thread"; the parts on where the sandbox goes, the task text and cleaning up hold for both.
 
 `--cloud` says the sandbox is in the cloud. Give it to `agent`, `agent status`, `agent attach`, `start`, `stop`, `rm`, `exec`, `runs`, `logs`, `kill`, `net`, `serve`, `link` and `pair` for a cloud sandbox, and leave it out for a laptop sandbox.
 `--local` names the copy on the laptop, for when both sides have a sandbox of that name, as an error from `move` or `sweep` may say.
@@ -66,14 +72,57 @@ Below, `[--cloud]` means: add it for a cloud sandbox.
 
 `ds9 ls --json` lists every sandbox on both sides, with `status` and, for the cloud, `expiresAt`.
 
-## Watching from T3 or a phone
+## Work Dylan watches: a T3 thread
 
-When Dylan wants to watch or steer the sandbox from T3 Code or a phone, create it with `--t3`, on the laptop:
-`ds9 create --t3 --repo owner/name --json`. The output has `url`, its T3 address. The sandbox shows up in the T3 Code app.
-For a task that must outlast the laptop, create it in the cloud: `ds9 create --cloud --t3 --secret github --repo owner/name --json`.
-The first build takes about 90 s.
-A T3 thread in a sandbox can't sign in to Claude yet, on the laptop or in the cloud, so T3 won't start a thread there.
-The server, the link and the pairing work. Use `ds9 agent` to run Claude in the sandbox.
+Use this when you run in a T3 thread (you have `delegate_task`) and Dylan wants to watch the work, or says T3.
+
+1. **Create the sandbox with `--t3`.**
+   On the laptop: `ds9 create --t3 --repo owner/name --json`.
+   For work that must outlast the laptop: `ds9 create --cloud --t3 --secret github --repo owner/name --json`. The first cloud build takes about 90 s.
+   Keep `name`, `environmentId` and `projectId` from the output. If either id is missing, run `ds9 link <box> [--cloud] --json`: it prints both.
+   With no `--repo` or `--upload` there is no project, and no thread can start. Always give one.
+   If the create warns that threads can't sign in to Claude, stop and tell Dylan what it says.
+2. **Start the work with `delegate_task`.** `target: {environmentId, projectId, model}`, and the task text from "The task text", with its line for a T3 thread.
+   Always name the model: the sandbox's project has no default. Use the one Dylan or the task names, else `claude-opus-5-5`.
+   Pass no `runtimeMode`. The thread runs in yours (on 2026-12-03, `auto`: it ran a shell command without asking).
+   Keep `remoteChild.threadId` from the result. `childThreadId` is null for a thread in a sandbox. `t3_thread_read` takes that id with the `environmentId`.
+3. **Tell Dylan where it is**, in one short message: the sandbox name, that the thread is the sub-agent card in this thread (its link opens the sandbox's thread, where he can watch and write), and whether it is on the laptop or in the cloud.
+   The laptop's T3 sidebar doesn't list the sandbox's thread. The card is the way in.
+   A laptop sandbox stops when the laptop sleeps. A cloud one goes on with the laptop closed.
+4. **Wait for the completion notification.** Don't poll.
+   A question in the agent's last message ends its turn, and the completion comes.
+   A question card (`AskUserQuestion`) sends no completion: its run stays active until someone answers.
+   Your `delegate_task` still reads `running`, with `hasPendingQuestion` false. So "No completion comes" below is how you find one.
+5. **Check before you trust a status:**
+   - After a completion, read the thread: `t3_thread_read` with the `environmentId` and the thread id.
+     It is finished only when no run is active, `pendingRequestCount` is 0, and the last assistant message is a final answer.
+   - **The thread asks something.** The last assistant message is a question, or `pendingRequestCount` is above 0.
+     Read a question card with `t3_pending_request`: `list` (with the thread id and `environmentId`) gives its `requestId`, and `read` shows it.
+     If the task text or Dylan's request settles it, answer: for a card, `respond` with the `requestId` and `answers` keyed by the question text, such as `{"Force-push?": "No"}`; for a question in a message, `t3_thread_send`. Then wait for the completion.
+     Otherwise quote the question to Dylan, with the card, and answer with what he says. Don't start another thread.
+   - **The thread waits for an approval.** `t3_pending_request` can't approve one. Tell Dylan, with the card: he approves it in the sandbox's thread.
+     Not seen yet in `auto`; this is in case.
+   - After a transport error (such as `ECONNRESET`) from `delegate_task`, look for a thread it may have started: `t3_thread_list` on that environment and project.
+     Start another only if there is none.
+   - After a stop or a move of the sandbox, don't trust the delegation's status. Read the thread.
+     If the thread failed after a move, start a new thread there with the task and what was already done.
+   - A follow-up goes to the same thread: `t3_thread_send`, then wait for its completion and read the thread.
+   - **No completion comes.** When Dylan comes back or asks, read the thread with `t3_thread_read`, and run `ds9 ls --json`.
+     A question or an approval: as above. A laptop sandbox stops when the laptop sleeps, and its run with it.
+     If the sandbox stopped or the thread failed, tell Dylan, and offer a new thread: `ds9 start <box> [--cloud] --json`, then `delegate_task` with the task and what was already done.
+6. **Report, then clean up.** Put the result in your own reply first: what was done, the results, the branch and the pull request link.
+   Then read the thread once more. Turns Dylan wrote in the sandbox's thread, and the replies to them, live only in the sandbox.
+   If there is a user message you didn't send after the final answer, or a run is active, keep the sandbox and ask Dylan whether it can go.
+   Otherwise `ds9 rm <box> [--cloud] --json`, as in "Cleaning up". It removes the sandbox's T3 server and its copy of the thread, and unlinks it from T3.
+   Your thread keeps the sub-agent card and your reply. DS9 keeps nothing else.
+
+Outside T3, from a terminal, `ds9 thread <box> "<task text>" [--cloud] --json` starts a thread in a `--t3` sandbox and prints its `thread` and `link`.
+`ds9 thread status <box> <thread> [--cloud] --json` reads it, and `ds9 thread send <box> <thread> "<message>" [--cloud] --json` sends a follow-up.
+With `--wait`, a run that failed or waits for an answer still exits 0: `status` says which (`failed`, `waiting`).
+Prefer `delegate_task` when you are a T3 thread: it gives Dylan the card and you the completion.
+
+## A phone, and the T3 link
+
 For a phone, run `ds9 pair <box>` and give Dylan the QR it prints, to scan. Never give him the URL or the app link: they hold a pairing token, and the app link does not open on a phone.
 Never put the pairing output in a file, an issue or the task text. A pairing works once and expires in 10 minutes. Run `ds9 pair` again for another.
 The link survives a stop, a start and a move. It expires after 30 days, and the hourly sweep renews it while the sandbox runs.
@@ -89,7 +138,7 @@ Never put a token in a command, a flag, a file or the task text. `--secret` is n
 
 ## The task text
 
-Fill in this recipe. The agent sees nothing but this text and the checkout in `/home/agent/workspace`.
+Fill in this recipe, for `ds9 agent` and for a T3 thread alike. The agent sees nothing but this text and the checkout in `/home/agent/workspace`.
 
 ```
 <What to do, in one or two sentences. Name the files, commands or issue.>
@@ -99,6 +148,7 @@ for example `timeout 30m npm test`. Never start one in the background and wait f
 Open a pull request with gh. If gh can't, say so in your final answer.
 <If it changes no files, as in "run the tests and report", in place of the two lines above:> Change no files.
 <For an uploaded folder, in place of the branch lines:> Change no files, or put everything you made in your final answer.
+<For a T3 thread:> Don't ask questions. Decide, and say what you decided in your final answer.
 End with your final answer: what you did, the results, the branch, and the pull request link if there is one.
 Never end by saying you are waiting for something.
 ```
@@ -206,3 +256,18 @@ ds9 agent ds9-shop-p2m7d --cloud --resume 5f0c... "Go on with the task. You were
 
 Later, `ds9 agent status ds9-shop-p2m7d 20261128t104100z-c3d4 --cloud --json` reads `exited`. The agent pushed the branch and opened the pull request from the cloud, and its `result` has the link.
 Report it to Dylan, then `ds9 rm ds9-shop-p2m7d --cloud --json`.
+
+## Example: work Dylan watches
+
+You are a T3 thread on the laptop. Dylan: "Fix the failing date test in acme/shop and open a PR. I want to watch it from T3." The laptop stays on.
+
+```
+ds9 create --t3 --repo acme/shop --json
+  -> {"name":"ds9-shop-q8w2r","where":"local",...,"environmentId":"0f24…","projectId":"3831…"}
+delegate_task: target {environmentId "0f24…", projectId "3831…", model "claude-opus-5-5"}, and the task text from the recipe
+  -> running, remoteChild {environmentId "0f24…", threadId "mcp:launch:80b5…"}
+```
+
+Tell Dylan: "The work runs in sandbox ds9-shop-q8w2r on the laptop. It is the sub-agent card in this thread: open it to watch, or to write to the agent."
+When the completion comes, read the thread with `t3_thread_read` (environment "0f24…", thread "mcp:launch:80b5…"). The last message is a final answer with the pull request link, no run is active, and `pendingRequestCount` is 0.
+Reply to Dylan with the result and the link. Read the thread again: no message from Dylan after the answer, so `ds9 rm ds9-shop-q8w2r --json`.

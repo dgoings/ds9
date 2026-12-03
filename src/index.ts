@@ -107,7 +107,7 @@ export function createDs9(options: Ds9Options = {}): Ds9 {
     // A template belongs to one Docker account, so the record is kept only when the account is known.
     ...(api === undefined || options.docker === undefined ? {} : { kitTemplates: kitTemplates({ home, account: options.docker.username }) }),
   });
-  return { ...ds9, sweep: makeSweeper({ ds9, runner, home }), claude: claudeSignIns(signIn) };
+  return { ...ds9, sweep: makeSweeper({ ds9, runner, home, closeTailnet: (names, o) => local.closeTailnet(names, o) }), claude: claudeSignIns(signIn) };
 }
 
 export { Ds9Error } from "./errors.ts";

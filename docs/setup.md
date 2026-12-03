@@ -182,11 +182,9 @@ The list has a secret for `github`.
 
 A sandbox made with `--tailnet` or `--t3` joins your tailnet as a node
 tagged `tag:sbx`. In the Tailscale admin console, go to **Access controls**
-and edit the policy file. Add these three parts to what is already there.
-Don't replace your existing rules: a policy with only the rule below would
-cut your other devices off from each other. If your policy uses `grants`
-instead of `acls`, add the same rule as a grant
-(`{"src": ["autogroup:member"], "dst": ["tag:sbx"], "ip": ["80", "443"]}`).
+and edit the policy file. This is the policy DS9 is tested with. It
+replaces an allow-all rule; if your policy has other rules you need, keep
+them beside these.
 
 ```json
 {
@@ -194,39 +192,92 @@ instead of `acls`, add the same rule as a grant
     "tag:sbx": ["autogroup:admin"]
   },
 
-  "acls": [
-    // Your own devices open sandboxes: T3's link over HTTP on the
-    // tailnet (80), pairing and `ds9 serve` over HTTPS (443).
-    {"action": "accept", "src": ["autogroup:member"], "dst": ["tag:sbx:80,443"]}
+  "grants": [
+    // Your own devices reach each other on every port.
+    {"src": ["autogroup:member"], "dst": ["autogroup:self"], "ip": ["*"]},
+    // Your devices reach sandboxes on every port: T3's link (80), pairing
+    // and `ds9 serve` (443), and dev servers such as :3000.
+    {"src": ["autogroup:member"], "dst": ["tag:sbx"], "ip": ["*"]},
+    // A sandbox reaches another sandbox only on the ports DS9 serves.
+    {"src": ["tag:sbx"], "dst": ["tag:sbx"], "ip": ["tcp:80", "tcp:443"]}
+    // No rule lets a sandbox reach your devices.
   ],
 
   "nodeAttrs": [
     // Stops tailscaled's captive-portal check, which makes a stream of
     // approval requests in the sandbox proxy.
     {"target": ["tag:sbx"], "attr": ["disable-captive-portal-detection"]}
+  ],
+
+  "tests": [
+    {"src": "tag:sbx", "accept": ["tag:sbx:80", "tag:sbx:443"],
+     "deny": ["tag:sbx:3773", "tag:sbx:3000", "tag:sbx:22"]},
+    // Use the email you log in to Tailscale with.
+    {"src": "you@example.com",
+     "accept": ["tag:sbx:80", "tag:sbx:443", "tag:sbx:3000", "tag:sbx:3773"]}
   ]
 }
 ```
 
+Keep the `ssh` part your policy already has. The visual editor shows
+`grants` under **General** and `ssh` under **SSH**; the JSON editor shows
+them together.
+
 `tagOwners` has to be in place before step 8, because the OAuth client can
 only be given tags that exist.
 
-If your policy has an allow-all rule, such as
-`{"action": "accept", "src": ["*"], "dst": ["*:*"]}`, sandboxes can reach
-each other and every other node on any port. Narrowing that is up to you.
-DS9 doesn't ship or test a narrower policy. If you narrow it, keep one
-thing: your devices, the laptop included, must reach `tag:sbx` on 80 and
-443.
+What this allows and what it doesn't:
 
-A policy that lets your devices reach `tag:sbx` on 443 only (the rule
-before this version) breaks `--t3`. A `--t3` create waits 180 seconds for T3
-at its http URL and fails, and removes the sandbox. A `--t3` sandbox made
-before this version can't renew its link, which moves it to http: each
-hourly sweep tries and fails, and the link expires within 30 days, until
-the policy allows 80. On those existing sandboxes, `ds9 pair` and
-`ds9 serve` still work on 443.
+- **Your devices reach a sandbox on every port.** A dev server on :3000 is
+  at `http://<sandbox>.<tailnet>.ts.net:3000`. T3's own port 3773 is open
+  to your devices too, which is fine for your own.
+- **A sandbox reaches another sandbox on 80 and 443 only.** That is enough
+  for one sandbox to open another's T3 link or a `ds9 serve` URL. Other
+  ports stay closed between sandboxes, including the ones a sandbox's
+  `tailscaled` hands straight to `127.0.0.1`.
+- **A sandbox on the laptop reaches the tailnet only through its own
+  node.** Docker's proxy runs on the laptop, so anything sent through it
+  would arrive as the laptop and reach every device. DS9 denies the
+  tailnet through that proxy for every laptop sandbox: `**.ts.net`,
+  `100.64.0.0/10`, `fd7a:115c:a1e0::/48`, and any subnet another device
+  routes into the tailnet (read from `tailscale status --json` on the
+  laptop). A sandbox on the tailnet goes there through its own node
+  instead, which these rules govern:
+  `curl --proxy http://127.0.0.1:1055 http://<sandbox>/`.
+- **When DS9 adds the deny.** At create, on a move to the laptop (before
+  the sandbox starts), on `ds9 start`, and in the hourly sweep. The start
+  and the sweep add it to any DS9 laptop sandbox that lacks it, so a
+  sandbox made with a DS9 from before 2026-12-03 gets it too. To check one
+  by hand: `sbx policy ls` shows a `**.ts.net` deny row for it. A sandbox
+  made before then has no node proxy on 1055, so once it has the deny it
+  can't reach other sandboxes at all. A restart doesn't add the proxy, and
+  neither does a move: both run the kit's old script. Make a new sandbox
+  to get it.
+- **Subnet routes and exit nodes.** If another device advertises a subnet
+  (a home or office network) and the laptop accepts routes, Docker's proxy
+  reaches that subnet as the laptop. DS9 denies the routes it sees when it
+  makes, moves, starts or sweeps a sandbox. A route added later is denied
+  at the next sweep. If `tailscale` isn't on the laptop's `PATH`, only the
+  Tailscale ranges are denied. An exit node's default route is left out:
+  with the laptop on an exit node, a sandbox's internet traffic leaves
+  through that node, as the laptop, as it already does without one.
+- **The cloud.** Whether a cloud sandbox's proxy can reach the tailnet is
+  not checked yet.
+- **Teammates.** With only your devices on the tailnet, members means you.
+  When others join, every member reaches every sandbox. Per-person tags
+  would fix that; DS9 doesn't do it yet.
 
-Check: the policy saves in the admin console without errors.
+A policy that lets your devices reach `tag:sbx` on 443 only breaks `--t3`.
+A `--t3` create waits 180 seconds for T3 at its http URL, fails, and
+removes the sandbox.
+
+If approval requests for port 80 still pile up in a sandbox's proxy log,
+the node attribute isn't stopping the check. The fallback is a change to
+DS9: start `tailscaled` in `kits/tailnet` with
+`TS_DISABLE_FEATURE=captiveportal`.
+
+Check: the policy saves in the admin console. Its tests run on save, and a
+failing test refuses it.
 
 ## 8. The Tailscale OAuth client
 

@@ -95,6 +95,8 @@ export class FakeCloudApi implements CloudApi {
   async removeSecret(id: string): Promise<void> { this.note("removeSecret", id); this.secretList = this.secretList.filter(s => s.id !== id); }
   async sandboxPolicy(id: string): Promise<{ policyId: string; hosts: string[] } | undefined> { this.note("sandboxPolicy", id); return this.policy; }
   async setPolicyHosts(policyId: string, hosts: string[]): Promise<void> { this.note("setPolicyHosts", policyId, hosts); }
+  forgotten: string[] = []; // ids forget was called with: kept apart from calls, which is what a test did
+  forget(id: string): void { this.forgotten.push(id); }
 
   private setStatus(id: string, status: string): void {
     for (const s of this.sandboxes) if (s.id === id) s.status = status;
@@ -115,10 +117,20 @@ export class FakeBackend implements Backend {
   execBy: ((argv: string[], opts?: ExecOptions) => ExecResult | Error | undefined) | undefined = undefined;
   ruleSet: Rules | undefined = undefined;
   secretNames?: () => Promise<string[]>; // set by a test: only the cloud's real backend has it
+  closeTailnet?: (names: string[], opts?: { dryRun?: boolean }) => Promise<{ closed: string[]; failed: [string, string][] }>; // the laptop's only
+  tailnetFailed: [string, string][] = []; // what closeTailnet reports as failed
 
   private holds: { method: keyof Backend; when: (args: unknown[]) => boolean; arrived: () => void; gate: Promise<Error | undefined> }[] = [];
 
-  constructor(where: Where) { this.where = where; }
+  constructor(where: Where) {
+    this.where = where;
+    if (where === "local") {
+      this.closeTailnet = async (names, opts) => {
+        this.note("closeTailnet", names, ...(opts === undefined ? [] : [opts]));
+        return { closed: names.filter(n => !this.tailnetFailed.some(([f]) => f === n)), failed: this.tailnetFailed };
+      };
+    }
+  }
 
   // The next call to `method` whose arguments match waits until `release`; `reached` resolves when that call arrives.
   // `release(err)` makes the held call reject with err.
