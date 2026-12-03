@@ -244,6 +244,8 @@ export async function link(deps: { t3: T3 } & Probe, box: Box, made?: Prepared):
 // waits for the certificate.
 export async function pair(deps: Probe, box: Box, device: string, scheme: Scheme = "http"): Promise<{ url: string; appLink: string }> {
   checkDevice(device);
+  // From plain JavaScript a caller can pass anything: refuse it here, not after a 180 s probe of a bad URL.
+  if (scheme !== "http" && scheme !== "https") throw fail(`the scheme is http or https, not ${String(scheme)}`);
   await ready(box);
   if (scheme === "https") {
     // 443 may serve a port of the user's (ds9 serve). Pairing doesn't take it back without being told to.

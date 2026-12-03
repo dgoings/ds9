@@ -438,7 +438,8 @@ prints the sandbox's name, which is `<box>` in the commands after it, and its
 T3 address. The sandbox shows up in the T3 Code app. `agent` prints Claude's
 answer. `pair` prints a QR: scan it with the T3 app's **Scan QR code** to
 open the sandbox's threads on your phone. It pairs over plain http; on an
-iPhone or iPad, use `ds9 pair <box> --https`. `rm` backs up the work, unlinks it from T3 and removes it.
+iPhone or iPad, use `ds9 pair <box> --https`. `rm` backs up the work,
+unlinks it from T3 and removes it.
 
 Check: `ds9 ls` no longer lists the sandbox.
 

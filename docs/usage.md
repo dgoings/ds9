@@ -1210,8 +1210,8 @@ serves T3 on 443. `ds9 serve <box> <port>` takes 443 for that port and warns:
 `<box> runs T3, and ds9 pair --https needs 443 for it: pair --https refuses
 while 443 serves port <port>. Give 443 back to T3 with: ds9 serve <box> 3773`.
 Until then `ds9 pair --https` refuses with a message that names the port.
-`ds9 pair` over http doesn't use 443, so it still works. `ds9 serve <box> 3773` gives
-443 back to T3 and stops serving the other port. With `--json` the warning
+`ds9 pair` over http doesn't use 443, so it still works.
+`ds9 serve <box> 3773` gives 443 back to T3 and stops serving the other port. With `--json` the warning
 is in `warnings`.
 After a move
 the arrival starts `tailscaled` where it is not running, and logs in again
@@ -1446,8 +1446,8 @@ browser instead).
 **`--https` pairs over HTTPS**, `https://<name>.<tailnet>.ts.net/pair#token=…`.
 Use it for an iPhone or iPad until iOS is checked over http: its App
 Transport Security may refuse plain http in apps. A create doesn't serve
-HTTPS, so the first `ds9 pair --https` of a sandbox serves T3 on 443 (`tailscale serve --bg
---https=443 http://127.0.0.1:3773`) and waits up to 180 seconds for that URL
+HTTPS, so the first `ds9 pair --https` of a sandbox serves T3 on 443
+(`tailscale serve --bg --https=443 http://127.0.0.1:3773`) and waits up to 180 seconds for that URL
 to answer, which takes about 33 seconds for the certificate. The laptop asks
 by the sandbox's address, as a create does. It saves the
 route, so a move serves it again, and later pairs don't wait. Guest sharing

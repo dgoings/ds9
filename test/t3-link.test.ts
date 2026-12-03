@@ -360,6 +360,15 @@ test("pair is over http by default: it asks the http URL by the sandbox's addres
   assert.equal(/\b100\./.test(got.url + got.appLink), false);
 });
 
+test("pair refuses a scheme other than http or https at once, with nothing run", async () => {
+  const r = new FakeRunner([]);
+  for (const bad of ["HTTPS", "ftp", ""]) {
+    await assert.rejects(pair({ runner: r.run }, box, "My phone", bad as "http"), (e: Ds9Error) => e.step === "t3" && e.message.includes("http or https"));
+  }
+  assert.deepEqual(r.calls, []);
+  assert.deepEqual(argvs(), []);
+});
+
 test("pair over http doesn't mind 443 serving another port, and never serves 443", async () => {
   routes("http 80 3773\nhttps 443 3000\n");
   backend.execAnswers = [ok(), NODE, minted];
