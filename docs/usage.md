@@ -1447,10 +1447,10 @@ browser instead).
 Use it for an iPhone or iPad until iOS is checked over http: its App
 Transport Security may refuse plain http in apps. A create doesn't serve
 HTTPS, so the first `ds9 pair --https` of a sandbox serves T3 on 443
-(`tailscale serve --bg --https=443 http://127.0.0.1:3773`) and waits up to 180 seconds for that URL
-to answer, which takes about 33 seconds for the certificate. The laptop asks
-by the sandbox's address, as a create does. It saves the
-route, so a move serves it again, and later pairs don't wait. Guest sharing
+(`tailscale serve --bg --https=443 http://127.0.0.1:3773`) and waits up to
+180 seconds for that URL to answer, which takes about 33 seconds for the
+certificate. The laptop asks by the sandbox's address, as a create does. It
+saves the route, so a move serves it again, and later pairs don't wait. Guest sharing
 uses the same route. Each sandbox name that serves HTTPS costs one
 certificate, and the tailnet gets 50 a week. Past that, Let's Encrypt
 refuses until a slot frees (about one every 3 hours 22 minutes), and
@@ -1463,6 +1463,19 @@ before this version), `ds9 pair --https` refuses rather than take it: `443 on <b
 serves port <port> (ds9 serve), and ds9 pair --https needs it for T3. Give it back
 to T3, which stops serving port <port>: ds9 serve <box> 3773`. It refuses
 because taking 443 would stop serving that port with no word to anyone.
+
+**Pairing a phone is not quick, so keep it for sandboxes that last.**
+Checked on Android 2026-12-03:
+
+- Adding an environment in the T3 app sits behind its settings, several
+  taps in, before the **Scan QR code** screen.
+- The phone keeps the environment after the sandbox is gone. `ds9 rm`
+  unlinks it from the laptop's T3, not from the phone, which shows it as
+  disconnected until it is removed by hand in the app (a couple of taps).
+
+So for a sandbox that lives a few hours, reach its threads through the
+laptop's T3 while the laptop is on, and don't pair the phone with it. Pair
+a phone with a cloud sandbox that has to be reached with the laptop off.
 
 **Give the person the QR.** They scan it with the phone. The app link does
 not open the app from a phone. The URL and the app link hold the pairing
