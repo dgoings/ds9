@@ -4,7 +4,9 @@ import { Ds9Error } from "./errors.ts";
 // `doneWhen`: the command has said all it has to once its stdout so far passes. It then gets DONE_GRACE_MS to exit by
 // itself, and its own exit code counts if it does. If it doesn't, it is taken as done with code 0, and stopped: for a
 // command that answers, then stays up waiting on something else. Such a command's exit code is never seen.
-export interface ProcOptions { input?: string | Uint8Array; cwd?: string; env?: Record<string, string>; timeoutMs?: number; doneWhen?: (stdout: string) => boolean }
+// `terminal`: the command gets this process's stdin, stdout and stderr, for a command the user works in (ds9 claude
+// login). Nothing is captured: stdout and stderr come back empty, and `input` and `doneWhen` don't apply.
+export interface ProcOptions { input?: string | Uint8Array; cwd?: string; env?: Record<string, string>; timeoutMs?: number; doneWhen?: (stdout: string) => boolean; terminal?: boolean }
 export interface RunResult { code: number; stdout: string; stderr: string }
 export type Runner = (argv: string[], opts?: ProcOptions) => Promise<RunResult>;
 
@@ -18,7 +20,7 @@ export const spawnRunner: Runner = (argv, opts = {}) =>
     const child = spawn(program!, args, {
       cwd: opts.cwd,
       env: opts.env ? { ...process.env, ...opts.env } : process.env,
-      stdio: ["pipe", "pipe", "pipe"],
+      stdio: opts.terminal === true ? "inherit" : ["pipe", "pipe", "pipe"],
     });
     const out: Buffer[] = [];
     const err: Buffer[] = [];
@@ -39,7 +41,7 @@ export const spawnRunner: Runner = (argv, opts = {}) =>
       timer = setTimeout(() => { timedOut = true; stop(); }, opts.timeoutMs);
     }
     let done = false;
-    child.stdout.on("data", (d: Buffer) => {
+    child.stdout?.on("data", (d: Buffer) => {
       out.push(d);
       if (done || opts.doneWhen === undefined) return;
       if (!opts.doneWhen(stdout())) return;
@@ -51,8 +53,8 @@ export const spawnRunner: Runner = (argv, opts = {}) =>
         stop();
       }, DONE_GRACE_MS);
     });
-    child.stderr.on("data", (d: Buffer) => err.push(d));
-    child.stdin.on("error", () => {}); // the child may exit before reading its input
+    child.stderr?.on("data", (d: Buffer) => err.push(d));
+    child.stdin?.on("error", () => {}); // the child may exit before reading its input
     child.on("error", (e) => {
       clearTimeout(timer); clearTimeout(grace);
       settled = true;
@@ -70,8 +72,9 @@ export const spawnRunner: Runner = (argv, opts = {}) =>
         resolve({ code: code ?? 1, stdout: stdout(), stderr: text });
       }
     });
-    if (opts.input !== undefined) child.stdin.end(opts.input);
-    else child.stdin.end();
+    if (opts.terminal === true) return;
+    if (opts.input !== undefined) child.stdin!.end(opts.input);
+    else child.stdin!.end();
   });
 
 export type Detacher = (argv: string[], opts?: { env?: Record<string, string> }) => Promise<void>;

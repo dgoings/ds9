@@ -24,6 +24,8 @@ export interface Io {
   runner?: Runner;
   // True when stdout is a terminal, which is when pair colors its QR.
   isTTY?: boolean;
+  // True when stdin and stdout are both a terminal, which ds9 claude login needs to sign in.
+  terminal?: boolean;
   // For ds9 sweep install and uninstall; the user's home folder, user id, `bin/ds9` of this checkout and platform unless given.
   home?: string; uid?: number; program?: string; platform?: string;
   // For ds9 setup: where it asks, when stdin is a terminal. Absent, setup only reports.
@@ -139,6 +141,7 @@ if (import.meta.main) {
     stdoutBytes: d => { process.stdout.write(d); },
     stderr: s => { process.stderr.write(s); },
     isTTY: process.stdout.isTTY === true,
+    terminal: process.stdin.isTTY === true && process.stdout.isTTY === true,
     cwd: process.cwd(),
     env: process.env,
   };

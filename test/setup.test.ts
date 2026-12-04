@@ -4,7 +4,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ProcOptions, Runner } from "../src/proc.ts";
-import { setup, SetupInterrupted, TAILNET_POLICY, type Prompter, type SetupDeps, type SetupOptions } from "../src/cli/setup.ts";
+import { setup, SetupInterrupted, TAILNET_POLICY, type Prompter, type SetupDeps, type SetupOptions, type StepReport } from "../src/cli/setup.ts";
 import { main } from "../src/cli/main.ts";
 
 // A laptop, as the runner sees it. Each answer reads this state, so a check after a fix sees the fix.
@@ -21,6 +21,8 @@ interface World {
   sbxVersion: string;
   // What sbx says when storing a secret fails. Undefined: it succeeds.
   secretSetFails?: string;
+  // Whether the user finishes a Claude sign-in that setup starts.
+  loginSigns: boolean;
 }
 const DOCKER_TOKEN = "dckr_pat_abcdef0123456789";
 const CLAUDE_TOKEN = "sk-ant-oat01-secretsecretsecret";
@@ -37,8 +39,9 @@ let printed: string;
 // Each test changes what it needs. Everything in place, unless a test says otherwise.
 const fullWorld = (): World => ({
   sbx: true, signedIn: true, buildx: true, gitName: "Ann Example", gitEmail: "ann@example.com", gh: true, ghAuth: true,
-  keychain: new Map([["ds9-docker-username", "ann"], ["ds9-docker-pat", DOCKER_TOKEN], ["ds9-claude-token", CLAUDE_TOKEN]]),
-  tailscale: true, tailscaleUp: true, t3Answers: true, accounts: new Map(), localGithub: true, cloudGithub: true, localClaude: false, cloudClaude: false, sbxVersion: "v0.55.0",
+  keychain: new Map([["ds9-docker-username", "ann"], ["ds9-docker-pat", DOCKER_TOKEN]]),
+  tailscale: true, tailscaleUp: true, t3Answers: true, accounts: new Map(), localGithub: true, cloudGithub: true, localClaude: true, cloudClaude: true, sbxVersion: "v0.55.0",
+  loginSigns: true,
 });
 
 const missing = (program: string): never => { throw new Error(`could not start ${program}: spawn ${program} ENOENT`); };
@@ -62,6 +65,16 @@ const runner: Runner = async (argv, opts) => {
         if (a.startsWith("--cloud")) world.cloudGithub = true; else world.localGithub = true;
         return ok("Secret stored\n");
       }
+      // The Claude sign-in runs ds9 claude login makes: the user signs in unless the world says they don't.
+      if (args[0] === "run" && args[1] === "claude") {
+        if (world.loginSigns) world.localClaude = true;
+        return ok();
+      }
+      if (a === "--cloud secret set anthropic --oauth") {
+        if (world.loginSigns) world.cloudClaude = true;
+        return ok();
+      }
+      if (args[0] === "rm" && args[1] === "--force") return ok();
       if (a === "diagnose --format json") {
         return ok(JSON.stringify({ checks: [{ id: "daemon", status: "pass" }, { id: "authentication", status: world.signedIn ? "pass" : "fail", message: world.signedIn ? "authenticated" : "not authenticated" }] }));
       }
@@ -169,7 +182,7 @@ test("a re-run with nothing missing only reports and changes nothing", async () 
 
 test("--check reports what is missing, asks nothing and changes nothing", async () => {
   world.signedIn = false;
-  world.keychain.delete("ds9-claude-token");
+  world.localClaude = false;
   const prompt = new Answers([]);
   const report = await run(prompt, { check: true });
   assert.equal(report.ok, false);
@@ -178,12 +191,14 @@ test("--check reports what is missing, asks nothing and changes nothing", async 
   assert.equal(existsSync(skillDir()), false);
   const state = (id: string) => report.steps.find(s => s.id === id)?.state;
   assert.equal(state("sbx-login"), "missing");
-  assert.equal(state("claude-token"), "missing");
+  assert.equal(state("claude-signin"), "missing");
   assert.equal(state("skill"), "missing");
   assert.equal(state("docker-token"), "ok");
   assert.match(printed, /sbx login/);
-  assert.match(printed, /claude setup-token/);
+  assert.match(printed, /ds9 claude login/);
+  assert.doesNotMatch(printed, /setup-token/);
   assert.equal(ran("sbx", "login"), false);
+  assert.equal(ran("sbx", "run"), false);
 });
 
 test("with no terminal to ask in, setup asks nothing, changes nothing and reports what is missing", async () => {
@@ -245,12 +260,12 @@ test("sbx not signed in: setup tells the user to run sbx login, waits, then chec
 
 test("a step the user skips stays missing and setup goes on to the next", async () => {
   world.signedIn = false;
-  world.keychain.delete("ds9-claude-token");
+  world.localClaude = false;
   const prompt = new Answers(["", ""]);
   const report = await run(prompt);
   assert.equal(report.ok, false);
   assert.equal(report.steps.find(s => s.id === "sbx-login")?.state, "missing");
-  assert.equal(report.steps.find(s => s.id === "claude-token")?.state, "missing");
+  assert.equal(report.steps.find(s => s.id === "claude-signin")?.state, "missing");
   assert.match(printed, /Missing: .*sbx/);
 });
 
@@ -300,87 +315,162 @@ test("a replace keeps the account the item was made with, so it updates that ite
 });
 
 test("a failed keychain write prints only the redacted message, never the value", async () => {
-  world.keychain.delete("ds9-claude-token");
+  world.keychain.delete("ds9-docker-pat");
   const failing: Runner = async (argv, opts) => {
-    if (argv[0] === "security" && argv[1] === "-i") { calls.push({ argv }); return { code: 1, stdout: "", stderr: `could not add ${CLAUDE_TOKEN}` }; }
+    if (argv[0] === "security" && argv[1] === "-i") { calls.push({ argv }); return { code: 1, stdout: "", stderr: `could not add ${DOCKER_TOKEN}` }; }
     return runner(argv, opts);
   };
-  const report = await run(new Answers([CLAUDE_TOKEN]), {}, { runner: failing });
-  assert.equal(printed.includes(CLAUDE_TOKEN), false);
-  assert.match(printed, /security exited 1 storing ds9-claude-token: could not add <redacted>/);
-  assert.equal(report.steps.find(s => s.id === "claude-token")?.state, "missing");
+  const report = await run(new Answers(["n", DOCKER_TOKEN]), {}, { runner: failing });
+  assert.equal(printed.includes(DOCKER_TOKEN), false);
+  assert.match(printed, /security exited 1 storing ds9-docker-pat: could not add <redacted>/);
+  assert.equal(report.steps.find(s => s.id === "docker-token")?.state, "missing");
 });
 
-test("the Claude token: setup says to run claude setup-token, reads it without echo and stores ds9-claude-token", async () => {
-  world.keychain.delete("ds9-claude-token");
-  const prompt = new Answers([CLAUDE_TOKEN]);
+// The Claude sign-in: sbx's own, on the laptop and in the cloud. Setup asks for them, never for a token.
+const claudeStep = (r: { steps: StepReport[] }) => r.steps.find(s => s.id === "claude-signin")!;
+const logins = () => calls.filter(c => c.argv[0] === "sbx" && (c.argv[1] === "run" || c.argv.join(" ") === "sbx --cloud secret set anthropic --oauth"));
+
+test("the Claude sign-in: with sbx's sign-in on both sides the step is in place, and nothing is asked", async () => {
+  const prompt = new Answers([]);
   const report = await run(prompt);
-  assert.equal(report.steps.find(s => s.id === "claude-token")?.state, "ok");
-  assert.deepEqual(prompt.asked.map(q => q.secret), [true]);
-  assert.equal(world.keychain.get("ds9-claude-token"), CLAUDE_TOKEN);
-  assert.match(printed, /claude setup-token/);
-  assert.equal(printed.includes(CLAUDE_TOKEN), false);
-  assert.equal(ran("claude"), false);
+  const step = claudeStep(report);
+  assert.deepEqual([step.title, step.state, step.detail], ["Claude sign-in", "ok", "sbx has a Claude sign-in on the laptop and in the cloud"]);
+  assert.deepEqual(prompt.asked, []);
+  assert.deepEqual(logins(), []);
 });
 
-// sbx's stored Claude sign-ins stand in for the token: DS9 passes no token where sbx has one.
-test("the Claude token: with sbx's sign-in on both sides no token is needed, and on one side the step is a note", async () => {
-  world.keychain.delete("ds9-claude-token");
-  world.localClaude = true; world.cloudClaude = true;
-  let report = await run(new Answers([]));
-  let step = report.steps.find(s => s.id === "claude-token")!;
-  assert.deepEqual([step.state, step.detail], ["ok", "not needed: sbx has a stored Claude sign-in on the laptop and in the cloud"]);
+test("the Claude sign-in: a missing side asks, runs ds9 claude login's sign-in for it, and checks again", async () => {
+  world.localClaude = false;
+  let paused = 0;
+  const prompt = new Answers(["y"]);
+  const report = await run(Object.assign(prompt, { pause: () => { paused += 1; } }));
+  assert.match(prompt.asked[0]!.question, /Sign in to Claude on the laptop now\? \[Y\/n\] /);
+  assert.equal(claudeStep(report).state, "ok");
   assert.equal(report.ok, true);
+  const run1 = logins();
+  assert.equal(run1.length, 1);
+  assert.deepEqual(run1[0]!.argv.slice(0, 4), ["sbx", "run", "claude", "--name"]);
+  assert.deepEqual(run1[0]!.opts, { terminal: true });
+  const name = run1[0]!.argv[4]!;
+  assert.match(name, /^ds9-login-[0-9a-f]{8}$/);
+  // The throwaway sandbox is removed by its name, and setup let go of the terminal while Claude had it.
+  assert.ok(ran("sbx", "rm", "--force", name));
+  assert.equal(paused, 1);
+  assert.match(printed, /ds9 claude login/);
+  assert.match(printed, /\/login/);
+});
 
+test("the Claude sign-in: the cloud side runs sbx's cloud sign-in, and both sides are asked for in turn", async () => {
   world.cloudClaude = false;
-  printed = "";
-  report = await run(new Answers([]));
-  step = report.steps.find(s => s.id === "claude-token")!;
-  assert.equal(step.state, "note");
-  assert.equal(step.detail, "laptop sandboxes use sbx's stored Claude sign-in; cloud runs still need the token");
-  assert.match(step.fix!, /sbx --cloud secret set anthropic --oauth/);
-  assert.match(step.fix!, /claude setup-token/);
-  assert.equal(report.ok, true);
-  assert.deepEqual(writes(), []);
+  let report = await run(new Answers([""]));
+  assert.deepEqual(logins().map(c => c.argv.join(" ")), ["sbx --cloud secret set anthropic --oauth"]);
+  assert.equal(claudeStep(report).state, "ok");
 
-  world.localClaude = false; world.cloudClaude = true;
-  report = await run(new Answers([]));
-  step = report.steps.find(s => s.id === "claude-token")!;
-  assert.deepEqual([step.state, step.detail], ["note", "cloud sandboxes use sbx's Claude sign-in; laptop runs still need the token"]);
-
-  // Listings that fail count as no sign-in.
-  world.localClaude = undefined; world.cloudClaude = undefined;
-  report = await run(new Answers([""]));
-  assert.equal(report.steps.find(s => s.id === "claude-token")?.state, "missing");
+  world.localClaude = false; world.cloudClaude = false;
+  calls = [];
+  const prompt = new Answers(["y", "y"]);
+  report = await run(prompt);
+  assert.deepEqual(prompt.asked.map(q => q.question), ["Sign in to Claude on the laptop now? [Y/n] ", "Sign in to Claude in the cloud now? [Y/n] "]);
+  assert.equal(logins().length, 2);
+  assert.equal(claudeStep(report).state, "ok");
 });
-test("the Claude token: with a token, sbx's sign-ins are not asked about", async () => {
-  await run(new Answers([]));
-  assert.equal(ran("sbx", "secret", "ls", "--service", "anthropic"), false);
-  assert.equal(ran("sbx", "--cloud", "secret", "ls", "--service", "anthropic"), false);
+
+test("the Claude sign-in: a no runs nothing, and a sign-in the user doesn't finish leaves the step missing", async () => {
+  world.localClaude = false;
+  let report = await run(new Answers(["n"]));
+  assert.deepEqual(logins(), []);
+  assert.equal(claudeStep(report).state, "missing");
+  assert.equal(report.ok, false);
+
+  world.loginSigns = false;
+  report = await run(new Answers(["y"]));
+  assert.equal(logins().length, 1);
+  assert.equal(claudeStep(report).state, "missing");
+  assert.match(printed, /sbx has no Claude sign-in on the laptop/);
+});
+
+test("the Claude sign-in: missing, it names ds9 claude login for each side, and --check runs nothing", async () => {
+  world.localClaude = false; world.cloudClaude = false;
+  const report = await run(new Answers([]), { check: true });
+  const step = claudeStep(report);
+  assert.equal(step.state, "missing");
+  assert.match(step.detail, /sbx has no Claude sign-in on the laptop or in the cloud/);
+  assert.match(step.fix ?? "", /^ds9 claude login$/m);
+  assert.match(step.fix ?? "", /^ds9 claude login --cloud$/m);
+  assert.equal(report.next, "ds9 claude login");
+  assert.deepEqual(logins(), []);
+
+  world.localClaude = true;
+  const cloudOnly = await run(undefined);
+  assert.equal(cloudOnly.next, "ds9 claude login --cloud");
+  assert.deepEqual(logins(), []);
+});
+
+test("the Claude sign-in: a Claude token doesn't stand in for it, and is named as the fallback", async () => {
+  world.localClaude = false;
+  world.keychain.set("ds9-claude-token", CLAUDE_TOKEN);
+  let report = await run(new Answers([]), { check: true });
+  assert.equal(claudeStep(report).state, "missing");
+  assert.match(claudeStep(report).fix ?? "", /a fallback where sbx has no sign-in/);
+  assert.equal(printed.includes(CLAUDE_TOKEN), false);
+
+  world.keychain.delete("ds9-claude-token");
+  report = await run(undefined, { check: true }, { env: { USER: "ann", DS9_T3_CLI: t3cli, CLAUDE_CODE_OAUTH_TOKEN: CLAUDE_TOKEN } });
+  assert.equal(claudeStep(report).state, "missing");
+  assert.match(claudeStep(report).fix ?? "", /CLAUDE_CODE_OAUTH_TOKEN.*a fallback where sbx has no sign-in/);
+  assert.equal(printed.includes(CLAUDE_TOKEN), false);
+});
+
+test("the Claude sign-in: the cloud side waits for the Docker token, and the laptop side for sbx login", async () => {
+  world.cloudClaude = false;
+  world.keychain.delete("ds9-docker-username"); world.keychain.delete("ds9-docker-pat");
+  // The two answers are the Docker step's, left empty.
+  let prompt = new Answers(["", ""]);
+  let report = await run(prompt);
+  assert.equal(prompt.asked.length, 2);
+  assert.deepEqual(logins(), []);
+  assert.equal(claudeStep(report).state, "missing");
+  assert.match(claudeStep(report).fix ?? "", /Docker token/);
+
+  world = fullWorld();
+  world.signedIn = false; world.localClaude = false;
+  calls = [];
+  // The one answer is the sbx login step's wait.
+  prompt = new Answers([""]);
+  report = await run(prompt);
+  assert.equal(prompt.asked.length, 1);
+  assert.deepEqual(logins(), []);
+  assert.match(claudeStep(report).fix ?? "", /sbx login/);
+});
+
+test("the Claude sign-in: a listing that fails counts as none", async () => {
+  world.localClaude = undefined;
+  const report = await run(undefined);
+  assert.equal(claudeStep(report).state, "missing");
+  assert.match(claudeStep(report).detail, /couldn't list/);
 });
 
 test("an empty answer stores nothing and leaves the step missing", async () => {
-  world.keychain.delete("ds9-claude-token");
-  const report = await run(new Answers([""]));
+  world.keychain.delete("ds9-docker-pat");
+  const report = await run(new Answers(["n", ""]));
   assert.deepEqual(writes(), []);
-  assert.equal(report.steps.find(s => s.id === "claude-token")?.state, "missing");
+  assert.equal(report.steps.find(s => s.id === "docker-token")?.state, "missing");
 });
 
 test("a value with a quote or a space is refused, and never printed", async () => {
-  world.keychain.delete("ds9-claude-token");
-  const bad = "sk-ant \"oops\"";
-  const report = await run(new Answers([bad]));
+  world.keychain.delete("ds9-docker-pat");
+  const bad = "dckr \"oops\"";
+  const report = await run(new Answers(["n", bad]));
   assert.deepEqual(writes(), []);
-  assert.equal(report.steps.find(s => s.id === "claude-token")?.state, "missing");
+  assert.equal(report.steps.find(s => s.id === "docker-token")?.state, "missing");
   assert.equal(printed.includes(bad), false);
   assert.match(printed, /can't store/);
 });
 
 test("environment variables count in place of the keychain items", async () => {
   world.keychain.clear();
-  const report = await run(undefined, {}, { env: { DS9_T3_CLI: t3cli, DS9_DOCKER_USERNAME: "ann", DS9_DOCKER_TOKEN: "x", CLAUDE_CODE_OAUTH_TOKEN: "y" } });
+  const report = await run(undefined, {}, { env: { DS9_T3_CLI: t3cli, DS9_DOCKER_USERNAME: "ann", DS9_DOCKER_TOKEN: "x" } });
   assert.equal(report.steps.find(s => s.id === "docker-token")?.state, "ok");
-  assert.equal(report.steps.find(s => s.id === "claude-token")?.state, "ok");
 });
 
 test("an older copy of the skill that DS9 installed is updated without asking", async () => {
@@ -526,7 +616,7 @@ test("--t3 with no T3 CLI says where DS9 looks for it", async () => {
 });
 
 test("ds9 setup --check --json prints the report and exits 1 when something is missing", async () => {
-  world.keychain.delete("ds9-claude-token");
+  world.localClaude = false;
   const out: string[] = [];
   const code = await main(["setup", "--check", "--json"], {
     stdout: s => out.push(s), stderr: () => {}, cwd: dir, env: { USER: "ann", DS9_T3_CLI: t3cli }, runner, home, platform: "darwin",
@@ -534,19 +624,19 @@ test("ds9 setup --check --json prints the report and exits 1 when something is m
   assert.equal(code, 1);
   const report = JSON.parse(out.join(""));
   assert.equal(report.ok, false);
-  assert.equal(report.steps.find((s: { id: string }) => s.id === "claude-token").state, "missing");
+  assert.equal(report.steps.find((s: { id: string }) => s.id === "claude-signin").state, "missing");
   assert.equal(typeof report.next, "string");
   assert.deepEqual(writes(), []);
 });
 
 test("ds9 setup with no terminal asks nothing and exits 1 when something is missing", async () => {
-  world.keychain.delete("ds9-claude-token");
+  world.localClaude = false;
   const out: string[] = [];
   const code = await main(["setup"], {
     stdout: s => out.push(s), stderr: () => {}, cwd: dir, env: { USER: "ann", DS9_T3_CLI: t3cli }, runner, home, platform: "darwin",
   });
   assert.equal(code, 1);
-  assert.match(out.join(""), /Missing: .*Claude token/);
+  assert.match(out.join(""), /Missing: .*Claude sign-in/);
   assert.deepEqual(writes(), []);
 });
 
@@ -563,7 +653,7 @@ test("the policy setup prints is the one docs/setup.md gives", () => {
 });
 
 test("Ctrl-C at a prompt stops ds9 setup with exit 130 and one line, and the prompter is closed", async () => {
-  world.keychain.delete("ds9-claude-token");
+  world.keychain.delete("ds9-docker-pat");
   let closed = false;
   const prompt: Prompter = {
     line: () => Promise.reject(new SetupInterrupted()),

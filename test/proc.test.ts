@@ -92,3 +92,14 @@ test("spawnDetached starts a command that outlives the call, and a missing progr
     await assert.rejects(spawnDetached(["ds9-no-such-program", "x"]), (e: Ds9Error) => e.step === "spawn" && /could not start ds9-no-such-program/.test(e.message));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test("with terminal, the command gets this process's stdin, stdout and stderr, and nothing is captured", async () => {
+  // Run in a child, so what the command writes lands in that child's stdout and stderr, which this test reads.
+  const proc = new URL("../src/proc.ts", import.meta.url).href;
+  const script = `import { spawnRunner } from ${JSON.stringify(proc)};
+const r = await spawnRunner(["sh", "-c", "read x; echo got-$x; echo err >&2; exit 3"], { terminal: true });
+process.stdout.write(JSON.stringify(r) + "\\n");`;
+  const r = await spawnRunner([process.execPath, "--input-type=module", "-e", script], { input: "typed\n" });
+  assert.equal(r.stdout, 'got-typed\n{"code":3,"stdout":"","stderr":""}\n');
+  assert.equal(r.stderr, "err\n");
+});

@@ -42,8 +42,8 @@ export const SERVER_HAS_TOKEN = `${PORT_FNS}; [ -n "$(inodes "$1")" ] || exit 2;
 // "$1" is the port. Stops the process listening on it, and waits up to 10 seconds for the port to be free.
 export const SERVER_STOP = `${PORT_FNS}; p=$(pids "$1"); [ -n "$(inodes "$1")" ] || exit 0; [ -n "$p" ] || { echo "no process found on port $1" >&2; exit 1; }; kill $p; for i in $(seq 1 50); do [ -n "$(inodes "$1")" ] || exit 0; sleep 0.2; done; kill -9 $p 2>/dev/null; sleep 0.5; [ -z "$(inodes "$1")" ] || { echo "port $1 is still held" >&2; exit 1; }`;
 const NO_TOKEN = (name: string): string =>
-  `T3 threads in ${name} can't sign in to Claude: there is no Claude token on this laptop, and sbx has no stored Claude sign-in (see ${usageDoc("the-claude-token")}). `
-  + `Store one, then run ds9 stop ${name} and ds9 start ${name}`;
+  `T3 threads in ${name} can't sign in to Claude: sbx has no stored Claude sign-in on this laptop, and there is no Claude token (see ${usageDoc("the-claude-sign-in")}). `
+  + `Sign in: ds9 claude login, then run ds9 stop ${name} and ds9 start ${name}`;
 const WITHOUT_TOKEN = (name: string): string =>
   `T3 threads in ${name} can't sign in to Claude: its T3 server runs without the Claude token, as after a restart DS9 didn't do. `
   + `Run ds9 stop ${name}, then ds9 start ${name}`;
@@ -51,7 +51,7 @@ const NOT_OURS = (name: string): string =>
   `T3 threads in ${name} can't sign in to Claude: the T3 server DS9 started with the Claude token did not get the port (another server took the port first). `
   + `Run ds9 stop ${name}, then ds9 start ${name}`;
 const NO_SIGN_IN = "T3 threads in this sandbox can't sign in to Claude: the Docker cloud account has no Claude sign-in from sbx or DS9. "
-  + "Sign sbx in to Claude in the cloud (sbx --cloud secret set anthropic --oauth), or run ds9 claude store; cloud sandboxes made after that can sign in";
+  + "Sign in: ds9 claude login --cloud; cloud sandboxes made after that can sign in";
 const LIST_LIMIT_MS = 30_000;
 const ANSWER_WAIT_MS = 30_000;
 const ANSWER_EVERY_MS = 500;
@@ -257,7 +257,7 @@ export function t3Layer(deps: {
     let token: string | undefined;
     try { token = await deps.claudeToken!(); } catch { token = undefined; }
     if (token === undefined || token === "") {
-      warn(`the T3 server runs without the Claude token, and DS9 can't read the Claude token on this laptop, so T3 threads can't sign in to Claude (see ${usageDoc("the-claude-token")}). Store it, then: ${fix.charAt(0).toLowerCase()}${fix.slice(1)}`);
+      warn(`the T3 server runs without the Claude token, sbx has no stored Claude sign-in on this laptop, and DS9 can't read the Claude token on this laptop, so T3 threads can't sign in to Claude (see ${usageDoc("the-claude-sign-in")}). Sign in: ds9 claude login, then ${fix.charAt(0).toLowerCase()}${fix.slice(1)}`);
       return [];
     }
     let running: boolean | undefined;

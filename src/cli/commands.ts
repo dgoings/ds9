@@ -22,6 +22,7 @@ import { CLAUDE_SECRET, SBX_CLAUDE_SECRET, hasSbxSignIn } from "../signin.ts";
 import { claudeToken } from "./credentials.ts";
 import { ds9Version } from "./version.ts";
 import { setup as runSetup, SetupInterrupted } from "./setup.ts";
+import { claudeLogin, loginFix, place } from "./login.ts";
 import type { Io } from "./main.ts";
 import { boxTable, entryList, errorJson, lineBreak, moved, refusedLine, removed, runTable, stoppedLine, sweepJobText, sweepText, TRUNCATED, warningLine } from "./output.ts";
 
@@ -366,8 +367,13 @@ const net: Command = {
 };
 
 export const PROMPT_AFTER = 'ds9 agent <box> [flags] -- "<prompt>"';
-const GET_TOKEN = "Run `claude setup-token`, then set CLAUDE_CODE_OAUTH_TOKEN or store it in the keychain item ds9-claude-token";
-const NO_TOKEN = `no Claude token. ${GET_TOKEN}`;
+// How to get the Claude sign-in an agent run lacked. A cloud sandbox gets sbx's cloud sign-in when it is made.
+const SIGN_IN = (w: Where): string => w === "cloud"
+  ? "Sign in: ds9 claude login --cloud, then make the sandbox again: a cloud sandbox gets sbx's sign-in when it is made"
+  : "Sign in: ds9 claude login";
+// ds9 claude store stores the token, the fallback for sbx's own sign-in.
+const NO_TOKEN = "no Claude token: ds9 claude store stores the one in CLAUDE_CODE_OAUTH_TOKEN or the keychain item ds9-claude-token. "
+  + "Cloud sandboxes can use sbx's own Claude sign-in instead: ds9 claude login --cloud";
 const USES_SBX = "this run uses sbx's stored Claude sign-in";
 // Flags only the form that starts a run takes.
 const STARTING = ["model", "effort", "resume", "permission-mode", "cwd", "ttl", "detach"] as const;
@@ -500,7 +506,7 @@ const agent: Command = {
       const before = detach ? [] : await watch.read();
       let run: AgentRun;
       try { run = await b.agent({ ...options, ...(token === undefined ? {} : { token }) }); } catch (e) {
-        if (e instanceof NoClaudeToken) throw new Ds9Error("agent", `${e.message}. ${GET_TOKEN}`);
+        if (e instanceof NoClaudeToken) throw new Ds9Error("agent", `${e.message}. ${SIGN_IN(b.info.where)}`);
         throw e;
       }
       if (run.signIn === "sbx" && !flag(p.values, "json")) p.io.stderr(`ds9: ${USES_SBX}\n`);
@@ -843,14 +849,16 @@ const notDs9 = (others: string[]): string => others.length === 0 ? ""
 // What laptop sandboxes sign in to Claude with.
 function laptopLine(l: { way: "sbx" | "environment"; names: string[]; error?: string }): string {
   if (l.way === "sbx") return `Laptop: sandboxes use sbx's stored Claude sign-in (${l.names.join(", ")}). DS9 passes them no token.`;
-  return `Laptop: agent runs and T3 threads get the token. ${l.error === undefined ? "sbx has no stored Claude sign-in." : `DS9 couldn't check sbx for a stored Claude sign-in (${l.error}).`}`;
+  return `Laptop: agent runs and T3 threads get the token. ${l.error === undefined ? "sbx has no stored Claude sign-in: ds9 claude login signs it in." : `DS9 couldn't check sbx for a stored Claude sign-in (${l.error}).`}`;
 }
 const claude: Command = {
-  options: json,
+  options: { ...json, ...cloud },
   plan: p => {
     const [sub, ...extra] = p.positionals;
-    if (sub !== "store" && sub !== "status" && sub !== "rm") throw new UsageError("give a claude command: ds9 claude store|status|rm");
+    if (sub !== "login" && sub !== "store" && sub !== "status" && sub !== "rm") throw new UsageError("give a claude command: ds9 claude login|store|status|rm");
     if (extra.length > 0) throw new UsageError(`claude ${sub} takes no arguments`);
+    if (sub === "login") return loginJob(p);
+    if (flag(p.values, "cloud")) throw new UsageError(`claude ${sub} takes no --cloud`);
     const signIns = (ds9: Ds9) => {
       if (ds9.claude === undefined) throw new Ds9Error("claude", "this entry can't store a Claude sign-in");
       return ds9.claude;
@@ -893,6 +901,28 @@ const claude: Command = {
     };
   },
 };
+
+// ds9 claude login [--cloud]: sbx's own Claude sign-in on that side (src/cli/login.ts). It asks the user to sign in, so
+// it needs a terminal and takes no --json; a side that already has one needs neither.
+function loginJob(p: Parsed): Standalone {
+  if (flag(p.values, "json")) throw new UsageError("claude login asks you to sign in: run it in a terminal, without --json");
+  const side = flag(p.values, "cloud");
+  return {
+    standalone: async () => {
+      const r = await claudeLogin({ runner: p.io.runner ?? spawnRunner, out: p.io.stdout, terminal: p.io.terminal === true }, side);
+      if (r.state === "already") { p.io.stdout(`sbx already has a Claude sign-in ${place(side)}. Nothing to do.\n`); return 0; }
+      if (r.state === "no-terminal") throw new UsageError("claude login asks you to sign in: run it in a terminal");
+      if (r.state === "signed-in") {
+        p.io.stdout(`sbx has a Claude sign-in ${place(side)} now. ${side ? "Cloud sandboxes DS9 makes from now on use it." : "Laptop sandboxes use it."}\n`);
+        return 0;
+      }
+      const again = side ? `Run ${loginFix(true)} again and finish the sign-in in the browser.`
+        : `Run ${loginFix(false)} again: in Claude, type /login, open the link it prints, and paste the code back.`;
+      if (r.interrupted) throw new Ds9Error("interrupted", `interrupted: sbx has no Claude sign-in ${place(side)}. ${again}`);
+      throw new Ds9Error("claude", `sbx has no Claude sign-in ${place(side)} (${r.why}). ${again}`);
+    },
+  };
+}
 
 // ds9 setup: checks the laptop and, in a terminal, walks through what is missing. With --check, --json or no terminal
 // it only reports. Exits 1 while something is missing.

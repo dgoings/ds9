@@ -760,9 +760,15 @@ test("no token and no sbx sign-in is an error that says how to get one", async (
   const runner = new FakeRunner([[["security"], { code: 44 }]]);
   t.ds9.agentFails = new NoClaudeToken(", and sbx has no stored Claude sign-in on this laptop");
   assert.equal(await main(["agent", "ds9-a", "go"], { ...t, runner: runner.run, env: {} }), 1);
-  assert.equal(t.err, "ds9 agent: no Claude token, and sbx has no stored Claude sign-in on this laptop. Run `claude setup-token`, then set CLAUDE_CODE_OAUTH_TOKEN or store it in the keychain item ds9-claude-token\n");
+  assert.equal(t.err, "ds9 agent: no Claude token, and sbx has no stored Claude sign-in on this laptop. Sign in: ds9 claude login\n");
   // The library was asked with no token: it decides whether sbx's sign-in is there.
   assert.deepEqual(t.ds9.agents, [{ prompt: "go" }]);
+});
+test("in the cloud, no token and no sbx sign-in attached says to sign in in the cloud and make the sandbox again", async () => {
+  const runner = new FakeRunner([[["security"], { code: 44 }]]);
+  t.ds9.agentFails = new NoClaudeToken(", and ds9-a has no Claude sign-in from sbx attached");
+  assert.equal(await main(["agent", "ds9-a", "go", "--cloud"], { ...t, runner: runner.run, env: {} }), 1);
+  assert.equal(t.err, "ds9 agent: no Claude token, and ds9-a has no Claude sign-in from sbx attached. Sign in: ds9 claude login --cloud, then make the sandbox again: a cloud sandbox gets sbx's sign-in when it is made\n");
 });
 test("with no token, a run that uses sbx's stored Claude sign-in goes ahead and says so", async () => {
   const runner = new FakeRunner([[["security"], { code: 44 }]]);
@@ -1518,6 +1524,8 @@ test("claude store with no token fails, and an API failure has no token in it", 
   none.io.platform = "linux";
   assert.equal(await main(["claude", "store", "--json"], { ...none.io, env: {} }), 1);
   assert.match(none.out(), /no Claude token/);
+  assert.match(none.out(), /ds9 claude login --cloud/);
+  assert.doesNotMatch(none.out(), /setup-token/);
 
   const c = claudeIo();
   c.api.fail.saveSecret = new Error(`rejected ${CLAUDE_TOKEN}`);
@@ -1565,7 +1573,7 @@ test("claude status says laptop sandboxes use sbx's stored Claude sign-in, by na
   assert.deepEqual(JSON.parse(d.out()).laptop, { way: "environment", sbxSignIn: false, names: [], error: "daemon not running" });
   const e = claudeIo();
   assert.equal(await main(["claude", "status"], e.io), 0);
-  assert.match(e.out(), /^Laptop: agent runs and T3 threads get the token\. sbx has no stored Claude sign-in\.\n/m);
+  assert.match(e.out(), /^Laptop: agent runs and T3 threads get the token\. sbx has no stored Claude sign-in: ds9 claude login signs it in\.\n/m);
   for (const x of [c, d, e]) rmSync(x.home, { recursive: true, force: true });
 });
 
@@ -1598,7 +1606,7 @@ test("claude without a known subcommand is a usage error", async () => {
   rmSync(c.home, { recursive: true, force: true });
 });
 
-test("the usage names ds9 claude", () => { assert.match(USAGE, /\n {2}ds9 claude store\|status\|rm\n/); });
+test("the usage names ds9 claude", () => { assert.match(USAGE, /\n {2}ds9 claude login \[--cloud\]\n {2}ds9 claude store\|status\|rm\n/); });
 
 // ds9 thread: a T3 thread in the sandbox, through the sandbox's own T3 CLI.
 const threadShown = { thread: { threadId: "mcp:t1", title: "Fix", status: "running", link: "https://app.t3.codes/threads/e1/mcp%3At1" }, messages: [{ role: "user", text: "p" }], error: null };
