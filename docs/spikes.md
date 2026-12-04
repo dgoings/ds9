@@ -4593,16 +4593,25 @@ labels and the image were printed.
   bundled kit inline, as `kits.launch` sends it, plus `agent`) was accepted
   and ran. `core.agent` read `codex`. `ds9 agent` ran Codex in it. Moved to the laptop, `sbx ls --json` said `codex`, and
   the move template's flavor was `codex-docker`.
+- **A `shell` arrival signs no agent in.** Sandboxes `ds9-spike-cx2o`
+  (Codex) and `-p` (Claude), made in the cloud by DS9 at `main` 4aa2c93
+  (`kits.launch`, so no `core.agent`), moved to the laptop. `sbx ls` said
+  `shell` for both, though the move template's flavor was `codex-docker` and
+  `claude-code-docker`. With DS9's own record of the agent written in (a
+  first fix, since dropped), `ds9 agent` ran each agent: Codex got
+  `401 Unauthorized` from `chatgpt.com`, and Claude said `Invalid API key`.
+  `sbx` signs an agent in by its own record of the sandbox's agent, which
+  nothing can set after the move. So the same was true before Codex 2, when
+  DS9 read `shell` as Claude. (C7's Claude ran in a `shell` arrival with
+  DS9's old token in the environment. DS9 now uses only `sbx`'s sign-ins.)
 - **Decision.** A cloud create with a kit inline sends the agent that way,
   beside the `ds9-agent` label (not a registry-image create, which has no
   kit, and was not tried). The cloud listing reads the label, else
-  `core.agent`. For a cloud sandbox with no `core.agent` (an older DS9's, or
-  a registry image), a move to the laptop first writes DS9's own record of
-  the agent into it, `/home/agent/.ds9/agent`; the laptop listing reads it
-  when `sbx` says `shell`, and the cloud listing does for a running one. A
-  record that can't be written stops the move before anything is removed. A
-  move whose arrival still reads another agent than its source stops the
-  arrival and keeps the source.
+  `core.agent`. A cloud sandbox with no `core.agent` (an older DS9's, or a
+  registry image) is not moved to the laptop: the move is refused before
+  anything changes, and the cloud copy, where its agent runs, stays. A move
+  whose arrival still reads another agent than its source stops the arrival
+  and keeps the source.
 - **Sign-ins on arrival.** The account holds `ds9-claude` as well as
   `docker-sbx:anthropic` and `docker-sbx:openai`. The live Codex moves check
   that the cloud arrival has no Claude sign-in `sbx` didn't store attached

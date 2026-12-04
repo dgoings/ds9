@@ -7,7 +7,7 @@ import { Ds9Error } from "../errors.ts";
 import type { Runner } from "../proc.ts";
 import type { Backend, BoxInfo, Rules, Where } from "../types.ts";
 import { isService } from "../runs.ts";
-import { AGENT_RECORD, agentOf } from "../agents.ts";
+import { AGENT, agentOf } from "../agents.ts";
 import { parseDuration } from "../units.ts";
 import { CARRY, pack, settle, transcripts } from "./carry.ts";
 import { movedTemplates, removeTemplate, sandboxOf } from "./templates.ts";
@@ -83,6 +83,14 @@ export function makeMover(deps: {
       ? `${name} also exists ${at(to)} and is running. ${pick}`
       : `${name} also exists ${at(to)} (${far.status}), and ds9 can't tell that it is an older copy, so it is not removed. ${pick}`;
     if (twin !== undefined && !clearable(twin)) throw new Ds9Error("move", refusal(twin));
+    // 4b. No agent the cloud keeps. sbx carries the cloud's own record of the agent to the laptop. A cloud sandbox an
+    // older DS9 made has none, and would arrive as "shell", where sbx signs no agent in: Codex got 401, Claude "Invalid
+    // API key" (docs/spikes.md, "Codex 2: the agent across a move"). Its agent runs where it is.
+    const was = agentOf(box.info);
+    if (to === "local" && box.info.agentKept === false) {
+      const signIn = was === undefined ? "no agent signs in" : `${AGENT[was].title} can't sign in`;
+      throw new Ds9Error("move", `${name} can't move to the laptop: the cloud keeps no agent for it (an older DS9 made it), so sbx would bring it as "shell", where ${signIn}. Nothing was moved. Its agent runs where it is, in the cloud`);
+    }
 
     // 5. Runs. They are only noted: the move is what stops them.
     let interrupted: MoveReport["interrupted"] = [];
@@ -114,20 +122,6 @@ export function makeMover(deps: {
     // 8. Sessions.
     const before = await parts.transcripts(box);
     const packed = await parts.pack(box);
-
-    // 8b. The agent. sbx carries the agent the cloud keeps for a sandbox. A cloud sandbox an older DS9 made has none,
-    // and its arrival would read "shell", so DS9 writes its own record of the agent into it, which the laptop's listing
-    // reads. Before anything is removed: a record that can't be written stops the move.
-    const was = agentOf(box.info);
-    if (from === "cloud" && box.info.agentKept === false && was !== undefined) {
-      const write = ["sh", "-c", 'mkdir -p "$(dirname "$1")" && printf "%s\\n" "$2" > "$1"', "sh", AGENT_RECORD, was];
-      let why: string | undefined;
-      try {
-        const r = await here.exec(name, write, { timeoutMs: 60_000 });
-        if (r.exitCode !== 0) why = trim(r.stderr.trim() || `exit ${r.exitCode}`);
-      } catch (e) { why = trim(reason(e)); }
-      if (why !== undefined) throw new Ds9Error("move", `couldn't write DS9's record of ${name}'s agent (${was}) into it (${why}), so nothing was moved`);
-    }
 
     // 9. Clear the far side of the older copy step 4 found, listed again first: minutes have passed. From here on every
     // failure says it was removed.
@@ -269,8 +263,8 @@ export function makeMover(deps: {
       throw fail(`${name} was restricted and arrived open ${at(to)}. ${stopped}, and the copy ${at(from)} was not removed. ${again}`, { leftBehind: both });
     }
 
-    // The arrival runs the source's agent: the one sbx carried, or DS9's record (step 8b). One that reads another would
-    // be refused by ds9 agent and T3 threads, so it is stopped, and the source stays.
+    // The arrival runs the source's agent, which sbx carried. One that reads another would be refused by ds9 agent and
+    // T3 threads, and may have no sign-in, so it is stopped, and the source stays.
     if (was !== undefined && agentOf(info) !== was) {
       const said = info.agent ?? info.agentNamed ?? "";
       const stopped = await stopArrival();

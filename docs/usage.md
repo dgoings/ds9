@@ -821,11 +821,9 @@ ds9-clone-k3x9q   cloud  codex   running  restricted  3h
 
 AGENT is the agent the sandbox was made for (see `ds9 create`). A sandbox
 made before DS9 recorded one reads `claude`. A sandbox keeps its agent
-across a move (see `ds9 move`). `sbx` says `shell` of a laptop sandbox that
-came back from a cloud sandbox an older DS9 made. DS9 then reads its own
-record of the agent, which the move wrote into the sandbox
-(`/home/agent/.ds9/agent`). That read starts a stopped sandbox, as any
-command in it does. One with no such record shows `shell`. A record
+across a move (see `ds9 move`). A laptop sandbox that an older DS9 moved
+from a cloud sandbox an older DS9 made shows `shell`: `sbx` signs no agent
+in there. A record
 that names an agent this DS9 doesn't know shows that name; in `--json` that
 row has `agentNamed` in place of `agent`, and `ds9 agent` refuses it:
 `DS9 can't tell which agent <box> runs: its record says "<name>"`. A cloud
@@ -1089,15 +1087,23 @@ sandbox DS9 makes records its agent in the cloud's own field (the API's
 `agent`, beside the `ds9-agent` label), and `sbx` carries that field both
 ways: to the laptop, and back to the cloud for one that started on the
 laptop. A sandbox `sbx` moves to the cloud has no labels, so DS9 reads its
-agent from that field. A cloud sandbox an older DS9 made has no such field,
-and `sbx` gives its arrival on the laptop the agent `shell`. So before such a
-move DS9 writes the agent into the sandbox (`/home/agent/.ds9/agent`), and
-the laptop reads it from there. If it can't be written, nothing is moved.
-A registry-image base (`--base docker.io/…`) also has no such field, and
-moves the same way.
+agent from that field.
 
-An arrival whose agent still reads otherwise would be refused by `ds9 agent`
-and T3 threads. So the move stops it, keeps the source, and fails:
+A cloud sandbox an older DS9 made has no such field. `sbx` would bring it to
+the laptop with the agent `shell`, and `sbx` signs no agent in there: on
+2026-12-04 Codex got `401 Unauthorized` and Claude `Invalid API key`. So
+DS9 doesn't move it, and changes nothing:
+
+```
+ds9: ds9-demo can't move to the laptop: the cloud keeps no agent for it (an older DS9 made it), so sbx would bring it as "shell", where Codex can't sign in. Nothing was moved. Its agent runs where it is, in the cloud
+```
+
+A cloud sandbox from a registry-image base (`--base docker.io/…`) has no
+such field either, and stays in the cloud the same way.
+
+An arrival whose agent reads otherwise all the same would be refused by
+`ds9 agent` and T3 threads. So the move stops it, keeps the source, and
+fails:
 
 ```
 ds9: ds9-demo arrived on the laptop with "shell" as its agent, not claude, so ds9 agent and T3 threads would refuse it. The new copy was stopped, and the copy in the cloud was not removed. To try again: check with ds9 ls that the copy in the cloud is still there, then ds9 rm ds9-demo --force --local, and run the move again.

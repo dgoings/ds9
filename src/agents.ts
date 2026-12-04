@@ -29,17 +29,6 @@ export const agentShown = (info: { agent?: Agent; agentNamed?: string }): string
 export const unknownAgent = (info: { name: string; agentNamed?: string }): string =>
   `DS9 can't tell which agent ${info.name} runs: its record says ${JSON.stringify(info.agentNamed ?? "")}. Use a sandbox this DS9 made, or a newer DS9`;
 
-// DS9's own record of a sandbox's agent, in the sandbox. A move from the cloud writes it into a sandbox the cloud keeps
-// no agent for (an older DS9 made it), which sbx then gives the agent "shell". Listings read it only for "shell"
-// (docs/spikes.md, "Codex 2: the agent across a move").
-export const AGENT_RECORD = "/home/agent/.ds9/agent";
-export const SHELL = "shell";
-// The agent a record names, from `cat` of it; undefined for none or one DS9 doesn't know.
-export const recordedAgent = (r: { exitCode: number; stdout: string }): Agent | undefined => {
-  const named = r.stdout.trim();
-  return r.exitCode === 0 && isAgent(named) ? named : undefined;
-};
-
 // The command that makes sbx's sign-in for the agent on that side (src/cli/login.ts).
 export const loginCommand = (agent: Agent, cloud = false): string => `ds9 login ${agent}${cloud ? " --cloud" : ""}`;
 

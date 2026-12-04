@@ -14,8 +14,8 @@ export interface BoxInfo {
   // What the record names in place of an agent DS9 knows, such as a newer DS9's. agent is then left out, and the
   // sandbox runs no agent run (agentOf is undefined).
   agentNamed?: string;
-  // Cloud only: false when the cloud keeps no agent of its own for it (an older DS9 made it), so sbx can't carry its
-  // agent in a move. The move then carries DS9's record of it (AGENT_RECORD).
+  // Cloud only: false when the cloud keeps no agent of its own for it (an older DS9 made it). sbx would bring it to the
+  // laptop as "shell", where no agent signs in, so a move there is refused.
   agentKept?: false;
 }
 export interface SweepAction {
