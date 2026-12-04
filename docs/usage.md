@@ -232,8 +232,11 @@ the same sign-ins as `ds9 agent`: `sbx`'s first, then DS9's token.
 account has `docker-sbx:anthropic` has it attached, `--t3` or not. DS9 then
 attaches no `ds9-claude`. On the laptop, `sbx`'s stored sign-in reaches every
 sandbox. So DS9 gives the T3 server no token, and nothing warns that threads
-can't sign in. The rest of this section is the fallback, for a side where
-`sbx` has no sign-in.
+can't sign in. A laptop server DS9 started with the token before `sbx` had a
+sign-in keeps that token until `ds9 stop` and `ds9 start`. The threads use
+`sbx`'s sign-in all the same: Docker's proxy sends it in place of the token.
+The rest of this section is the fallback, for a side where `sbx` has no
+sign-in.
 
 **In the cloud without it, a sign-in DS9 stores.** `ds9 claude store` stores
 your token in the Docker cloud account, as a Claude sign-in named
@@ -333,9 +336,13 @@ secrets a cloud sandbox has attached" and "sbx's own Claude login"):
 - DS9 attaches it at each cloud create when the account has it, `--t3` or
   not, and then attaches no `ds9-claude`. A create that names a Claude
   sign-in with `--secret` (`ds9-claude`, `anthropic` or
-  `docker-sbx:anthropic`) gets only that one.
+  `docker-sbx:anthropic`) gets only that one. When DS9 can't list the
+  account's secrets, it attaches none, and warns that no Claude sign-in
+  was attached.
 - The cloud refuses a sandbox with both it and `ds9-claude` attached
-  (`failedPrecondition`). Both can be stored in the account at once.
+  (`failedPrecondition`). Both can be stored in the account at once. A
+  create that names both with `--secret` is refused before anything is
+  made.
 - `ds9 agent` uses it in a sandbox that has it attached.
 - A sandbox moved to the cloud takes the account's secrets, so it may take
   this one (not measured). That is fine. `ds9 move --to cloud` warns only
@@ -2257,7 +2264,9 @@ library's `link` and `pair` don't touch the token: `ds9/t3` exports what
 `ds9 link` and `ds9 pair` run for it. `giveServerToken(box, { claudeToken, sbxSignIn })`
 gives a laptop server without the token the token, and `checkServerToken(box, { sbxSignIn })`
 only says so. With `sbxSignIn` (whether `sbx` stores a Claude sign-in on the
-laptop) answering true, neither does anything: the threads use that sign-in.
+laptop) answering true, `giveServerToken` gives no token and only makes sure
+the server runs, and `checkServerToken` says nothing: the threads use that
+sign-in.
 The layer asks `sbx` itself. Both resolve to warnings and never throw. A layer's `upkeep`
 gets `warn(text)` in its options for what it finds and leaves. The entry
 `createDs9` returns has `claude`, with `store(token)`, `status(token)` and

@@ -222,12 +222,14 @@ sbx --cloud secret set anthropic --oauth
 ```
 
 DS9 then attaches that sign-in to each cloud sandbox it makes, and passes no
-token there. On the laptop, DS9 uses the sign-in `sbx secret ls --service
-anthropic` lists, when there is one. Where `sbx` has a sign-in, the token is
-not needed: `ds9 setup` says so.
+token there. On the laptop, sign in once with `/login` in Claude in any `sbx`
+sandbox; `sbx` keeps that sign-in on the Mac. DS9 uses the sign-in `sbx
+secret ls --service anthropic` lists, when there is one. Where `sbx` has a
+sign-in, the token is not needed: `ds9 setup` says so.
 
-Check: step 13 runs `ds9 agent`. With no token it fails with
-`no Claude token`, and says how to add one.
+Check: step 13 runs `ds9 agent`. With no token, and no stored Claude sign-in
+in `sbx` on that side, it fails with `no Claude token`, and says how to add
+one.
 
 ### 6. The GitHub secret in the cloud account
 
