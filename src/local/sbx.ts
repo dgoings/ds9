@@ -3,7 +3,7 @@ import { check, spawnDetached, type Detacher, type RunResult, type Runner } from
 import { mergeEntries } from "../netlog.ts";
 import { timed } from "../timing.ts";
 import { denyTailnet, lacking, TAILNET, tailnetRoutes } from "./tailnet-deny.ts";
-import type { Backend, BoxInfo, CreateSpec, ExecOptions, ExecResult, Network, NetworkLog, Rules, SpawnOptions } from "../types.ts";
+import type { AllowOptions, Backend, BoxInfo, CreateSpec, ExecOptions, ExecResult, Network, NetworkLog, Rules, SpawnOptions } from "../types.ts";
 
 export const BUILDER = "ds9-builder";
 const MINUTE = 60_000;
@@ -227,7 +227,7 @@ export class SbxBackend implements Backend {
     return { reached: mergeEntries(j.allowed ?? []), blocked: mergeEntries(j.blocked ?? []) };
   }
 
-  async allow(name: string, hosts: string[], _opts?: { restart?: boolean }): Promise<void> {
+  async allow(name: string, hosts: string[], _opts?: AllowOptions): Promise<void> {
     if (hosts.length === 0) return;
     await check(this.runner, "allow", ["sbx", "policy", "allow", "network", "--sandbox", name, hosts.join(",")]);
   }

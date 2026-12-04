@@ -366,13 +366,57 @@ test("under Docker governance, allow edits the sandbox's own policy and waits, w
 });
 test("under Docker governance, an allow the cloud has not put in force in time says so, and how to apply it now", async () => {
   let waited = 0;
-  const b = new CloudBackend(api, { cliAllow: async () => { throw GOVERNED; }, sleep: async ms => { waited += ms; } });
+  // The clock moves with the waits only; the reads take no time.
+  const b = new CloudBackend(api, { cliAllow: async () => { throw GOVERNED; }, sleep: async ms => { waited += ms; }, now: () => waited });
   api.policy = { policyId: "pol_1", hosts: ["example.com:443"] }; api.allowedHosts = ["example.com:443"];
   await assert.rejects(b.allow("ds9-a", ["pypi.org:443"]), (e: Ds9Error) => e.step === "allow" &&
     /added pypi\.org:443 to ds9-a's rules, but the cloud had not put them in force after 8 minutes/.test(e.message) &&
     /ds9 net allow ds9-a pypi\.org:443 --cloud --restart/.test(e.message));
   assert.equal(waited, 8 * 60_000);
   assert.equal(api.calls.some(c => c[0] === "stop"), false);
+});
+test("under Docker governance, the 8 minutes count the reads too, and a read that fails keeps the wait going and is named at the end", async () => {
+  let clock = 0;
+  let reads = 0;
+  const b = new CloudBackend(api, { cliAllow: async () => { throw GOVERNED; }, sleep: async ms => { clock += ms; }, now: () => clock });
+  api.policy = { policyId: "pol_1", hosts: ["example.com:443"] };
+  // Each read takes a minute; after the first, every one fails.
+  api.allowed = async () => { clock += 60_000; reads++; if (reads > 1) throw new Error("503 from the API"); return ["example.com:443"]; };
+  await assert.rejects(b.allow("ds9-a", ["pypi.org:443"]), (e: Ds9Error) => e.step === "allow" &&
+    /added pypi\.org:443 to ds9-a's rules, but the cloud had not put them in force after 8 minutes \(reading its rules failed: 503 from the API\)/.test(e.message));
+  assert.ok(clock >= 8 * 60_000 && clock < 9 * 60_000 + 10_000, `waited ${clock} ms`);
+});
+test("under Docker governance, allow says once that it waits, and the signal stops the wait with the hosts kept", async () => {
+  const controller = new AbortController();
+  const told: string[] = [];
+  let sleeps = 0;
+  const b = new CloudBackend(api, {
+    cliAllow: async () => { throw GOVERNED; },
+    sleep: async (_ms, signal) => { sleeps++; if (sleeps === 2) controller.abort(); assert.equal(signal, controller.signal); },
+  });
+  api.policy = { policyId: "pol_1", hosts: ["example.com:443"] }; api.allowedHosts = ["example.com:443"];
+  await assert.rejects(b.allow("ds9-a", ["pypi.org:443"], { signal: controller.signal, waiting: t => told.push(t) }), (e: Ds9Error) =>
+    e.step === "allow" && /^stopped waiting: added pypi\.org:443 to ds9-a's rules/.test(e.message) && /--cloud --restart/.test(e.message));
+  assert.equal(told.length, 1);
+  assert.match(told[0]!, /Waiting for the cloud to put them in force.*Ctrl-C stops the wait, not the change/);
+  assert.equal(sleeps, 2);
+  assert.ok(api.calls.some(c => c[0] === "setPolicyHosts"));
+});
+test("the default wait ends early, with its timer cleared, when the signal fires", async () => {
+  const controller = new AbortController();
+  const b = new CloudBackend(api, { cliAllow: async () => { throw GOVERNED; } });
+  api.policy = { policyId: "pol_1", hosts: [] }; api.allowedHosts = [];
+  const started = Date.now();
+  setTimeout(() => controller.abort(), 20);
+  await assert.rejects(b.allow("ds9-a", ["pypi.org:443"], { signal: controller.signal }), /stopped waiting/);
+  assert.ok(Date.now() - started < 5_000);
+});
+test("under Docker governance, a restore whose restart fails after the policy edit fails as restore", async () => {
+  const b = refusedBySbx();
+  api.policy = { policyId: "pol_1", hosts: [] };
+  api.fail.start = new Error("start refused");
+  await assert.rejects(b.restore("ds9-a", { open: false, hosts: ["a.io:443"] }), (e: Ds9Error) => e.step === "restore" && /start refused/.test(e.message));
+  assert.deepEqual(api.calls.find(c => c[0] === "setPolicyHosts"), ["setPolicyHosts", "pol_1", ["a.io:443"]]);
 });
 test("under Docker governance, allow on a sandbox with no policy of its own says why", async () => {
   const b = refusedBySbx(); api.policy = undefined;

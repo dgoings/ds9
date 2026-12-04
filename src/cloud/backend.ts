@@ -1,7 +1,7 @@
 import { Ds9Error, isSandboxGone } from "../errors.ts";
 import { mergeEntries } from "../netlog.ts";
 import { timed } from "../timing.ts";
-import type { Backend, BoxInfo, CreateSpec, ExecOptions, ExecResult, Network, NetworkLog, Rules, SpawnOptions } from "../types.ts";
+import type { AllowOptions, Backend, BoxInfo, CreateSpec, ExecOptions, ExecResult, Network, NetworkLog, Rules, SpawnOptions } from "../types.ts";
 import type { CloudApi, CloudCreate, CloudSandbox, CloudSecret } from "./api.ts";
 
 // sbx 0.55 refuses any change to one cloud sandbox's rules once the account's network policy is in Docker governance. The
@@ -50,7 +50,8 @@ export class CloudBackend implements Backend {
 
   private cliExec: CliExec | undefined;
 
-  private sleep: (ms: number) => Promise<void>;
+  private sleep: (ms: number, signal?: AbortSignal) => Promise<void>;
+  private now: () => number;
 
   // Each sandbox's id by name, for this process only: a name is looked up by listing the whole account, so it is
   // looked up once (docs/spikes.md, "Where create spends its time"). create and list fill it. rm, stop, forget and
@@ -59,13 +60,20 @@ export class CloudBackend implements Backend {
 
   constructor(api: CloudApi, opts: {
     cliAllow?: (name: string, hosts: string[]) => Promise<void>; cliRules?: (name: string) => Promise<Rules | undefined>; cliExec?: CliExec;
-    sleep?: (ms: number) => Promise<void>;
+    sleep?: (ms: number, signal?: AbortSignal) => Promise<void>; now?: () => number;
   } = {}) {
     this.api = api;
     this.cliAllow = opts.cliAllow;
     this.cliRules = opts.cliRules;
     this.cliExec = opts.cliExec;
-    this.sleep = opts.sleep ?? (ms => new Promise<void>(r => setTimeout(r, ms)));
+    // Ends early when the signal fires, and clears its timer then, so an interrupted wait doesn't hold the process.
+    this.sleep = opts.sleep ?? ((ms, signal) => new Promise<void>(r => {
+      if (signal?.aborted === true) { r(); return; }
+      const done = () => { clearTimeout(t); r(); };
+      const t = setTimeout(() => { signal?.removeEventListener("abort", done); r(); }, ms);
+      signal?.addEventListener("abort", done, { once: true });
+    }));
+    this.now = opts.now ?? Date.now;
   }
 
   // Through sbx: true when sbx changed the rules, false when sbx refused because the account is in Docker governance.
@@ -81,8 +89,10 @@ export class CloudBackend implements Backend {
   private async addToOwnPolicy(step: string, name: string, id: string, hosts: string[]): Promise<void> {
     const policy = await call(step, `reading the rules of ${name}`, () => this.api.sandboxPolicy(id));
     if (policy === undefined) {
-      throw new Ds9Error(step, `${name} has no rules of its own in the Docker account to change, so nothing was changed`);
+      throw new Ds9Error(step, `${name} has no rules of its own in the Docker account to change (an open sandbox has none), so nothing was changed`);
     }
+    // Read, then write the whole list: two allows on one sandbox at the same moment can lose one's hosts. Accepted, as
+    // DS9 runs one command per sandbox at a time in practice; the loser's wait then times out and says to try again.
     await call(step, `changing the rules of ${name}`, () => this.api.setPolicyHosts(policy.policyId, [...new Set([...policy.hosts, ...hosts])]));
   }
 
@@ -271,7 +281,7 @@ export class CloudBackend implements Backend {
     return { reached: entries("allowed"), blocked: entries("blocked") };
   }
 
-  async allow(name: string, hosts: string[], opts: { restart?: boolean } = {}): Promise<void> {
+  async allow(name: string, hosts: string[], opts: AllowOptions = {}): Promise<void> {
     if (hosts.length === 0) return;
     // Restart, when asked for, is the route taken even where sbx is there: the person chose it.
     const viaSbx = this.cliAllow !== undefined && opts.restart !== true;
@@ -300,15 +310,28 @@ export class CloudBackend implements Backend {
       // Docker governance: the sandbox's own policy, then a wait until the cloud puts it in force. No restart, so what
       // runs keeps running.
       await this.addToOwnPolicy("allow", name, id, hosts);
-      for (let waited = 0; ; waited += IN_FORCE_EVERY_MS) {
-        const now = await call("allow", `reading the rules of ${name}`, () => this.api.allowed(id));
-        if (now !== undefined && hosts.every(h => now.includes(h))) return;
-        if (waited >= IN_FORCE_WITHIN_MS) {
-          const list = hosts.join(" ");
-          throw new Ds9Error("allow", `added ${list} to ${name}'s rules, but the cloud had not put them in force after ${IN_FORCE_WITHIN_MS / 60_000} minutes. ` +
-            `It usually takes up to 5. Check with ds9 net ${name} --cloud, or apply them now with ds9 net allow ${name} ${list} --cloud --restart, which restarts the sandbox and stops what runs in it`);
+      const list = hosts.join(" ");
+      const added = `added ${list} to ${name}'s rules`;
+      const applyNow = `ds9 net allow ${name} ${list} --cloud --restart, which restarts the sandbox and stops what runs in it`;
+      const until = this.now() + IN_FORCE_WITHIN_MS;
+      // A failed read doesn't end the wait: the hosts are saved, and the next read may work.
+      let lastError: unknown;
+      for (let first = true; ; first = false) {
+        try {
+          const inForceNow = await this.api.allowed(id);
+          lastError = undefined;
+          if (inForceNow !== undefined && hosts.every(h => inForceNow.includes(h))) return;
+        } catch (e) { lastError = e; }
+        if (this.now() >= until) {
+          throw new Ds9Error("allow", `${added}, but the cloud had not put them in force after ${IN_FORCE_WITHIN_MS / 60_000} minutes`
+            + (lastError === undefined ? "" : ` (reading its rules failed: ${message(lastError)})`)
+            + `. It usually takes up to 5. Check with ds9 net ${name} --cloud, or apply them now with ${applyNow}`);
         }
-        await this.sleep(IN_FORCE_EVERY_MS);
+        if (first) opts.waiting?.(`${added}. Waiting for the cloud to put them in force, usually under 5 minutes. Ctrl-C stops the wait, not the change.`);
+        await this.sleep(IN_FORCE_EVERY_MS, opts.signal);
+        if (opts.signal?.aborted === true) {
+          throw new Ds9Error("allow", `stopped waiting: ${added}. The cloud puts them in force within minutes by itself, or apply them now with ${applyNow}`);
+        }
       }
     }
     if (opts.restart !== true) {

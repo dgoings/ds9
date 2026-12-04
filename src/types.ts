@@ -36,7 +36,7 @@ export interface Backend {
   renew(name: string, ttlMs: number): Promise<void>;
   remove(name: string): Promise<void>;
   networkLog(name: string): Promise<NetworkLog>;
-  allow(name: string, hosts: string[], opts?: { restart?: boolean }): Promise<void>;
+  allow(name: string, hosts: string[], opts?: AllowOptions): Promise<void>;
   rules(name: string): Promise<Rules | undefined>; // undefined: this side can't read them now. Any other failure rejects.
   restore(name: string, rules: Rules): Promise<{ restarted: true } | undefined>; // makes the rules hold on a sandbox that has just arrived. restarted: it took a restart
   secretNames?(): Promise<string[]>; // cloud only: the display names and service types of the account's stored secrets, each once
@@ -80,3 +80,7 @@ export interface ClaudeSignIns {
   status(token: string | undefined): Promise<SignInStatus>;
   remove(): Promise<{ removed: string[]; record: boolean }>;
 }
+
+// restart: may restart the sandbox to put the hosts in force. signal: stops a wait for the cloud to put them in force.
+// waiting: told once, when allow starts such a wait.
+export interface AllowOptions { restart?: boolean; signal?: AbortSignal; waiting?: (text: string) => void }

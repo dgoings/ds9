@@ -901,13 +901,15 @@ laptop it is `sbx policy allow`, in force at once. In the cloud it needs
   until the cloud puts them in force. Nothing is restarted, so a running
   agent keeps running. That took 0.5 to 5 minutes when measured. After 8
   minutes DS9 stops waiting and says so: the hosts are saved and will come
-  in force; `--restart` applies them at once.
+  in force; `--restart` applies them at once. It prints one line when the
+  wait starts. Ctrl-C stops the wait, not the change.
 - On an account `sbx` still manages, `sbx --cloud policy allow` does it, in
   force at once.
 - `--restart` edits the sandbox's own policy, then stops and starts the
   sandbox (about a minute). The hosts are in force when it returns. It
-  stops what runs in the sandbox. `net save` writes the hosts
-the sandbox reached into the project file found from the current folder (or
+  stops what runs in the sandbox.
+
+`net save` writes the hosts the sandbox reached into the project file found from the current folder (or
 `--dir`), as `--upload` finds it, or into a new `.ds9/sandbox.json` there when
 there is none.
 
