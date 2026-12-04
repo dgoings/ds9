@@ -39,7 +39,7 @@ It checks:
 - the Docker username and access token, for cloud sandboxes. It says where
   to make the token, then asks for both and stores them in the keychain;
 - `sbx`'s Claude sign-in, on the laptop and in the cloud. When one is
-  missing, setup asks, then runs `ds9 claude login` for it (see step 5);
+  missing, setup asks, then runs `ds9 login claude` for it (see step 5);
 - the `ds9-subagents` skill. It copies it into `~/.claude/skills`. A copy it
   made before is updated. A symlink or a copy you changed is left alone, as a
   note. `ds9 setup --replace-skill` puts this install's copy in its place.
@@ -224,8 +224,8 @@ own way. Docker's proxy adds it to each request to Claude, so the sandbox
 never holds it. DS9 uses no Claude token. Sign in once on each side:
 
 ```fish
-ds9 claude login
-ds9 claude login --cloud
+ds9 login claude
+ds9 login claude --cloud
 ```
 
 The first opens Claude in a throwaway sandbox. In Claude, type `/login`,
@@ -252,10 +252,10 @@ sbx --cloud secret rm ds9-claude
 Check:
 
 ```fish
-ds9 claude status
+ds9 login status
 ```
 
-It says `sbx has a Claude sign-in` on both lines.
+Under Claude, it says `sbx has a Claude sign-in` on both lines.
 
 ### 6. The GitHub secret in the cloud account
 
@@ -267,10 +267,10 @@ gh auth token | sbx --cloud secret set github
 ```
 
 A sandbox moved to the cloud takes it by itself. A sandbox made in the cloud
-takes it with `ds9 create --cloud --secret github`.
+takes it with `ds9 create --agent claude --cloud --secret github`.
 
 **The Claude sign-in in the cloud** is `sbx`'s, made with
-`ds9 claude login --cloud` (see step 5). An API key you store with
+`ds9 login claude --cloud` (see step 5). An API key you store with
 `sbx secret set anthropic` also counts as `sbx`'s sign-in.
 
 Check:
@@ -418,7 +418,7 @@ Check: make a sandbox on the tailnet, then remove it. The first time, the
 kit build takes a few minutes.
 
 ```fish
-ds9 create --tailnet --name ds9-tailnet-check
+ds9 create --agent claude --tailnet --name ds9-tailnet-check
 ds9 rm ds9-tailnet-check --force
 ```
 
@@ -472,7 +472,8 @@ does, and every one is optional:
 |---|---|
 | `DS9_HOME` | The folder for the sweep's lock and the kit cache, `~/.ds9` unless set. |
 | `DS9_T3_CLI` | The T3 CLI, `~/.t3/bin/t3` unless set. |
-| `DS9_AGENT_MODEL` | The model for `ds9 agent` when `--model` isn't given. |
+| `DS9_CLAUDE_MODEL` | The model for `ds9 agent` in a Claude sandbox when `--model` isn't given. |
+| `DS9_CODEX_MODEL` | The model for `ds9 agent` in a Codex sandbox when `--model` isn't given. |
 | `DS9_DOCKER_USERNAME`, `DS9_DOCKER_TOKEN` | Used in place of the Docker keychain items. |
 | `DS9_TAILSCALE_OAUTH_ID`, `DS9_TAILSCALE_OAUTH_SECRET` | Used in place of the Tailscale keychain items. |
 
@@ -528,14 +529,14 @@ It prints the job, with `sweep` under its arguments.
 A command in a throwaway sandbox:
 
 ```fish
-ds9 run -- uname -a
+ds9 run --agent claude -- uname -a
 ```
 
 A T3 sandbox with an agent in it. Use a repo of your own in place of
 `<owner/name>`:
 
 ```fish
-ds9 create --t3 --repo <owner/name>
+ds9 create --agent claude --t3 --repo <owner/name>
 ds9 agent <box> "List the files in this repo and say what it does"
 ds9 pair <box>
 ds9 rm <box>
@@ -554,7 +555,7 @@ Check: `ds9 ls` no longer lists the sandbox.
 To make the same sandbox in the cloud, use this create in place of the first:
 
 ```fish
-ds9 create --cloud --t3 --secret github --repo <owner/name>
+ds9 create --agent claude --cloud --t3 --secret github --repo <owner/name>
 ```
 
 The first build of the kit set takes about 90 seconds. A repeat takes about

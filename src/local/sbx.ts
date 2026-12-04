@@ -11,6 +11,15 @@ const MINUTE = 60_000;
 
 // agent: the agent sbx made the sandbox for ("claude", "codex"; "shell" for one that came from the cloud by a move).
 interface SbxRow { name: string; id: string; status: string; created_at?: string; last_used_at?: string; agent?: string }
+
+// What sbx's agent says. None reads claude: every laptop sandbox DS9 made before it recorded the agent ran Claude. So
+// does "shell", which sbx says of every sandbox that came back from the cloud by a move (docs/spikes.md, C7): until a
+// move carries the agent, those are the Claude sandboxes DS9 has always moved. Any other is one DS9 doesn't know.
+function agentFields(agent: string | undefined): Pick<BoxInfo, "agent" | "agentNamed"> {
+  if (isAgent(agent)) return { agent };
+  if (agent === undefined || agent === "" || agent === "shell") return { agent: "claude" };
+  return { agentNamed: agent };
+}
 interface PolicyRule { applies_to?: string; decision?: string; resources?: string[] }
 interface LogRow { host: string; count: number; reason?: string }
 
@@ -101,7 +110,17 @@ export class SbxBackend implements Backend {
         cause: e,
       });
     }
-    return { name: spec.name, where: "local", id: spec.name, status: "running", network: spec.network, agent: spec.agent };
+    return { name: spec.name, where: "local", id: spec.name, status: "running", network: spec.network, ...await this.recordedAgent(spec) };
+  }
+
+  // The agent sbx recorded for a sandbox just made: a base from a folder or a kit reference may be another agent's
+  // than the one asked for. When sbx can't say, the create stands with the one asked for.
+  private async recordedAgent(spec: CreateSpec): Promise<Pick<BoxInfo, "agent" | "agentNamed">> {
+    try {
+      const row = (await this.rows("create")).find(r => r.name === spec.name);
+      if (row !== undefined) return agentFields(row.agent);
+    } catch { /* below */ }
+    return { agent: spec.agent };
   }
 
   // What the tailnet deny holds: the ranges, and the routes other devices give. Read once per backend.
@@ -161,9 +180,7 @@ export class SbxBackend implements Backend {
       }
     }
     return rows.map((r): BoxInfo => {
-      // Any other agent sbx names reads as claude: every laptop sandbox DS9 made before it recorded the agent ran Claude,
-      // and one that came back from the cloud by a move reads "shell" (docs/spikes.md, C7).
-      const box: BoxInfo = { name: r.name, where: "local", id: r.id, status: status(r.status), agent: isAgent(r.agent) ? r.agent : "claude" };
+      const box: BoxInfo = { name: r.name, where: "local", id: r.id, status: status(r.status), ...agentFields(r.agent) };
       if (r.created_at !== undefined) box.createdAt = r.created_at;
       if (r.last_used_at !== undefined) box.lastUsedAt = r.last_used_at;
       if (rules !== undefined) {

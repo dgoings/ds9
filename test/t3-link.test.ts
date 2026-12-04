@@ -305,7 +305,7 @@ test("link refuses a stopped sandbox and one with no T3, minting nothing", async
   assert.deepEqual(argvs(), []);
   backend.execAnswers = [{ exitCode: 1, stdout: "", stderr: "" }];
   await assert.rejects(link({ t3: d.t3, runner: d.runner.run }, make()),
-    (e: Ds9Error) => e.step === "t3" && e.message === "ds9-a has no T3 server. Make one with ds9 create --t3");
+    (e: Ds9Error) => e.step === "t3" && e.message === "ds9-a has no T3 server. Make one with ds9 create --agent claude --t3");
   assert.deepEqual(argvs(), [["sh", "-c", "command -v t3"]]);
   assert.deepEqual(d.calls, []);
   assert.deepEqual(d.runner.calls, []);

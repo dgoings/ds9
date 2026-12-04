@@ -102,7 +102,7 @@ export class CloudBackend implements Backend {
 
   async create(spec: CreateSpec): Promise<BoxInfo> {
     if (spec.kits.length > 0) {
-      throw new Ds9Error("create", "the cloud can't build kits. On a laptop with sbx, build them into a template with ds9 kit build --push, then pass its name as the base");
+      throw new Ds9Error("create", `the cloud can't build kits. On a laptop with sbx, build them into a template with ds9 kit build --push --agent ${spec.agent}, then pass its name as the base`);
     }
     let secretIds: string[] = [];
     if (spec.secrets.length > 0) {
@@ -168,6 +168,7 @@ export class CloudBackend implements Backend {
       const label = s.labels?.[AGENT_LABEL];
       if (label === undefined) box.agent = "claude";
       else if (isAgent(label)) box.agent = label;
+      else box.agentNamed = label;
       if (s.createdAt !== undefined) box.createdAt = s.createdAt;
       if (s.expiresAt !== undefined) box.expiresAt = s.expiresAt;
       if (box.status === "running") {

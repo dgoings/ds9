@@ -7,7 +7,7 @@ import type { Runner } from "../proc.ts";
 import { ensureService, serve, startService } from "../tailnet/layer.ts";
 import type { ExecResult } from "../types.ts";
 import { signInProblem } from "../signin.ts";
-import { agentOf } from "../agents.ts";
+import { agentOf, unknownAgent } from "../agents.ts";
 import { timed } from "../timing.ts";
 import { answering, environmentsAt, hasT3, link, LINK_LABEL, mintToken, NO_T3_CLI, nodeAddress, servedT3, SHORT_PROBE, T3_PORT, T3_ROUTE, workerUrl } from "./link.ts";
 import type { T3 } from "./t3.ts";
@@ -59,7 +59,9 @@ interface Wait { sleep?: (ms: number) => Promise<void>; now?: () => Date; stoppe
 // only the laptop is checked here; ds9 link, pair and thread check both sides through ds9.signIns.
 export async function laptopSignIn(box: Box, runner: Runner): Promise<string[]> {
   if (box.info.where === "cloud") return [];
-  const problem = await signInProblem({ runner }, agentOf(box.info), "local", box.info);
+  const agent = agentOf(box.info);
+  if (agent === undefined) return [`T3 threads in ${box.info.name} may not run: ${unknownAgent(box.info)}`];
+  const problem = await signInProblem({ runner }, agent, "local", box.info);
   return problem === undefined ? [] : [threadsWarning(box.info.name, problem)];
 }
 export const threadsWarning = (name: string, problem: string): string => `T3 threads in ${name} can't sign in to Claude: ${problem}`;

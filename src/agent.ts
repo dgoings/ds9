@@ -94,6 +94,8 @@ const claude: Runner = {
 // names the session, the last agent_message is the result, and turn.completed or turn.failed ends the run. A resume is
 // `codex exec resume <id>` (docs/spikes.md, "Codex as a second agent", 4 and 5).
 const EFFORT = /^[A-Za-z0-9_-]+$/;
+// A Codex session id is a UUID. It is matched against rollout file names, so a "*" or "[" must not reach them.
+const SESSION = /^[A-Za-z0-9-]+$/;
 const codex: Runner = {
   argv: o => [
     "codex", "exec", ...(o.resume === undefined ? [] : ["resume"]), "--json", "--dangerously-bypass-approvals-and-sandbox",
@@ -131,6 +133,9 @@ const codex: Runner = {
       throw new Ds9Error("agent", "--permission-mode is Claude's: Codex always runs with its own checks off, since the sandbox is the boundary");
     }
     if (o.effort !== undefined && !EFFORT.test(o.effort)) throw new Ds9Error("agent", `the effort is one word, such as low or high, not ${JSON.stringify(o.effort)}`);
+    if (o.resume !== undefined && !SESSION.test(o.resume)) {
+      throw new Ds9Error("agent", `a Codex session id is letters, digits and dashes, such as the one ds9 agent printed, not ${JSON.stringify(o.resume)}`);
+    }
   },
 };
 const RUNNERS: Record<Agent, Runner> = { claude, codex };

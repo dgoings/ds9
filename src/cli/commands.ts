@@ -19,7 +19,7 @@ import { encode, render } from "../t3/qr.ts";
 import { parseDuration } from "../units.ts";
 import { sendThread, startThread, threadState, type ThreadRun, type ThreadStartOptions } from "../thread.ts";
 import { OLD_CLAUDE_SECRET, type AgentSignIns, type SignInStatus } from "../signin.ts";
-import { AGENT, AGENTS, agentChoice, agentOf, isAgent, loginCommand, type Agent } from "../agents.ts";
+import { AGENT, AGENTS, agentChoice, agentOf, isAgent, loginCommand, unknownAgent, type Agent } from "../agents.ts";
 import { ds9Version } from "./version.ts";
 import { dockerCredentials } from "./credentials.ts";
 import { createDs9 } from "../index.ts";
@@ -202,7 +202,7 @@ const kit: Command = {
   options: { agent: { type: "string" }, kit: { type: "string", multiple: true }, tailnet: { type: "boolean" }, t3: { type: "boolean" }, name: { type: "string" },
     cpus: { type: "string" }, memory: { type: "string" }, push: { type: "boolean" }, ...json },
   plan: p => {
-    if (p.positionals.length !== 1 || p.positionals[0] !== "build") throw new UsageError("give a kit command: ds9 kit build --push");
+    if (p.positionals.length !== 1 || p.positionals[0] !== "build") throw new UsageError("give a kit command: ds9 kit build --push --agent claude|codex");
     if (!flag(p.values, "push")) throw new UsageError("kit build needs --push: a create on the laptop builds its kits itself");
     const v = p.values;
     const options: BuildOptions = { agent: agentFlag(p) };
@@ -452,11 +452,12 @@ async function follow(p: Parsed, b: Box, run: AgentRun, before: NetworkEntry[], 
   return isError ? 1 : 0;
 }
 
-// The model is --model, else DS9_AGENT_MODEL when it is not empty, else none.
+// The model is --model. Without it, the agent's own variable (DS9_CLAUDE_MODEL or DS9_CODEX_MODEL) is added once the
+// sandbox's agent is known; with neither the agent picks, and a Codex resume keeps its session's.
 function agentOptions(p: Parsed, prompt: string): AgentOptions {
   const v = p.values;
   const o: AgentOptions = { prompt };
-  const model = str(v, "model") ?? (p.io.env.DS9_AGENT_MODEL === "" ? undefined : p.io.env.DS9_AGENT_MODEL);
+  const model = str(v, "model");
   if (model !== undefined) o.model = model;
   const effort = str(v, "effort"); if (effort !== undefined) o.effort = effort;
   const resume = str(v, "resume"); if (resume !== undefined) o.resume = resume;
@@ -507,9 +508,14 @@ const agent: Command = {
     return async ds9 => {
       // The agent signs in with sbx's sign-in: the library refuses a run without one (NoSignIn), saying how to sign in.
       const b = await ds9.get(first, w);
-      if (options.permissionMode !== undefined && agentOf(b.info) !== "claude") {
-        throw new UsageError(`--permission-mode is Claude's, and ${first} runs ${agentOf(b.info)}: leave it out`);
+      const runs = agentOf(b.info);
+      // A sandbox whose agent DS9 doesn't know is refused by b.agent, with why.
+      if (options.permissionMode !== undefined && runs !== undefined && runs !== "claude") {
+        throw new UsageError(`--permission-mode is Claude's, and ${first} runs ${runs}: leave it out`);
       }
+      // The agent's own model variable, when set and not empty, when --model isn't given.
+      const envModel = runs === undefined ? undefined : p.io.env[AGENT[runs].modelVar];
+      if (options.model === undefined && envModel !== undefined && envModel !== "") options.model = envModel;
       const watch = blockedWatcher(b);
       const before = detach ? [] : await watch.read();
       const run = await b.agent(options);
@@ -721,6 +727,7 @@ const serve: Command = {
 async function threadSignIn(ds9: Ds9, b: Box): Promise<string[]> {
   if (ds9.signIns === undefined) return [];
   const agent = agentOf(b.info);
+  if (agent === undefined) return [`T3 threads in ${b.info.name} may not run: ${unknownAgent(b.info)}`];
   try {
     const problem = await ds9.signIns.problem(agent, b.info.where, b.info);
     return problem === undefined ? [] : [threadsWarning(b.info.name, problem)];

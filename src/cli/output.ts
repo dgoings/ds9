@@ -2,7 +2,7 @@ import type { Ds9Error } from "../errors.ts";
 import type { Job } from "../local/launchd.ts";
 import type { MoveReport, RemoveReport } from "../box.ts";
 import type { BoxInfo, NetworkEntry, SweepAction, SweepResult, Where } from "../types.ts";
-import { agentOf } from "../agents.ts";
+import { agentShown } from "../agents.ts";
 
 export const USAGE = `Usage: ds9 <command> [flags]
 
@@ -81,7 +81,7 @@ export function table(rows: string[][]): string {
 export function boxTable(boxes: BoxInfo[], now: Date): string {
   return table([
     ["NAME", "SIDE", "AGENT", "STATUS", "NETWORK", "AGE"],
-    ...boxes.map(b => [b.name, b.where, agentOf(b), b.status, b.network ?? "-", age(b.createdAt, now)]),
+    ...boxes.map(b => [b.name, b.where, agentShown(b), b.status, b.network ?? "-", age(b.createdAt, now)]),
   ]);
 }
 

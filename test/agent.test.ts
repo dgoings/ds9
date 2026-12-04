@@ -257,6 +257,16 @@ test("a failed Codex turn is an error with its message", async () => {
   const run = await goCodex();
   assert.deepEqual(await run.wait({ pollMs: 20 }), { run: run.id, agent: "codex", state: "exited", exitCode: 1, sessionId: "t-1", isError: true, error: "unexpected status 401 Unauthorized" });
 });
+test("a failed Codex turn with no message of its own is an error with the last error event's message", async () => {
+  fakeCodex(`${printing([STARTED, '{"type":"error","message":"stream disconnected before completion"}', '{"type":"turn.failed","error":{}}'])}\nexit 1`);
+  const run = await goCodex();
+  assert.deepEqual(await run.wait({ pollMs: 20 }), { run: run.id, agent: "codex", state: "exited", exitCode: 1, sessionId: "t-1", isError: true, error: "stream disconnected before completion" });
+  fakeCodex(`${printing([STARTED, '{"type":"turn.failed"}'])}\nexit 1`);
+  const bare = await goCodex();
+  const s = await bare.wait({ pollMs: 20 });
+  assert.equal(s.isError, true);
+  assert.equal(s.sessionId, "t-1");
+});
 test("a Codex run that ends with no turn event is an error with the end of stderr", async () => {
   fakeCodex("echo 'Error: thread/resume failed: no rollout found' >&2\nexit 1");
   const run = await goCodex();
@@ -284,11 +294,12 @@ test("a Codex run's model comes from its session when none was given, and a resu
     if (before === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = before;
   }
 });
-test("a Codex run is refused a permission mode, and an effort that isn't one word", async () => {
-  for (const bad of [{ permissionMode: "plan" }, { effort: "low high" }, { effort: 'low"\nx=1' }]) {
+test("a Codex run is refused a permission mode, an effort that isn't one word, and a resume that isn't a session id", async () => {
+  for (const bad of [{ permissionMode: "plan" }, { effort: "low high" }, { effort: 'low"\nx=1' }, { resume: "*" }, { resume: "01a2[0-9]*" }, { resume: "a?b" }, { resume: "x/y" }]) {
     await assert.rejects(startAgent(t, "codex", { prompt: "p", ...bad }), (e: Ds9Error) => e.step === "agent", JSON.stringify(bad));
   }
   await assert.rejects(startAgent(t, "codex", { prompt: "p", permissionMode: "plan" }), /--permission-mode is Claude's/);
+  await assert.rejects(startAgent(t, "codex", { prompt: "p", resume: "*" }), /a Codex session id is letters, digits and dashes/);
 });
 test("what a follower shows of each agent's messages: the text, and the tools", () => {
   assert.deepEqual([...shown("claude", { type: "assistant", message: { content: [{ type: "text", text: "hi" }, { type: "tool_use", name: "Bash" }] } })],
@@ -314,6 +325,10 @@ test("a sandbox's run uses its recorded agent, and its sign-in check is asked fo
     const run = await f.box.agent({ prompt: "p" });
     assert.equal(run.proc.info.argv[0], agent ?? "claude");
   }
+  assert.deepEqual(asked, ["codex", "claude", "claude"]);
+  // A record that names an agent DS9 doesn't know runs nothing, and asks for no sign-in.
+  const other = fakeBox("local", { agentNamed: "gemini" }, { signIn });
+  await assert.rejects(other.box.agent({ prompt: "p" }), (e: Ds9Error) => e.step === "agent" && /DS9 can't tell which agent ds9-a runs: its record says "gemini"/.test(e.message));
   assert.deepEqual(asked, ["codex", "claude", "claude"]);
   const f = fakeBox("local", { agent: "codex" }, { signIn });
   await assert.rejects(f.box.agent({ prompt: "p", permissionMode: "plan" }), (e: Ds9Error) => e.step === "agent" && /--permission-mode is Claude's/.test(e.message));

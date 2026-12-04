@@ -26,16 +26,16 @@ beforeEach(() => setup());
 
 test("create runs sbx create with the built-in name, closes the tailnet, and opens the network", async () => {
   await new SbxBackend(fake.run).create(spec({}));
-  assert.deepEqual(argvs(fake), ["sbx create --name ds9-a --cpus 4 --memory 8g claude", "tailscale status --json", "sbx policy deny network --sandbox ds9-a **.ts.net,100.64.0.0/10,fd7a:115c:a1e0::/48", "sbx policy allow network --sandbox ds9-a **", "sbx policy deny network --sandbox ds9-a localhost,host.docker.internal"]);
+  assert.deepEqual(argvs(fake), ["sbx create --name ds9-a --cpus 4 --memory 8g claude", "tailscale status --json", "sbx policy deny network --sandbox ds9-a **.ts.net,100.64.0.0/10,fd7a:115c:a1e0::/48", "sbx policy allow network --sandbox ds9-a **", "sbx policy deny network --sandbox ds9-a localhost,host.docker.internal", "sbx ls --json"]);
   assert.equal(fake.calls[0].opts!.env!.BUILDX_BUILDER, "ds9-builder");
 });
 test("a restricted create closes the tailnet and adds only its hosts", async () => {
   await backend.create(spec({ network: "restricted", allow: ["example.org:443", "pypi.org:443"] }));
-  assert.deepEqual(argvs(fake).slice(2), ["sbx policy deny network --sandbox ds9-a **.ts.net,100.64.0.0/10,fd7a:115c:a1e0::/48", "sbx policy allow network --sandbox ds9-a example.org:443,pypi.org:443"]);
+  assert.deepEqual(argvs(fake).slice(2), ["sbx policy deny network --sandbox ds9-a **.ts.net,100.64.0.0/10,fd7a:115c:a1e0::/48", "sbx policy allow network --sandbox ds9-a example.org:443,pypi.org:443", "sbx ls --json"]);
 });
 test("a restricted create with no hosts only closes the tailnet", async () => {
   await backend.create(spec({ network: "restricted" }));
-  assert.deepEqual(argvs(fake).slice(2), ["sbx policy deny network --sandbox ds9-a **.ts.net,100.64.0.0/10,fd7a:115c:a1e0::/48"]);
+  assert.deepEqual(argvs(fake).slice(2), ["sbx policy deny network --sandbox ds9-a **.ts.net,100.64.0.0/10,fd7a:115c:a1e0::/48", "sbx ls --json"]);
 });
 test("when closing the tailnet fails, the new sandbox is removed and nothing is opened", async () => {
   setup([[["sbx", "policy", "deny", "network", "--sandbox", "ds9-a", "**.ts.net,100.64.0.0/10,fd7a:115c:a1e0::/48"], { code: 1, stderr: "no" }]]);
@@ -297,12 +297,23 @@ test("start does not start a sandbox whose tailnet it could not close", async ()
 });
 
 // sbx keeps the agent in the sandbox's spec (`sbx ls --json`'s agent; docs/spikes.md, "Codex as a second agent", 2).
-test("list reads each sandbox's agent from sbx, and one sbx names otherwise as claude", async () => {
-  setup([[["sbx", "ls"], { stdout: '[{"name":"ds9-a","id":"1","status":"stopped","agent":"codex"},{"name":"ds9-b","id":"2","status":"stopped","agent":"claude"},{"name":"ds9-c","id":"3","status":"stopped","agent":"shell"},{"name":"ds9-d","id":"4","status":"stopped"}]' }]]);
-  assert.deepEqual((await backend.list()).map(b => [b.name, b.agent]), [["ds9-a", "codex"], ["ds9-b", "claude"], ["ds9-c", "claude"], ["ds9-d", "claude"]]);
+test("list reads each sandbox's agent from sbx: none, or shell from a move, as claude, and another it doesn't know as unknown", async () => {
+  setup([[["sbx", "ls"], { stdout: '[{"name":"ds9-a","id":"1","status":"stopped","agent":"codex"},{"name":"ds9-b","id":"2","status":"stopped","agent":"claude"},{"name":"ds9-c","id":"3","status":"stopped","agent":"shell"},{"name":"ds9-d","id":"4","status":"stopped"},{"name":"ds9-e","id":"5","status":"stopped","agent":"gemini"}]' }]]);
+  assert.deepEqual((await backend.list()).map(b => [b.name, b.agent, b.agentNamed]),
+    [["ds9-a", "codex", undefined], ["ds9-b", "claude", undefined], ["ds9-c", "claude", undefined], ["ds9-d", "claude", undefined], ["ds9-e", undefined, "gemini"]]);
 });
-test("create gives the sandbox's agent", async () => {
-  const box = await new SbxBackend(fake.run).create(spec({ agent: "codex", base: "codex" }));
+test("create gives the agent sbx recorded for the sandbox, read back after the create", async () => {
+  const runner = new FakeRunner([[["sbx", "ls", "--json"], { stdout: '[{"name":"ds9-a","id":"1","status":"running","agent":"codex"}]' }]]);
+  const box = await new SbxBackend(runner.run).create(spec({ agent: "codex", base: "codex" }));
   assert.equal(box.agent, "codex");
-  assert.equal(fake.calls[0]!.argv.at(-1), "codex");
+  assert.equal(runner.calls[0]!.argv.at(-1), "codex");
+  // A base from a folder or a kit reference may be another agent's: sbx's record wins.
+  const other = new FakeRunner([[["sbx", "ls", "--json"], { stdout: '[{"name":"ds9-a","id":"1","status":"running","agent":"claude"}]' }]]);
+  assert.equal((await new SbxBackend(other.run).create(spec({ agent: "codex", base: "./my-kit" }))).agent, "claude");
+  const unknown = new FakeRunner([[["sbx", "ls", "--json"], { stdout: '[{"name":"ds9-a","id":"1","status":"running","agent":"gemini"}]' }]]);
+  const u = await new SbxBackend(unknown.run).create(spec({ agent: "codex", base: "./my-kit" }));
+  assert.deepEqual([u.agent, u.agentNamed], [undefined, "gemini"]);
+  // When sbx can't say, the create still stands, with the agent it was asked for.
+  const silent = new FakeRunner([[["sbx", "ls", "--json"], { code: 1, stderr: "daemon busy" }]]);
+  assert.equal((await new SbxBackend(silent.run).create(spec({ agent: "codex", base: "codex" }))).agent, "codex");
 });

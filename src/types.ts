@@ -11,6 +11,9 @@ export interface BoxInfo {
   // The agent it runs: sbx's record on the laptop, the ds9-agent label in the cloud. Left out reads as claude (agentOf):
   // a sandbox DS9 made before it recorded the agent ran Claude.
   agent?: Agent;
+  // What the record names in place of an agent DS9 knows, such as a newer DS9's. agent is then left out, and the
+  // sandbox runs no agent run (agentOf is undefined).
+  agentNamed?: string;
 }
 export interface SweepAction {
   kind: "renew" | "stop" | "remove" | "remove-source" | "remove-template" | "upkeep"; name: string; where: Where; reason: string;

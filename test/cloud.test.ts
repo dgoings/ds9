@@ -42,7 +42,8 @@ test("base picks kit, image or imageRef", async () => {
   assert.equal(second.imageRef, "docker.io/x/y:1"); assert.equal("kit" in second, false); assert.equal("image" in second, false);
 });
 test("kits are refused with the command that builds them", async () => {
-  await assert.rejects(backend.create(spec({ kits: ["./k"] })), (e: Ds9Error) => e.step === "create" && /can't build kits/.test(e.message) && /ds9 kit build --push/.test(e.message));
+  await assert.rejects(backend.create(spec({ kits: ["./k"] })), (e: Ds9Error) => e.step === "create" && /can't build kits/.test(e.message) && /ds9 kit build --push --agent claude,/.test(e.message));
+  await assert.rejects(backend.create(spec({ agent: "codex", base: "codex", kits: ["./k"] })), /ds9 kit build --push --agent codex,/);
   assert.equal(api.calls.length, 0);
 });
 test("secrets resolve by display name, and a missing one stops the create", async () => {
@@ -639,10 +640,11 @@ test("create labels the sandbox with its agent and launches the agent's kit", as
   await backend.create(spec({ name: "ds9-b", agent: "codex", base: "images/tmpl_1" }));
   assert.equal((api.calls[1]![1] as CloudCreate).withKit, "codex");
 });
-test("list reads each sandbox's agent from its label, and one with none as claude", async () => {
+test("list reads each sandbox's agent from its label, one with none as claude, and one it doesn't know as unknown", async () => {
   api.sandboxes = [{ ...sb("ds9-a", "running"), labels: { ds9: "1", "ds9-agent": "codex" } }, { ...sb("ds9-b", "stopped"), labels: { ds9: "1" } },
     sb("ds9-c", "stopped"), { ...sb("ds9-d", "stopped"), labels: { "ds9-agent": "gemini" } }];
-  assert.deepEqual((await backend.list()).map(b => [b.name, b.agent]), [["ds9-a", "codex"], ["ds9-b", "claude"], ["ds9-c", "claude"], ["ds9-d", undefined]]);
+  assert.deepEqual((await backend.list()).map(b => [b.name, b.agent, b.agentNamed]),
+    [["ds9-a", "codex", undefined], ["ds9-b", "claude", undefined], ["ds9-c", "claude", undefined], ["ds9-d", undefined, "gemini"]]);
 });
 test("a create from a cloud template sends the codex kit inline for a codex sandbox", () => {
   const base: CloudCreate = { displayName: "ds9-a", cpus: 2, memoryMib: 4096, timeoutMs: 1000, onTimeout: "stop", arch: "arm64", secretIds: [], labels: {}, withKit: "codex" };

@@ -1,7 +1,7 @@
 import { AgentRun, checkAgent, getAgent, startAgent, type AgentOptions } from "./agent.ts";
 import { backUp } from "./backup.ts";
 import { Ds9Error } from "./errors.ts";
-import { agentOf, type Agent } from "./agents.ts";
+import { agentOf, unknownAgent, type Agent } from "./agents.ts";
 import { allowHost, hostName, LAPTOP, parseDuration } from "./units.ts";
 import { getProc, listProcs, RUNS, startProc, type Proc, type ProcInfo, type StartOptions, type Target } from "./runs.ts";
 import type { AllowOptions, Backend, BoxInfo, ExecOptions, ExecResult, NetworkEntry, Where } from "./types.ts";
@@ -79,6 +79,7 @@ export class Box {
   // The run is of the sandbox's own agent (agentOf).
   async agent(o: AgentOptions): Promise<AgentRun> {
     const agent = agentOf(this.info);
+    if (agent === undefined) throw new Ds9Error("agent", unknownAgent(this.info));
     checkAgent(o, agent);
     const target = this.target();
     const { name, where, expiresAt, id } = this.info;

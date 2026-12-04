@@ -31,7 +31,8 @@ sandbox. `--upload` copies one in.
   (`ds9 create --tailnet`, `ds9 serve`).
 - Run T3 Code in a sandbox, linked to the T3 Code on the laptop, and pair a
   phone with it (`ds9 create --t3`, `ds9 link`, `ds9 pair`). Its threads run
-  Claude: see "Claude in T3 threads".
+  Claude: see "Claude in T3 threads". T3 threads in a Codex sandbox come in
+  a later change.
 - Run sandbox work as a T3 thread you can watch: from a T3 thread with
   `delegate_task`, or from a terminal with `ds9 thread`. See "Sandbox work
   as a T3 thread".
@@ -211,6 +212,10 @@ them:
 `ds9 setup` notes both, with these commands.
 
 ## Claude in T3 threads
+
+T3 threads run Claude only, for now. T3 threads in a Codex sandbox come in a
+later change: until then, `--t3` with `--agent codex` makes the sandbox, but
+its threads don't work. Use `ds9 agent` there.
 
 A T3 thread runs Claude in the sandbox, as T3's server starts it. It uses
 the same sign-in as `ds9 agent`: `sbx`'s, on the sandbox's side. The T3
@@ -576,9 +581,10 @@ ds9 create: images/tmpl_x was built for claude, and this sandbox runs codex. Bui
 ```
 
 DS9 records the agent: on the laptop it is `sbx`'s own record of the
-sandbox; in the cloud it is the label `ds9-agent`. A cloud sandbox with no
-label was made before DS9 recorded one, and reads `claude`. `ds9 ls` and
-`--json` show it.
+sandbox, read back after the create, so a `--base` folder or kit reference
+for another agent shows as that agent; in the cloud it is the label
+`ds9-agent`. A cloud sandbox with no label was made before DS9 recorded one,
+and reads `claude`. `ds9 ls` and `--json` show it.
 
 Flags: `--agent`, `--cloud`, `--name`, `--base`, `--kit`, `--repo`,
 `--ref`, `--upload DIR`, `--cpus`, `--memory GB`, `--ttl`,
@@ -776,9 +782,12 @@ ds9-clone-k3x9q   cloud  codex   running  restricted  3h
 ```
 
 AGENT is the agent the sandbox was made for (see `ds9 create`). A sandbox
-made before DS9 recorded one reads `claude`. In `--json`, `agent` is left
-out only for a cloud sandbox whose `ds9-agent` label names an agent this DS9
-doesn't know. A cloud sandbox also has `expiresAt`. If the cloud can't be listed, the laptop's
+made before DS9 recorded one reads `claude`. So does a laptop sandbox that
+came back from the cloud by a move, which `sbx` records as `shell`. A record
+that names an agent this DS9 doesn't know shows that name; in `--json` that
+row has `agentNamed` in place of `agent`, and `ds9 agent` refuses it:
+`DS9 can't tell which agent <box> runs: its record says "<name>"`. A cloud
+sandbox also has `expiresAt`. If the cloud can't be listed, the laptop's
 list is still shown and the failure is a warning. A `-` under NETWORK means DS9
 couldn't read it: a stopped cloud sandbox, or a cloud sandbox whose rules `sbx`
 has changed (`ds9 net allow` with the laptop on does that).
@@ -911,8 +920,12 @@ a usage error. So is `--` with `agent status` or `agent attach`.
 **The model** is, in order:
 
 1. `--model`;
-2. the environment variable `DS9_AGENT_MODEL`, when it is set and not empty;
+2. the sandbox's agent's own environment variable, when it is set and not
+   empty: `DS9_CLAUDE_MODEL` in a Claude sandbox, `DS9_CODEX_MODEL` in a
+   Codex one. Neither reaches the other agent's sandboxes;
 3. neither: the agent picks its own default.
+
+`DS9_AGENT_MODEL` is gone: set `DS9_CLAUDE_MODEL` in its place.
 
 While following, `ds9: model <model>` goes to stderr: the model the Claude
 CLI names in its first message, or for Codex, which names none, the one it
@@ -924,7 +937,8 @@ The other flags:
 
 - `--effort E` and `--resume ID` are passed to the CLI as given. `--resume`
   takes a session id. For Codex, `--effort` is one word (as
-  `model_reasoning_effort=E`), and `--resume` is Codex's thread id.
+  `model_reasoning_effort=E`), and `--resume` is Codex's thread id: letters,
+  digits and dashes only.
 - `--permission-mode P` (Claude only): `bypassPermissions` unless given. The
   sandbox is the limit. With a Codex sandbox it is a usage error: Codex
   always runs with its own checks off.
@@ -1624,7 +1638,7 @@ what a T3 thread names the sandbox by (see `ds9 create --t3`). `projectId`
 is left out when the sandbox has no checkout.
 A stopped sandbox is refused with `<box> is stopped. Start it first: ds9
 start <box> --local` (or `--cloud`). One without T3 is refused with `<box>
-has no T3 server. Make one with ds9 create --t3`.
+has no T3 server. Make one with ds9 create --agent <its agent> --t3`.
 
 ### `ds9 pair <box>`
 
@@ -1747,7 +1761,7 @@ plus `error` when there is one.
 A stopped sandbox is refused with `<box> is stopped. Start it first: ds9
 start <box>`: an exec would start a laptop sandbox, but not its T3 server.
 A sandbox without T3 is refused with `<box> has no T3 server. Make one with
-ds9 create --agent claude --t3`. A start or a send warns when the sandbox's T3 threads
+ds9 create --agent <its agent> --t3`. A start or a send warns when the sandbox's T3 threads
 have no Claude sign-in, as `ds9 pair` does (see "Claude in T3 threads"). A sandbox without a checkout has no project, and T3
 refuses the start with its own message. A thread started this way runs in
 full access. The laptop's T3 server doesn't list it; read it with
@@ -1816,9 +1830,10 @@ sandbox from it.
   template is first built, and keeps it. Neither `sbx` nor DS9's record
   notices a new T3 release. For a newer T3, remove the template
   (`sbx --cloud template ls`, then `sbx --cloud template rm <id>`), then run
-  `ds9 kit build --push --t3`. A change to a kit file also gives a new build.
-  A newer `claude` base agent or `sbx` is not noticed either: remove the
-  template and run `ds9 kit build --push` for those too.
+  `ds9 kit build --push --agent <agent> --t3`. A change to a kit file also
+  gives a new build. A newer `claude` or `codex` base agent or `sbx` is not
+  noticed either: remove the template and run `ds9 kit build --push --agent
+  <agent>` for those too.
 - `sbx` and the Docker token must be signed in to the same Docker account.
 - A kit that declares its agent context as both `agent-context@1` and `@2` is
   refused in the cloud (`agent-context: selected @1 and @2 requests cannot

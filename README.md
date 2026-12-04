@@ -30,8 +30,8 @@ that can use Docker Sandboxes, and a Claude subscription. Claude in a
 sandbox signs in through `sbx`. Setup asks for that, or run it yourself:
 
 ```fish
-ds9 claude login
-ds9 claude login --cloud
+ds9 login claude
+ds9 login claude --cloud
 ```
 
 The whole setup, step by step, is in [docs/setup.md](docs/setup.md).
@@ -53,13 +53,13 @@ Then `ds9 setup` checks what DS9 needs and walks you through what is missing.
 Run one command in a throwaway sandbox:
 
 ```fish
-ds9 run -- npm test
+ds9 run --agent claude -- npm test
 ```
 
 Make a sandbox with a clone, and run an agent in it:
 
 ```fish
-ds9 create --repo octocat/Hello-World
+ds9 create --agent claude --repo octocat/Hello-World
 ds9 agent ds9-hello-world-k3x9q "Fix the failing test and open a pull request" --detach
 ```
 
@@ -72,7 +72,7 @@ ds9 move ds9-hello-world-k3x9q --to cloud
 Make a sandbox that shows up in T3 Code, and pair a phone with it:
 
 ```fish
-ds9 create --t3 --repo octocat/Hello-World
+ds9 create --agent claude --t3 --repo octocat/Hello-World
 ds9 pair ds9-hello-world-p2m7d
 ```
 

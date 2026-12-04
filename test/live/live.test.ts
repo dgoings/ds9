@@ -676,7 +676,7 @@ liveTest("cloud: an agent run with no model names the one it ran on", { cloud: t
   await withBox(full(), { where: "cloud", ttl: "1h" }, async box => {
     const name = box.info.name;
     const env: Record<string, string | undefined> = { ...process.env };
-    delete env.DS9_AGENT_MODEL;
+    delete env.DS9_CLAUDE_MODEL;
     const done = await ds9cli<AgentJson>(["agent", name, "Reply with the word pong.", "--cloud"], { env, timeoutMs: 6 * MINUTE });
     ended(done, "the run with no model");
     assert.ok((done.result ?? "") !== "", "the run gave no result");

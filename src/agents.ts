@@ -9,17 +9,25 @@ export interface AgentFacts {
   base: string;       // sbx's kit for it: `sbx create <base>` on the laptop, the SDK's bundled kit of that name in the cloud
   service: string;    // the credential service of sbx's sign-in for it
   sbxSecret: string;  // that sign-in in the Docker cloud account, by its name in the Docker API
+  modelVar: string;   // the environment variable with the model ds9 agent gives it when there is no --model
 }
 
 export const AGENT: Record<Agent, AgentFacts> = {
-  claude: { title: "Claude", base: "claude", service: "anthropic", sbxSecret: "docker-sbx:anthropic" },
-  codex: { title: "Codex", base: "codex", service: "openai", sbxSecret: "docker-sbx:openai" },
+  claude: { title: "Claude", base: "claude", service: "anthropic", sbxSecret: "docker-sbx:anthropic", modelVar: "DS9_CLAUDE_MODEL" },
+  codex: { title: "Codex", base: "codex", service: "openai", sbxSecret: "docker-sbx:openai", modelVar: "DS9_CODEX_MODEL" },
 };
 
 export const isAgent = (x: unknown): x is Agent => typeof x === "string" && (AGENTS as readonly string[]).includes(x);
 
 // A sandbox's agent from its record. A sandbox with none was made before DS9 recorded it, when every one ran Claude.
-export const agentOf = (info: { agent?: Agent }): Agent => info.agent ?? "claude";
+// Undefined when the record names an agent DS9 doesn't know.
+export const agentOf = (info: { agent?: Agent; agentNamed?: string }): Agent | undefined =>
+  info.agent ?? (info.agentNamed === undefined ? "claude" : undefined);
+// The agent as a person reads it in a listing: the one DS9 knows, else what the record says.
+export const agentShown = (info: { agent?: Agent; agentNamed?: string }): string => agentOf(info) ?? info.agentNamed ?? "-";
+// What a sandbox whose agent DS9 doesn't know is refused with.
+export const unknownAgent = (info: { name: string; agentNamed?: string }): string =>
+  `DS9 can't tell which agent ${info.name} runs: its record says ${JSON.stringify(info.agentNamed ?? "")}. Use a sandbox this DS9 made, or a newer DS9`;
 
 // The command that makes sbx's sign-in for the agent on that side (src/cli/login.ts).
 export const loginCommand = (agent: Agent, cloud = false): string => `ds9 login ${agent}${cloud ? " --cloud" : ""}`;

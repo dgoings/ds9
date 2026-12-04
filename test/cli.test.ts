@@ -672,11 +672,36 @@ test("--permission-mode is passed on", async () => {
   await main(["agent", "ds9-a", "go", "--permission-mode", "plan"], t);
   assert.deepEqual(t.ds9.agents[0], { prompt: "go", permissionMode: "plan" });
 });
-test("the model is --model, then DS9_AGENT_MODEL, then left to the CLI", async () => {
-  t.env.DS9_AGENT_MODEL = "claude-haiku-5-5";
+test("the model is --model, then the agent's own variable, DS9_CLAUDE_MODEL or DS9_CODEX_MODEL, then left to the agent", async () => {
+  t.env.DS9_CLAUDE_MODEL = "claude-haiku-5-5";
+  t.env.DS9_CODEX_MODEL = "gpt-6.2-sol";
   await main(["agent", "ds9-a", "go", "--model", "m"], t); assert.equal(t.ds9.agents[0]!.model, "m");
   await main(["agent", "ds9-a", "go"], t); assert.equal(t.ds9.agents[1]!.model, "claude-haiku-5-5");
-  t.env.DS9_AGENT_MODEL = ""; assert.equal(await main(["agent", "ds9-a", "go"], t), 0); assert.equal("model" in t.ds9.agents[2]!, false);
+  t.ds9.boxAgent = "codex";
+  await main(["agent", "ds9-a", "go"], t); assert.equal(t.ds9.agents[2]!.model, "gpt-6.2-sol");
+  await main(["agent", "ds9-a", "go", "--model", "gpt-x"], t); assert.equal(t.ds9.agents[3]!.model, "gpt-x");
+  // Empty is unset.
+  t.env.DS9_CODEX_MODEL = ""; await main(["agent", "ds9-a", "go"], t); assert.equal("model" in t.ds9.agents[4]!, false);
+  t.ds9.boxAgent = "claude";
+  t.env.DS9_CLAUDE_MODEL = ""; assert.equal(await main(["agent", "ds9-a", "go"], t), 0); assert.equal("model" in t.ds9.agents[5]!, false);
+});
+test("each agent's variable reaches only its own sandboxes, and DS9_AGENT_MODEL is gone", async () => {
+  t.env.DS9_CLAUDE_MODEL = "claude-haiku-5-5";
+  t.env.DS9_AGENT_MODEL = "claude-opus-5-5";
+  t.ds9.boxAgent = "codex";
+  // With no model, a Codex resume keeps its session's.
+  await main(["agent", "ds9-a", "go"], t); assert.equal("model" in t.ds9.agents[0]!, false);
+  await main(["agent", "ds9-a", "go", "--resume", "t-1"], t); assert.equal("model" in t.ds9.agents[1]!, false);
+  t.ds9.boxAgent = "claude";
+  t.env.DS9_CODEX_MODEL = "gpt-6.2-sol";
+  await main(["agent", "ds9-a", "go"], t); assert.equal(t.ds9.agents[2]!.model, "claude-haiku-5-5");
+  delete t.env.DS9_CLAUDE_MODEL;
+  await main(["agent", "ds9-a", "go"], t); assert.equal("model" in t.ds9.agents[3]!, false);
+});
+test("ls shows what the record says for an agent DS9 doesn't know", async () => {
+  t.ds9.listed = { boxes: [{ name: "ds9-a", where: "cloud", id: "1", status: "running", agentNamed: "gemini" }], warnings: [] };
+  await main(["ls"], t);
+  assert.match(t.out, /^ds9-a {2}cloud {2}gemini /m);
 });
 test("following says which model ran", async () => {
   t.ds9.fakeRun.lines = [{ type: "system", subtype: "init", model: "claude-sonnet-5-5" }, said("hi")];
@@ -1435,7 +1460,7 @@ test("kit build without --push, or with another word than build, is a usage erro
   assert.match(t.err, /kit build needs --push: a create on the laptop builds its kits itself/);
   t.err = "";
   assert.equal(await main(["kit", "other", "--push"], t), 2);
-  assert.match(t.err, /give a kit command: ds9 kit build --push/);
+  assert.match(t.err, /give a kit command: ds9 kit build --push --agent claude\|codex/);
   assert.equal(await main(["kit", "--push"], t), 2);
   assert.deepEqual(t.ds9.built, []);
 });
@@ -1673,7 +1698,7 @@ test("thread in a sandbox without T3 fails with the --json failure shape", async
   const r = JSON.parse(t.out);
   assert.equal(r.ok, false);
   assert.equal(r.error.step, "thread");
-  assert.match(r.error.message, /ds9-a has no T3 server\. Make one with ds9 create --t3/);
+  assert.match(r.error.message, /ds9-a has no T3 server\. Make one with ds9 create --agent claude --t3/);
 });
 test("thread in a stopped sandbox says to start it", async () => {
   t.ds9.status = "stopped";

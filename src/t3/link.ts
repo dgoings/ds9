@@ -1,5 +1,6 @@
 import type { Box } from "../box.ts";
 import { Ds9Error } from "../errors.ts";
+import { agentOf } from "../agents.ts";
 import type { Runner } from "../proc.ts";
 import { savedRoutes, serve, type Scheme } from "../tailnet/layer.ts";
 import { timed } from "../timing.ts";
@@ -162,7 +163,7 @@ export async function mintToken(box: Box, label: string): Promise<string> {
 async function ready(box: Box): Promise<void> {
   const { name, status, where } = box.info;
   if (status !== "running") throw fail(`${name} is ${status}. Start it first: ds9 start ${name} ${where === "cloud" ? "--cloud" : "--local"}`);
-  if (!(await hasT3(box))) throw fail(`${name} has no T3 server. Make one with ds9 create --t3`);
+  if (!(await hasT3(box))) throw fail(`${name} has no T3 server. Make one with ds9 create --agent ${agentOf(box.info) ?? "<agent>"} --t3`);
 }
 
 const time = (e: T3Environment): number => {
