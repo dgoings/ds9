@@ -1,12 +1,21 @@
 {
   "name": "ds9",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "license": "FSL-1.1-MIT",
   "type": "module",
   "private": true,
-  "engines": { "node": ">=26" },
-  "bin": { "ds9": "./dist/cli/main.js" },
-  "exports": { ".": "./dist/index.js", "./cloud": "./dist/cloud/index.js", "./tailnet": "./dist/tailnet/index.js", "./t3": "./dist/t3/index.js" },
+  "engines": {
+    "node": ">=26"
+  },
+  "bin": {
+    "ds9": "./dist/cli/main.js"
+  },
+  "exports": {
+    ".": "./dist/index.js",
+    "./cloud": "./dist/cloud/index.js",
+    "./tailnet": "./dist/tailnet/index.js",
+    "./t3": "./dist/t3/index.js"
+  },
   "scripts": {
     "test": "node --test \"test/*.test.ts\" \"test/live/*.test.ts\"",
     "test:sandbox": "sh scripts/test-in-sandbox",
@@ -14,6 +23,11 @@
     "typecheck": "tsc --noEmit",
     "build": "tsc -p tsconfig.build.json"
   },
-  "dependencies": { "@docker/sandboxes": "0.53.0" },
-  "devDependencies": { "@types/node": "^26.0.0", "typescript": "^5.9.0" }
+  "dependencies": {
+    "@docker/sandboxes": "0.53.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.0.0",
+    "typescript": "^5.9.0"
+  }
 }
