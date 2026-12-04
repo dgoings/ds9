@@ -199,7 +199,13 @@ async function cloudSecrets(backend: Backend, chosen: [string, Layer][], given: 
   if (backend.secretNames === undefined || (wanted.length === 0 && named)) return [];
   let names: string[];
   try { names = await timed("cloud secrets", () => backend.secretNames!()); } catch (e) {
-    for (const w of wanted) warnings.push(`couldn't list the Docker account's secrets (${reason(e)}), so ${w.name} was not attached: ${w.missing}`);
+    const failed = `couldn't list the Docker account's secrets (${reason(e)}), so`;
+    // A Claude sign-in a layer brings and sbx's are one warning, since only one of them would have been attached.
+    const claude = wanted.filter(w => w.claude === true).map(w => w.name);
+    if (!named) {
+      warnings.push(`${failed} no Claude sign-in from sbx${claude.length === 0 ? "" : " or DS9"} was attached (${[SBX_CLAUDE_SECRET, ...claude].join(", ")})`);
+    }
+    for (const w of wanted) if (w.claude !== true) warnings.push(`${failed} ${w.name} was not attached: ${w.missing}`);
     return [];
   }
   const sbx = !named && names.includes(SBX_CLAUDE_SECRET);
@@ -378,6 +384,12 @@ export function makeDs9(deps: Deps): Ds9 {
       // (the CLI resolves `--kit ./x` against the folder it runs in, so `--kit ./.ds9/node` from the project folder is the file's kit).
       const kits = once([...ownKits, ...chosen.flatMap(([, layer]) => layer.kits ?? [])]);
       const cloudKits = where === "cloud" && kits.length > 0;
+      // The cloud refuses a sandbox with two Claude sign-ins attached, but only after the template is made. The service
+      // name "anthropic" may be either of them, so only the two names count here.
+      const claudeNamed = once((options.secrets ?? []).filter(n => n === CLAUDE_SECRET || n === SBX_CLAUDE_SECRET));
+      if (where === "cloud" && claudeNamed.length > 1) {
+        throw new Ds9Error("create", `a cloud sandbox takes one Claude sign-in, and this create names ${claudeNamed.length}: ${claudeNamed.join(", ")}. Give only one of them`);
+      }
       if (cloudKits) {
         if (options.base !== undefined) {
           throw new Ds9Error("create", "in the cloud, kits are built on Docker's claude agent, so --base can't be given with kits or a layer that brings them");
