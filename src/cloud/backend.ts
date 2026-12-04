@@ -130,7 +130,7 @@ export class CloudBackend implements Backend {
       throw new Ds9Error("create", `${spec.name} was created but didn't start: ${message(e)}`, { ...(leftBehind === undefined ? {} : { leftBehind }), cause: e });
     }
     this.ids.set(spec.name, made.id);
-    const box: BoxInfo = { name: spec.name, where: "cloud", id: made.id, status: status(made.status) };
+    const box: BoxInfo = { name: spec.name, where: "cloud", id: made.id, status: status(made.status), agent: spec.agent };
     if (made.createdAt !== undefined) box.createdAt = made.createdAt;
     if (made.expiresAt !== undefined) box.expiresAt = made.expiresAt;
     if (spec.network === "restricted") box.network = "restricted";

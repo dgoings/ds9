@@ -629,7 +629,9 @@ test("the SDK's 404 on a get by id becomes SandboxGone, and no other error does"
 // The agent on a cloud sandbox: the ds9-agent label beside ds9 (docs/superpowers/specs/2026-12-04-ds9-codex-design.md).
 test("create labels the sandbox with its agent and launches the agent's kit", async () => {
   api.sandboxes = [];
-  await backend.create(spec({ agent: "codex", base: "codex" }));
+  const made = await backend.create(spec({ agent: "codex", base: "codex" }));
+  // The box a create gives back says its agent, as a listing of it does.
+  assert.equal(made.agent, "codex");
   const sent = api.calls[0]![1] as CloudCreate;
   assert.equal(sent.kit, "codex");
   assert.deepEqual(sent.labels, { ds9: "1", "ds9-agent": "codex" });

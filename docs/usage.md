@@ -952,7 +952,7 @@ when the run ended in an error, and then `ds9 agent: <error>` is the last
 line. With `--json` nothing is printed until the end, then one line:
 
 ```json
-{"run":"20261128t101500z-ab12","agent":"claude","box":"ds9-demo","where":"local","state":"exited","exitCode":0,"sessionId":"4f1c2a9e-...","result":"Done.","isError":false,"model":"claude-sonnet-5-5","blocked":[]}
+{"run":"20261128t101500z-ab12","box":"ds9-demo","where":"local","agent":"claude","state":"exited","exitCode":0,"sessionId":"4f1c2a9e-...","model":"claude-sonnet-5-5","result":"Done.","isError":false,"blocked":[]}
 ```
 
 `model`, `error` and `warnings` appear when there are any.
