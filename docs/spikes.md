@@ -3992,6 +3992,37 @@ Day 0 (17 s, sandbox removed):
   better sign-in for T3 (a refresh token and no yearly `setup-token`),
   attached with `--secret docker-sbx:anthropic` in place of `ds9-claude`.
 
+### The laptop sign-in (2026-12-04, day 0)
+
+`sbx` 0.55.0. Since 0.55 a laptop sandbox has its own Claude login: run
+`/login` inside one (`sbx run claude`) and sbx stores the result on the host
+as the global secret `anthropic`, shared with every laptop sandbox.
+`sbx secret ls` shows it as "(oauth configured)". Anthropic `--oauth` in
+`sbx secret set` is still cloud only.
+
+How the first login went, from away from the laptop: tmux drove
+`sbx run claude` on the laptop, `/login` printed a short sbx-brokered
+`claude.ai/oauth/authorize` link, Dylan opened it on another machine, and the
+code came back through a secret card into the paste box. Claude said "Login
+successful". The code file was deleted after use.
+
+What a laptop sandbox sees, checked without printing any value:
+
+- No `CLAUDE_CODE_OAUTH_TOKEN`, and `SBX_CRED_ANTHROPIC_MODE=none`.
+- `/home/agent/.claude/.credentials.json` holds an access token and a
+  refresh token with the usual `sk-ant-oat` and `sk-ant-ort` prefixes, but
+  each is 26 characters and contains "proxy-managed". They are placeholders.
+  The real tokens stay on the host, and sbx's proxy puts them on the request.
+  So the in-sandbox agent can't read or leak them.
+
+With main's sbx-signin change, `ds9 create` then `ds9 agent ... --json` on
+the laptop ran on sbx's sign-in (`"signIn":"sbx"`) and replied pong, with no
+token of DS9's. The daily check now runs this too (`laptop=` and `lpong=`
+in the log), from 2026-12-04.
+
+Open: does the host renew the laptop login on its own, as the cloud does?
+The daily `lpong` answers that over the coming days.
+
 ## The secrets a cloud sandbox has attached (2026-12-03)
 
 Story DS9-01M8YZSNJFZPD6SAYAZ7SQ25Z0. The SDK, `@docker/sandboxes`, at
