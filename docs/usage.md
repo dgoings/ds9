@@ -412,15 +412,19 @@ with it.
 ## The GitHub secret
 
 A cloud sandbox is signed in to GitHub by a secret stored in the Docker
-cloud account. One command stores it:
+cloud account. A laptop sandbox is signed in by the `github` secret that
+`sbx` keeps on the laptop. The two are separate. `ds9 setup` stores each
+from `gh` when it is missing. By hand:
 
 ```fish
+gh auth token | sbx secret set github
 gh auth token | sbx --cloud secret set github
 ```
 
-You run it once. DS9 never stores this secret and never reads its value.
-(The one secret DS9 stores is the Claude sign-in, with `ds9 claude store`.)
-The secret shows in the account as `docker-sbx:github`. The token is the one
+You do it once. DS9 never reads the secret's value, and setup never
+replaces one that is there. (The only other secret DS9 stores in `sbx` is
+the Claude sign-in, with `ds9 claude store`.) The cloud secret shows in the
+account as `docker-sbx:github`. The token is the one
 `gh` holds, so it reaches every repo you can reach.
 
 A sandbox moved to the cloud takes the secret by itself. A sandbox made in
@@ -485,32 +489,43 @@ sides.
 ### `ds9 setup`
 
 ```fish
-ds9 setup [--tailnet] [--t3] [--check] [--json]
+ds9 setup [--tailnet] [--t3] [--check] [--replace-skill] [--json]
 ```
 
 Checks what DS9 needs on this laptop, in order, and in a terminal walks you
 through what is missing. Each step checks first. A missing one says what to
-do in a line or two, then asks for a value or waits while you do it (type
-`skip` to go on), and checks again. What is in place is left alone, so it is
+do in a line or two, then asks for a value or waits while you do it (press
+Enter to check again), and checks again. If it is still missing, setup goes
+on to the next step. Ctrl-C at any prompt stops setup, with exit code 130. What is in place is left alone, so it is
 safe to run again.
 
 The steps: macOS; Node 26; `sbx`; the Docker CLI with `buildx`; the Git
-identity; `gh`, signed in; `sbx` signed in; the Docker username and token;
-the Claude token; the `ds9-subagents` skill. `--tailnet` adds `tailscale`
+identity; `gh`, signed in; `sbx` signed in; the GitHub token for sandboxes;
+the Docker username and token; the Claude token; the `ds9-subagents` skill. `--tailnet` adds `tailscale`
 signed in, the tailnet policy and the Tailscale OAuth client. `--t3` adds
 those, the T3 CLI, the T3 app answering, and a note on the Labs setting.
 
 - **`sbx login`, `claude setup-token`, `gh auth login`:** setup says to run
   them, in another terminal. It never runs them.
+- **The GitHub token for sandboxes** is the `github` secret `sbx` keeps, on
+  the laptop and in the cloud (see "The GitHub secret"). Setup reads only the
+  names `sbx secret ls` and `sbx --cloud secret ls` list. When one is
+  missing and `gh` is signed in, it asks, then pipes `gh auth token` into
+  `sbx secret set github` or `sbx --cloud secret set github`. The token goes
+  through stdin only. A secret that is there is never replaced.
 - **Secrets** are read without echo and stored in the keychain items DS9
   reads, through `security` on stdin, so never on a command line. They are
   never printed. A keychain item that is already there is replaced only on a
-  yes. An environment variable that takes an item's place counts as in place.
+  yes, and the replace keeps the item's account. Setup checks that an item
+  is there, not what is in it. An environment variable that takes an item's
+  place counts as in place.
 - **The skill** is copied from the install into
   `~/.claude/skills/ds9-subagents`, with a file `.ds9-install.json` that
   records what it copied. A copy that still matches that record is updated
-  without asking. A symlink, or a copy changed since, is named and replaced
-  only on a yes; a symlink's target is never touched.
+  without asking. A symlink, or a copy changed since, is a note: setup leaves
+  it and asks nothing. `--replace-skill` puts the install's copy in its
+  place; a symlink's target is never touched. An install with no skill to
+  copy reports the step missing.
 - **The tailnet policy** can't be checked from the laptop. While the OAuth
   client is missing, setup prints the policy from [setup.md](setup.md) and
   waits while you apply it.

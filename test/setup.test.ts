@@ -1,20 +1,27 @@
 import { test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ProcOptions, Runner } from "../src/proc.ts";
-import { setup, TAILNET_POLICY, type Prompter, type SetupDeps, type SetupOptions } from "../src/cli/setup.ts";
+import { setup, SetupInterrupted, TAILNET_POLICY, type Prompter, type SetupDeps, type SetupOptions } from "../src/cli/setup.ts";
 import { main } from "../src/cli/main.ts";
 
 // A laptop, as the runner sees it. Each answer reads this state, so a check after a fix sees the fix.
 interface World {
   sbx: boolean; signedIn: boolean; buildx: boolean; gitName?: string; gitEmail?: string; gh: boolean; ghAuth: boolean;
   keychain: Map<string, string>; tailscale: boolean; tailscaleUp: boolean; t3Answers: boolean;
+  // Each keychain item's account, when it isn't the default.
+  accounts: Map<string, string>;
+  // sbx's github secret, on the laptop and in the cloud. `undefined`: listing it fails.
+  localGithub: boolean | undefined; cloudGithub: boolean | undefined;
+  // What sbx says when storing a secret fails. Undefined: it succeeds.
+  secretSetFails?: string;
 }
 const DOCKER_TOKEN = "dckr_pat_abcdef0123456789";
 const CLAUDE_TOKEN = "sk-ant-oat01-secretsecretsecret";
 const TS_SECRET = "tskey-client-kxxxxx-secretvalue";
+const GH_TOKEN = "gho_fakeGithubToken0123456789";
 
 let dir: string;
 let home: string;
@@ -27,8 +34,10 @@ let printed: string;
 const fullWorld = (): World => ({
   sbx: true, signedIn: true, buildx: true, gitName: "Ann Example", gitEmail: "ann@example.com", gh: true, ghAuth: true,
   keychain: new Map([["ds9-docker-username", "ann"], ["ds9-docker-pat", DOCKER_TOKEN], ["ds9-claude-token", CLAUDE_TOKEN]]),
-  tailscale: true, tailscaleUp: true, t3Answers: true,
+  tailscale: true, tailscaleUp: true, t3Answers: true, accounts: new Map(), localGithub: true, cloudGithub: true,
 });
+// What `sbx --cloud secret ls` prints: metadata, no values.
+const cloudSecrets = (github: boolean) => "NAME                SERVICE   SCOPE\n" + (github ? "docker-sbx:github   github    account\n" : "") + "docker              docker    account\n";
 
 const missing = (program: string): never => { throw new Error(`could not start ${program}: spawn ${program} ENOENT`); };
 const runner: Runner = async (argv, opts) => {
@@ -41,6 +50,14 @@ const runner: Runner = async (argv, opts) => {
     case "sbx":
       if (!world.sbx) return missing("sbx");
       if (a === "version") return ok("sbx version v0.54.1 abc\n");
+      if (a === "secret ls --service github -q") return world.localGithub === undefined ? fail(1, "cannot list secrets") : ok(world.localGithub ? "github\n" : "");
+      if (a === "--cloud secret ls") return world.cloudGithub === undefined ? fail(1, "cannot list secrets") : ok(cloudSecrets(world.cloudGithub));
+      if (a === "secret set github" || a === "--cloud secret set github") {
+        if (world.secretSetFails !== undefined) return fail(1, world.secretSetFails);
+        if (String(opts?.input ?? "") !== GH_TOKEN + "\n") return fail(1, "no token on stdin");
+        if (a.startsWith("--cloud")) world.cloudGithub = true; else world.localGithub = true;
+        return ok("Secret stored\n");
+      }
       if (a === "diagnose --format json") {
         return ok(JSON.stringify({ checks: [{ id: "daemon", status: "pass" }, { id: "authentication", status: world.signedIn ? "pass" : "fail", message: world.signedIn ? "authenticated" : "not authenticated" }] }));
       }
@@ -56,14 +73,18 @@ const runner: Runner = async (argv, opts) => {
       if (!world.gh) return missing("gh");
       if (a === "--version") return ok("gh version 2.80.0\n");
       if (a === "auth status") return world.ghAuth ? ok() : fail(1, "You are not logged into any GitHub hosts.");
+      if (a === "auth token") return world.ghAuth ? ok(GH_TOKEN + "\n") : fail(1, "no oauth token found");
       return fail(2);
     case "security": {
-      if (args[0] === "find-generic-password" && args.length === 3) return world.keychain.has(args[2]!) ? ok("attributes\n") : fail(44);
+      if (args[0] === "find-generic-password" && args.length === 3) {
+        return world.keychain.has(args[2]!) ? ok(`attributes:\n    "acct"<blob>="${world.accounts.get(args[2]!) ?? "ann"}"\n    "svce"<blob>="${args[2]}"\n`) : fail(44);
+      }
       if (args[0] === "find-generic-password" && args[3] === "-w") return world.keychain.has(args[2]!) ? ok(world.keychain.get(args[2]!) + "\n") : fail(44);
       if (a === "-i") {
         const m = /^add-generic-password -U -s "([^"]+)" -a "([^"]+)" -w "([^"]+)"\n$/.exec(String(opts?.input ?? ""));
         if (m === null) return fail(1, "bad input");
         world.keychain.set(m[1]!, m[3]!);
+        world.accounts.set(m[1]!, m[2]!);
         return ok();
       }
       return fail(2);
@@ -97,7 +118,7 @@ const deps = (prompt?: Prompter, over: Partial<SetupDeps> = {}): SetupDeps => ({
   out: (s: string) => { printed += s; }, ...(prompt === undefined ? {} : { prompt }), ...over,
 });
 const run = (prompt?: Prompter, opts: Partial<SetupOptions> = {}, over: Partial<SetupDeps> = {}) =>
-  setup(deps(prompt, over), { tailnet: false, t3: false, check: false, ...opts });
+  setup(deps(prompt, over), { tailnet: false, t3: false, check: false, replaceSkill: false, ...opts });
 const skillDir = () => join(home, ".claude", "skills", "ds9-subagents");
 const writes = () => calls.filter(c => c.argv[0] === "security" && c.argv[1] === "-i");
 const ran = (...argv: string[]) => calls.some(c => argv.every((x, i) => c.argv[i] === x));
@@ -214,14 +235,14 @@ test("sbx not signed in: setup tells the user to run sbx login, waits, then chec
   assert.equal(report.steps.find(s => s.id === "sbx-login")?.state, "ok");
   assert.equal(ran("sbx", "login"), false);
   assert.match(printed, /sbx login/);
-  assert.match(prompt.asked[0]!.question, /Enter/);
+  assert.match(prompt.asked[0]!.question, /Press Enter to check again/);
   assert.equal(report.ok, true);
 });
 
 test("a step the user skips stays missing and setup goes on to the next", async () => {
   world.signedIn = false;
   world.keychain.delete("ds9-claude-token");
-  const prompt = new Answers(["skip", ""]);
+  const prompt = new Answers(["", ""]);
   const report = await run(prompt);
   assert.equal(report.ok, false);
   assert.equal(report.steps.find(s => s.id === "sbx-login")?.state, "missing");
@@ -261,6 +282,29 @@ test("a yes replaces the existing item", async () => {
   world.keychain.set("ds9-docker-username", "old");
   await run(new Answers(["y", "ann", DOCKER_TOKEN]));
   assert.equal(world.keychain.get("ds9-docker-username"), "ann");
+});
+
+test("a replace keeps the account the item was made with, so it updates that item", async () => {
+  world.keychain.delete("ds9-docker-pat");
+  world.keychain.set("ds9-docker-username", "old");
+  world.accounts.set("ds9-docker-username", "someone-else");
+  await run(new Answers(["y", "ann", DOCKER_TOKEN]));
+  const input = String(writes()[0]?.opts?.input ?? "");
+  assert.match(input, /-s "ds9-docker-username" -a "someone-else"/);
+  // A new item takes the user's name.
+  assert.match(String(writes()[1]?.opts?.input ?? ""), /-s "ds9-docker-pat" -a "ann"/);
+});
+
+test("a failed keychain write prints only the redacted message, never the value", async () => {
+  world.keychain.delete("ds9-claude-token");
+  const failing: Runner = async (argv, opts) => {
+    if (argv[0] === "security" && argv[1] === "-i") { calls.push({ argv }); return { code: 1, stdout: "", stderr: `could not add ${CLAUDE_TOKEN}` }; }
+    return runner(argv, opts);
+  };
+  const report = await run(new Answers([CLAUDE_TOKEN]), {}, { runner: failing });
+  assert.equal(printed.includes(CLAUDE_TOKEN), false);
+  assert.match(printed, /security exited 1 storing ds9-claude-token: could not add <redacted>/);
+  assert.equal(report.steps.find(s => s.id === "claude-token")?.state, "missing");
 });
 
 test("the Claude token: setup says to run claude setup-token, reads it without echo and stores ds9-claude-token", async () => {
@@ -319,35 +363,70 @@ test("--check calls an older copy of the skill missing and leaves it", async () 
   assert.match(readFileSync(join(skillDir(), "SKILL.md"), "utf8"), /version one/);
 });
 
-test("a copy of the skill changed by hand is named, and replaced only on a yes", async () => {
+test("a copy of the skill changed by hand is a note, asks nothing, and is replaced only with --replace-skill", async () => {
   await installSkill();
   writeFileSync(join(skillDir(), "SKILL.md"), "my own edits\n");
   printed = "";
-  const no = new Answers(["n"]);
-  const kept = await run(no);
-  assert.match(no.asked[0]!.question, /Replace/);
+  const prompt = new Answers([]);
+  const kept = await run(prompt);
+  assert.deepEqual(prompt.asked, []);
   assert.equal(readFileSync(join(skillDir(), "SKILL.md"), "utf8"), "my own edits\n");
   assert.equal(kept.steps.find(s => s.id === "skill")?.state, "note");
+  assert.match(kept.steps.find(s => s.id === "skill")?.fix ?? "", /ds9 setup --replace-skill/);
   assert.equal(kept.ok, true);
-  await run(new Answers(["y"]));
+  await run(new Answers([]), { replaceSkill: true });
   assert.match(readFileSync(join(skillDir(), "SKILL.md"), "utf8"), /version one/);
 });
 
-test("a symlink in the skill's place is named, left on a no, and replaced on a yes without touching its target", async () => {
+test("a symlink in the skill's place is a note on every run, and --replace-skill replaces it without touching its target", async () => {
   const other = join(dir, "checkout", "skills", "ds9-subagents");
   mkdirSync(other, { recursive: true });
   writeFileSync(join(other, "SKILL.md"), "checkout copy\n");
   mkdirSync(join(home, ".claude", "skills"), { recursive: true });
   symlinkSync(other, skillDir());
-  const no = new Answers(["n"]);
-  await run(no);
+  for (let i = 0; i < 2; i++) {
+    const prompt = new Answers([]);
+    const report = await run(prompt);
+    assert.deepEqual(prompt.asked, []);
+    assert.equal(report.steps.find(s => s.id === "skill")?.state, "note");
+    assert.equal(report.ok, true);
+  }
   assert.match(printed, /symlink/);
-  assert.match(no.asked[0]!.question, /Replace/);
   assert.equal(readlinkSync(skillDir()), other);
-  await run(new Answers(["y"]));
+  // --check never replaces, even with the flag.
+  await run(undefined, { check: true, replaceSkill: true });
+  assert.equal(readlinkSync(skillDir()), other);
+  const report = await run(new Answers([]), { replaceSkill: true });
+  assert.equal(report.steps.find(s => s.id === "skill")?.state, "ok");
   assert.equal(lstatSync(skillDir()).isSymbolicLink(), false);
   assert.match(readFileSync(join(skillDir(), "SKILL.md"), "utf8"), /version one/);
   assert.equal(readFileSync(join(other, "SKILL.md"), "utf8"), "checkout copy\n");
+});
+
+test("an install with no skill to copy reports the skill missing, and the rest of setup still runs", async () => {
+  const gone = join(dir, "nowhere", "ds9-subagents");
+  for (const opts of [{ check: true }, {}]) {
+    printed = "";
+    const report = await run(opts.check ? undefined : new Answers([]), opts, { skillSource: gone });
+    const skill = report.steps.find(s => s.id === "skill")!;
+    assert.equal(skill.state, "missing");
+    assert.match(skill.detail, /no skills\/ds9-subagents/);
+    assert.match(skill.fix ?? "", /[Rr]einstall/);
+    assert.equal(existsSync(skillDir()), false);
+  }
+  // A symlink in place, with no source to compare it to, is the same.
+  mkdirSync(join(home, ".claude", "skills"), { recursive: true });
+  symlinkSync(join(dir, "elsewhere"), skillDir());
+  const report = await run(undefined, { check: true }, { skillSource: gone });
+  assert.equal(report.steps.find(s => s.id === "skill")?.state, "missing");
+});
+
+test("installing the skill stages the copy outside ~/.claude/skills, and clears a copy an interrupt left there", async () => {
+  mkdirSync(join(home, ".claude", "skills", "ds9-subagents.ds9-new"), { recursive: true });
+  writeFileSync(join(home, ".claude", "skills", "ds9-subagents.ds9-new", "SKILL.md"), "half a copy\n");
+  await installSkill();
+  assert.equal(existsSync(join(home, ".claude", "skills", "ds9-subagents.ds9-new")), false);
+  assert.deepEqual(readdirSync(join(home, ".claude", "skills")), ["ds9-subagents"]);
 });
 
 test("a symlink to this install's own skill is in place", async () => {
@@ -441,4 +520,124 @@ test("ds9 setup takes no arguments", async () => {
 test("the policy setup prints is the one docs/setup.md gives", () => {
   const docs = readFileSync(new URL("../docs/setup.md", import.meta.url), "utf8");
   assert.ok(docs.includes(TAILNET_POLICY), "docs/setup.md and TAILNET_POLICY differ");
+});
+
+test("Ctrl-C at a prompt stops ds9 setup with exit 130 and one line, and the prompter is closed", async () => {
+  world.keychain.delete("ds9-claude-token");
+  let closed = false;
+  const prompt: Prompter = {
+    line: () => Promise.reject(new SetupInterrupted()),
+    secret: () => Promise.reject(new SetupInterrupted()),
+    close: () => { closed = true; },
+  };
+  const out: string[] = [];
+  const err: string[] = [];
+  const code = await main(["setup"], {
+    stdout: s => out.push(s), stderr: s => err.push(s), cwd: dir, env: { USER: "ann", DS9_T3_CLI: t3cli }, runner, home, platform: "darwin", prompt,
+  });
+  assert.equal(code, 130);
+  assert.equal(err.join("").trim().split("\n").length, 1);
+  assert.match(err.join(""), /stopped/);
+  assert.equal(closed, true);
+  assert.deepEqual(writes(), []);
+});
+
+// The GitHub token for sandboxes: sbx's github secret, on the laptop and in the cloud.
+const github = (r: { steps: { id: string; state: string; detail: string; fix?: string }[] }) => r.steps.find(s => s.id === "github-secret")!;
+const secretSets = () => calls.filter(c => c.argv[0] === "sbx" && c.argv.includes("set"));
+
+test("with sbx's github secret on the laptop and in the cloud, setup reports it and stores nothing", async () => {
+  const report = await run(new Answers([]));
+  assert.equal(github(report).state, "ok");
+  assert.deepEqual(secretSets(), []);
+  assert.equal(ran("gh", "auth", "token"), false);
+});
+
+test("a missing github secret is stored from gh's token on a yes, through stdin only", async () => {
+  world.localGithub = false;
+  world.cloudGithub = false;
+  const prompt = new Answers([""]);
+  const report = await run(prompt);
+  assert.match(prompt.asked[0]!.question, /Store your GitHub token for sandboxes\? \[Y\/n\]/);
+  assert.equal(github(report).state, "ok");
+  assert.equal(world.localGithub, true);
+  assert.equal(world.cloudGithub, true);
+  assert.deepEqual(secretSets().map(c => c.argv.join(" ")), ["sbx secret set github", "sbx --cloud secret set github"]);
+  for (const c of calls) assert.ok(!c.argv.some(x => x.includes(GH_TOKEN)), c.argv.join(" "));
+  assert.equal(printed.includes(GH_TOKEN), false);
+  assert.equal(report.ok, true);
+});
+
+test("only the side that lacks the github secret is stored; one that is there is never replaced", async () => {
+  world.cloudGithub = false;
+  const report = await run(new Answers(["y"]));
+  assert.deepEqual(secretSets().map(c => c.argv.join(" ")), ["sbx --cloud secret set github"]);
+  assert.equal(github(report).state, "ok");
+});
+
+test("a no leaves the github secret missing, and nothing is stored", async () => {
+  world.localGithub = false;
+  const report = await run(new Answers(["n"]));
+  assert.deepEqual(secretSets(), []);
+  assert.equal(ran("gh", "auth", "token"), false);
+  assert.equal(github(report).state, "missing");
+  assert.equal(report.ok, false);
+});
+
+test("--check and a run with no terminal report a missing github secret with the commands, and store nothing", async () => {
+  world.localGithub = false;
+  world.cloudGithub = false;
+  for (const prompt of [undefined, new Answers([])]) {
+    printed = ""; calls = [];
+    const report = await run(prompt, { check: prompt !== undefined });
+    const step = github(report);
+    assert.equal(step.state, "missing");
+    assert.match(step.detail, /laptop.*cloud/);
+    assert.match(step.fix ?? "", /gh auth token \| sbx secret set github/);
+    assert.match(step.fix ?? "", /gh auth token \| sbx --cloud secret set github/);
+    assert.deepEqual(secretSets(), []);
+    assert.equal(ran("gh", "auth", "token"), false);
+  }
+});
+
+test("with gh not signed in, setup doesn't offer to store the github secret", async () => {
+  world.ghAuth = false;
+  world.localGithub = false;
+  // The one answer is for the gh step's wait.
+  const prompt = new Answers([""]);
+  const report = await run(prompt);
+  assert.equal(prompt.asked.length, 1);
+  assert.equal(github(report).state, "missing");
+  assert.match(github(report).fix ?? "", /gh auth login/);
+  assert.deepEqual(secretSets(), []);
+});
+
+test("a failed store of the github secret prints sbx's words with the token taken out", async () => {
+  world.localGithub = false;
+  world.secretSetFails = `rejected token ${GH_TOKEN}`;
+  const report = await run(new Answers([""]));
+  assert.equal(printed.includes(GH_TOKEN), false);
+  assert.match(printed, /sbx secret set github exited 1: rejected token <redacted>/);
+  assert.equal(github(report).state, "missing");
+});
+
+test("when sbx can't list its secrets, the github step is a note and nothing is stored", async () => {
+  world.cloudGithub = undefined;
+  const report = await run(new Answers([]));
+  const step = github(report);
+  assert.equal(step.state, "note");
+  assert.match(step.detail, /couldn't list/);
+  assert.deepEqual(secretSets(), []);
+});
+
+test("--json includes the github step", async () => {
+  world.cloudGithub = false;
+  const out: string[] = [];
+  const code = await main(["setup", "--json"], {
+    stdout: s => out.push(s), stderr: () => {}, cwd: dir, env: { USER: "ann", DS9_T3_CLI: t3cli }, runner, home, platform: "darwin",
+  });
+  assert.equal(code, 1);
+  const report = JSON.parse(out.join(""));
+  assert.equal(report.steps.find((s: { id: string }) => s.id === "github-secret").state, "missing");
+  assert.deepEqual(secretSets(), []);
 });

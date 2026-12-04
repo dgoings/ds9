@@ -21,6 +21,17 @@ export async function hasItem(runner: Runner, service: string): Promise<boolean>
   } catch { return false; }
 }
 
+// The account of the item, when it is there: "" when its account isn't plain text. Undefined when it is missing. Asks
+// for its attributes only, so the value is never read. A replace must name this account: `-U` matches on service and
+// account, so a different account would add a second item beside the first.
+export async function itemAccount(runner: Runner, service: string): Promise<string | undefined> {
+  try {
+    const r = await runner(["security", "find-generic-password", "-s", service], { timeoutMs: KEYCHAIN_LIMIT_MS });
+    if (r.code !== 0) return undefined;
+    return /^\s*"acct"<blob>="([^"]*)"\s*$/m.exec(r.stdout)?.[1] ?? "";
+  } catch { return undefined; }
+}
+
 // What a value may hold to go through `security -i` inside double quotes, with no escaping to get wrong. Tokens,
 // client ids, client secrets and Docker usernames all fit.
 const SAFE = /^[A-Za-z0-9._~+/=:@-]+$/;

@@ -20,7 +20,8 @@ ds9 setup
 
 `ds9 setup` checks each thing DS9 needs, in order. When one is missing, it
 says what to do in a line or two, asks for a value or waits while you do it,
-and checks again. It is safe to run again: what is in place is left alone.
+and checks again. While it waits, press Enter to check again. Ctrl-C stops
+setup. It is safe to run again: what is in place is left alone.
 
 It checks:
 
@@ -28,13 +29,17 @@ It checks:
   identity, and `gh`, signed in;
 - that `sbx` is signed in. Run `sbx login` yourself when it asks. DS9 never
   runs it;
+- the GitHub token for sandboxes. Sandboxes push with the `github` secret
+  that `sbx` keeps, on the laptop and in the cloud. When one is missing and
+  `gh` is signed in, setup asks, then stores the token `gh` holds there. A
+  secret that is already there is left alone;
 - the Docker username and access token, for cloud sandboxes. It says where
   to make the token, then asks for both and stores them in the keychain;
 - the Claude token. Run `claude setup-token` in another terminal and paste
   the token when it asks;
 - the `ds9-subagents` skill. It copies it into `~/.claude/skills`. A copy it
-  made before is updated. A symlink or a copy you changed is left unless you
-  say to replace it.
+  made before is updated. A symlink or a copy you changed is left alone, as a
+  note. `ds9 setup --replace-skill` puts this install's copy in its place.
 
 It ends with what is in place, what is missing, and the next command to try.
 
@@ -50,22 +55,16 @@ to apply, and asks for the Tailscale OAuth client. `--t3` does the same, and
 checks that the T3 Code app is installed and answers.
 
 Secrets are read without echo and stored in the keychain. DS9 never prints
-them. Replacing a keychain item that is already there asks first.
+them. Replacing a keychain item that is already there asks first. Setup
+checks that each item is there, not what is in it, so an empty item counts
+as in place.
 
 `ds9 setup --check` only reports, and changes nothing. So does a run with no
 terminal to ask in, as from an agent. `--json` prints the report as one line
 of JSON. Each of these exits 1 while something is missing, and 0 when
 nothing is.
 
-`ds9 setup` doesn't store GitHub tokens in `sbx`. Run these once:
-
-```sh
-gh auth token | sbx secret set github
-gh auth token | sbx --cloud secret set github
-```
-
-The first lets laptop sandboxes push. The second does the same in the cloud
-(see step 6 below). And the hourly sweep is yours to turn on: see step 12.
+The hourly sweep is yours to turn on: see step 12.
 
 Then try a first run: step 13.
 
@@ -78,8 +77,8 @@ check.
 ### 1. What the laptop needs installed
 
 - **macOS.** The keychain and the hourly job are macOS only.
-- **Node 26 or newer.** Homebrew's `node` is new enough, and the DS9 formula
-  installs it. With nvm: `nvm install 26`. From a checkout, `bin/ds9` finds
+- **Node 26 or newer.** The DS9 formula depends on Homebrew's `node`, which
+  is new enough. With nvm: `nvm install 26`. From a checkout, `bin/ds9` finds
   an nvm Node 26 by itself when the default Node is older.
 - **`sbx`** (Docker Sandboxes): `brew install docker/tap/sbx`. And the Docker
   CLI with `buildx`. Kits are built on the laptop with a builder named
@@ -151,7 +150,8 @@ For `gh`, choose GitHub.com and HTTPS. The token needs the `repo` scope, and
 file with `gh`.
 
 Sandboxes on the laptop push with the GitHub token that `sbx` keeps on the
-laptop. Store it once:
+laptop, in its `github` secret. `ds9 setup` stores it from `gh` when it is
+missing. By hand:
 
 ```fish
 gh auth token | sbx secret set github
@@ -169,9 +169,10 @@ ds9 ls
 
 ### 4. The Docker token
 
-Cloud sandboxes need a Docker username and a personal access token. Make the
-token at <https://app.docker.com/settings/personal-access-tokens>, with
-access to Sandboxes (the `sandbox:use` scope). `ds9 setup` asks for both. By
+Cloud sandboxes need a Docker username and a personal access token. Make a
+personal access token that can use Docker Sandboxes, at
+<https://app.docker.com/settings/personal-access-tokens>. `ds9 setup` asks
+for both. By
 hand, store them in the two keychain items DS9 reads, `ds9-docker-username`
 and `ds9-docker-pat`:
 
@@ -217,7 +218,7 @@ Check: step 13 runs `ds9 agent`. With no token it fails with
 ### 6. The GitHub secret in the cloud account
 
 A cloud sandbox pushes with a GitHub secret stored in the Docker cloud
-account. One command stores it:
+account. `ds9 setup` stores it from `gh` when it is missing. By hand:
 
 ```fish
 gh auth token | sbx --cloud secret set github
@@ -416,7 +417,8 @@ mkdir -p ~/.claude/skills
 ln -s ~/source/ds9/skills/ds9-subagents ~/.claude/skills/ds9-subagents
 ```
 
-`ds9 setup` leaves a link like this alone unless you say to replace it.
+`ds9 setup` leaves a link like this alone, and notes it. To use the
+install's copy in its place, run `ds9 setup --replace-skill`.
 
 Check: `ls ~/.claude/skills/ds9-subagents/SKILL.md` finds the file. New
 threads see the skill. A thread that is already open may need a restart.

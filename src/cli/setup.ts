@@ -5,8 +5,9 @@
 import { createHash } from "node:crypto";
 import { cpSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import type { Runner } from "../proc.ts";
-import { hasItem, storable, storeItem } from "../keychain.ts";
+import { hasItem, itemAccount, storable, storeItem } from "../keychain.ts";
 import { T3, t3Cli } from "../t3/t3.ts";
 import { TAILSCALE_ITEMS } from "../tailnet/credentials.ts";
 import { CLAUDE_ITEM, DOCKER_ITEMS } from "./credentials.ts";
@@ -16,6 +17,13 @@ export interface Prompter {
   line(question: string): Promise<string | undefined>;
   // A line read without echo, for a secret.
   secret(question: string): Promise<string | undefined>;
+  // Ends the session: the terminal goes back to how it was. Setup calls it once, at the end.
+  close?(): void;
+}
+
+// Ctrl-C at a prompt. ds9 setup stops with exit 130.
+export class SetupInterrupted extends Error {
+  constructor() { super("setup was interrupted"); this.name = "SetupInterrupted"; }
 }
 
 export interface SetupDeps {
@@ -31,7 +39,8 @@ export interface SetupDeps {
   prompt?: Prompter;
   out: (text: string) => void;
 }
-export interface SetupOptions { tailnet: boolean; t3: boolean; check: boolean }
+// replaceSkill: put this install's copy of the skill in place of a symlink or a copy DS9 didn't make (not with check).
+export interface SetupOptions { tailnet: boolean; t3: boolean; check: boolean; replaceSkill: boolean }
 
 // ok: in place. missing: something to do. note: DS9 can't check it, or the user chose to keep what is there.
 export type StepState = "ok" | "missing" | "note";
@@ -39,7 +48,7 @@ export interface StepReport { id: string; title: string; state: StepState; detai
 export interface SetupReport { ok: boolean; steps: StepReport[]; next: string }
 
 // What a check found. `act`, when interactive: asks for a value or offers a change, then the step is checked again.
-// A missing step with no act prints its fix and waits for the user to do it.
+// A missing step with no act prints its fix and, when interactive, waits for the user to do it.
 // `wait: false`: nothing the user can do now, so a missing step isn't waited for.
 interface Found { state: StepState; detail: string; fix?: string; next?: string; act?: () => Promise<void>; wait?: false }
 interface Step { id: string; title: string; check: () => Promise<Found> }
@@ -82,6 +91,10 @@ export const TAILNET_POLICY = `{
 }`;
 
 export async function setup(deps: SetupDeps, opts: SetupOptions): Promise<SetupReport> {
+  try { return await steps(deps, opts); } finally { deps.prompt?.close?.(); }
+}
+
+async function steps(deps: SetupDeps, opts: SetupOptions): Promise<SetupReport> {
   const interactive = deps.prompt !== undefined && !opts.check;
   const say = deps.out;
   const steps = plan(deps, opts, interactive);
@@ -90,8 +103,9 @@ export async function setup(deps: SetupDeps, opts: SetupOptions): Promise<SetupR
   say(interactive ? "DS9 setup. Each step checks first; nothing that is in place is changed.\n\n" : "DS9 setup: checking only, nothing is changed.\n\n");
   for (const step of steps) {
     let found = await step.check();
-    // Interactive, a missing step is fixed or waited for, and a note that offers a change offers it, once.
-    const acted = interactive && found.state !== "ok" && (found.act !== undefined || (found.state === "missing" && found.wait !== false));
+    // A step with an act does it, once: steps only have one when interactive, or with --replace-skill. Interactive, a
+    // missing step with none is waited for.
+    const acted = found.state !== "ok" && (found.act !== undefined || (interactive && found.state === "missing" && found.wait !== false));
     if (acted) {
       say(line(step.title, found));
       if (found.fix !== undefined) say(indent(found.fix));
@@ -132,9 +146,9 @@ function summary(reports: StepReport[], ok: boolean, next: string): string {
   return lines.join("\n") + "\n";
 }
 
-// Waits while the user does what the fix says. Either way the step is checked again: a skip leaves it missing.
+// Waits while the user does what the fix says. Then the step is checked again: if it is still missing, setup goes on.
 async function waitFor(prompt: Prompter): Promise<void> {
-  await prompt.line("Press Enter when it's done, or type skip: ");
+  await prompt.line("Press Enter to check again: ");
 }
 
 const yes = (answer: string | undefined): boolean => answer !== undefined && /^\s*y(es)?\s*$/i.test(answer);
@@ -153,7 +167,9 @@ function plan(deps: SetupDeps, opts: SetupOptions, interactive: boolean): Step[]
   const fill = async (items: { item: string; ask: string; secret: boolean }[]): Promise<void> => {
     const prompt = deps.prompt!;
     for (const { item, ask, secret } of items) {
-      if (await hasItem(runner, item)) {
+      // A replace names the item's own account, so the item is updated, not joined by a second one.
+      const there = await itemAccount(runner, item);
+      if (there !== undefined) {
         if (!yes(await prompt.line(`The keychain item ${item} is already there. Replace it? [y/N] `))) continue;
       }
       const raw = secret ? await prompt.secret(ask) : await prompt.line(ask);
@@ -161,7 +177,7 @@ function plan(deps: SetupDeps, opts: SetupOptions, interactive: boolean): Step[]
       if (value === "") { deps.out(`    Nothing stored in ${item}.\n`); continue; }
       if (!storable(value)) { deps.out(`    DS9 can't store that value safely: it has a space, a quote or a backslash. Nothing stored in ${item}.\n`); continue; }
       try {
-        await storeItem(runner, item, account, value);
+        await storeItem(runner, item, there !== undefined && there !== "" ? there : account, value);
         deps.out(`    Stored ${item} in the keychain.\n`);
       } catch (e) {
         deps.out(`    ${e instanceof Error ? e.message : String(e)}\n`);
@@ -179,6 +195,7 @@ function plan(deps: SetupDeps, opts: SetupOptions, interactive: boolean): Step[]
     r.from === "env" ? `from ${vars.join(" and ")}` : `in the keychain (${names.join(", ")})`;
 
   let sbxThere = true;
+  let ghSignedIn = false;
   const steps: Step[] = [
     {
       id: "macos", title: "macOS",
@@ -226,7 +243,8 @@ function plan(deps: SetupDeps, opts: SetupOptions, interactive: boolean): Step[]
         const v = await answers(runner, ["gh", "--version"]);
         if (v === undefined || v.code !== 0) return { state: "missing", detail: "not installed", fix: "Install it, then sign in:\nbrew install gh\ngh auth login", next: "brew install gh" };
         const a = await answers(runner, ["gh", "auth", "status"]);
-        return a !== undefined && a.code === 0 ? { state: "ok", detail: "signed in" }
+        ghSignedIn = a !== undefined && a.code === 0;
+        return ghSignedIn ? { state: "ok", detail: "signed in" }
           : { state: "missing", detail: "not signed in", fix: "Sign in, with GitHub.com and HTTPS: gh auth login", next: "gh auth login" };
       },
     },
@@ -239,6 +257,37 @@ function plan(deps: SetupDeps, opts: SetupOptions, interactive: boolean): Step[]
       },
     },
     {
+      id: "github-secret", title: "GitHub token for sandboxes",
+      check: async () => {
+        if (!sbxThere) return { state: "missing", detail: "sbx isn't installed", fix: `Install sbx first: ${SBX_INSTALL}`, next: SBX_INSTALL, wait: false };
+        const sides = await Promise.all([false, true].map(async cloud => ({ cloud, has: await githubSecret(runner, cloud) })));
+        const lacking = sides.filter(s => s.has === false).map(s => s.cloud);
+        const unknown = sides.filter(s => s.has === undefined).map(s => s.cloud);
+        const commands = lacking.map(cloud => `gh auth token | ${setGithub(cloud).join(" ")}`).join("\n");
+        const unread = unknown.length === 0 ? "" : ` DS9 couldn't list sbx's secrets ${unknown.map(place).join(" or ")}.`;
+        if (lacking.length === 0 && unknown.length === 0) return { state: "ok", detail: "sbx has a github secret on the laptop and in the cloud" };
+        if (lacking.length === 0) {
+          return { state: "note", detail: `DS9 couldn't list sbx's secrets ${unknown.map(place).join(" or ")}`, fix: "Check by hand: sbx secret ls and sbx --cloud secret ls each list a secret for github." };
+        }
+        const detail = `sbx has no github secret ${lacking.map(place).join(" or ")}, so ${lacking.length === 2 ? "" : lacking[0] ? "cloud " : "laptop "}sandboxes can't push.${unread}`;
+        if (!ghSignedIn) {
+          return { state: "missing", detail, fix: `Sign in to gh first (gh auth login), then run ds9 setup. Or by hand, once gh is signed in:\n${commands}`, next: "gh auth login", wait: false };
+        }
+        return {
+          state: "missing", detail, next: "ds9 setup",
+          fix: interactive ? "Sandboxes push to GitHub with sbx's github secret. DS9 can store the token gh holds in it."
+            : `Sandboxes push to GitHub with sbx's github secret. Run ds9 setup in a terminal to store the token gh holds in it, or by hand:\n${commands}`,
+          ...(interactive ? {
+            act: async () => {
+              const answer = await deps.prompt!.line("Store your GitHub token for sandboxes? [Y/n] ");
+              if (answer === undefined || !/^\s*(y(es)?)?\s*$/i.test(answer)) return;
+              await storeGithub(runner, lacking, deps.out);
+            },
+          } : {}),
+        };
+      },
+    },
+    {
       id: "docker-token", title: "Docker token",
       check: async () => {
         const names = [DOCKER_ITEMS.username, DOCKER_ITEMS.token];
@@ -247,7 +296,7 @@ function plan(deps: SetupDeps, opts: SetupOptions, interactive: boolean): Step[]
         if ("from" in r) return { state: "ok", detail: where(r, vars, names) };
         return {
           state: "missing", detail: `cloud sandboxes need it: ${r.lacking.join(" and ")} not in the keychain`,
-          fix: `Make a Docker personal access token with access to Sandboxes (the sandbox:use scope):\n${DOCKER_TOKENS_URL}\nYour Docker account needs Cloud Sandboxes turned on.`
+          fix: `Make a Docker personal access token that can use Docker Sandboxes:\n${DOCKER_TOKENS_URL}\nYour Docker account needs Cloud Sandboxes turned on.`
             + (interactive ? "" : "\nThen run ds9 setup to store it."),
           next: "ds9 setup",
           ...(interactive ? { act: () => fill([
@@ -271,7 +320,7 @@ function plan(deps: SetupDeps, opts: SetupOptions, interactive: boolean): Step[]
         };
       },
     },
-    { id: "skill", title: "ds9-subagents skill", check: async () => skillStep(deps, interactive) },
+    { id: "skill", title: "ds9-subagents skill", check: async () => skillStep(deps, interactive, opts.replaceSkill && !opts.check) },
   ];
 
   if (opts.tailnet || opts.t3) {
@@ -351,6 +400,41 @@ function plan(deps: SetupDeps, opts: SetupOptions, interactive: boolean): Step[]
   return steps;
 }
 
+const place = (cloud: boolean): string => (cloud ? "in the cloud" : "on the laptop");
+const setGithub = (cloud: boolean): string[] => ["sbx", ...(cloud ? ["--cloud"] : []), "secret", "set", "github"];
+
+// Whether sbx has a secret for github, from names only; undefined when sbx can't list them. On the laptop, `--service
+// github -q` lists only names. In the cloud the list is metadata, never values: `sbx --cloud secret set github` stores
+// it as docker-sbx:github, for the service github (docs/spikes.md). What sbx prints is read here and never shown.
+async function githubSecret(runner: Runner, cloud: boolean): Promise<boolean | undefined> {
+  const r = await answers(runner, cloud ? ["sbx", "--cloud", "secret", "ls"] : ["sbx", "secret", "ls", "--service", "github", "-q"]);
+  if (r === undefined || r.code !== 0) return undefined;
+  if (!cloud) return r.stdout.trim() !== "";
+  return r.stdout.split("\n").some(l => l.trim().split(/\s+/).some(f => f === "github" || f === "docker-sbx:github"));
+}
+
+// gh's token, into sbx's github secret on each side that lacks one. The token goes from gh's stdout to sbx's stdin, and
+// is taken out of anything sbx says: it never reaches a command line, the output or an error.
+async function storeGithub(runner: Runner, sides: boolean[], out: (text: string) => void): Promise<void> {
+  const t = await answers(runner, ["gh", "auth", "token"]);
+  const token = t?.code === 0 ? t.stdout.trim() : "";
+  if (token === "") { out("    gh auth token gave no token. Nothing stored.\n"); return; }
+  for (const cloud of sides) {
+    const argv = setGithub(cloud);
+    let r;
+    try { r = await runner(argv, { input: token + "\n", timeoutMs: 60_000 }); } catch {
+      out(`    Could not run ${argv.join(" ")}.\n`);
+      continue;
+    }
+    if (r.code !== 0) {
+      const said = (r.stderr.trim() !== "" ? r.stderr : r.stdout).split(token).join("<redacted>").trim().slice(-300);
+      out(`    ${argv.join(" ")} exited ${r.code}${said === "" ? "" : `: ${said}`}\n`);
+      continue;
+    }
+    out(`    Stored the github secret ${place(cloud)}.\n`);
+  }
+}
+
 // Prints the policy and waits while the user applies it. The tag has to exist before the OAuth client can be given it.
 async function policyAct(deps: SetupDeps): Promise<void> {
   deps.out(indent("In the Tailscale admin console, Access controls, apply this policy. It replaces an allow-all rule;\n"
@@ -375,22 +459,26 @@ async function sbxSignedIn(runner: Runner): Promise<boolean> {
 }
 
 // The skill. A copy DS9 made has a marker with each file's hash: while the copy still matches its marker, nobody changed
-// it, so DS9 may update it. Anything else in its place (a symlink, a copy changed by hand) is replaced only on a yes.
-function skillStep(deps: SetupDeps, interactive: boolean): Found {
+// it, so DS9 may update it. Anything else in its place (a symlink, a copy changed by hand) is a note, and is replaced
+// only with --replace-skill. An install with no skill to copy reports it missing.
+function skillStep(deps: SetupDeps, interactive: boolean, replace: boolean): Found {
   const dest = join(deps.home, ".claude", "skills", SKILL);
-  const want = hashes(deps.skillSource);
+  let want: Record<string, string>;
+  let source: string;
+  try { want = hashes(deps.skillSource); source = realpathSync(deps.skillSource); } catch {
+    return {
+      state: "missing", detail: "this install has no skills/ds9-subagents to copy",
+      fix: "Reinstall DS9: brew reinstall dgoings/tap/ds9. From a checkout: git checkout -- skills", next: "brew reinstall dgoings/tap/ds9", wait: false,
+    };
+  }
   const install = (verb: string) => async (): Promise<void> => {
     copySkill(deps.skillSource, dest, want);
     deps.out(`    ${verb} ${dest}.\n`);
   };
-  const offer = (what: string): Found => ({
+  const other = (what: string): Found => ({
     state: "note", detail: `${what} is there; DS9 leaves it`,
-    fix: `To use this install's copy, remove ${dest} and run ds9 setup again.`,
-    ...(interactive ? {
-      act: async () => {
-        if (yes(await deps.prompt!.line(`${what} is at ${dest}. Replace it with this install's copy? [y/N] `))) await install("Replaced")();
-      },
-    } : {}),
+    fix: "To put this install's copy in its place: ds9 setup --replace-skill",
+    ...(replace ? { act: install("Replaced") } : {}),
   });
   let stat;
   try { stat = lstatSync(dest); } catch { stat = undefined; }
@@ -400,10 +488,10 @@ function skillStep(deps: SetupDeps, interactive: boolean): Found {
   if (stat.isSymbolicLink()) {
     let target: string | undefined;
     try { target = realpathSync(dest); } catch { target = undefined; }
-    if (target !== undefined && target === realpathSync(deps.skillSource)) return { state: "ok", detail: `a symlink to this install's copy` };
-    return offer(`A symlink to ${target ?? "a missing folder"}`);
+    if (target !== undefined && target === source) return { state: "ok", detail: `a symlink to this install's copy` };
+    return other(`A symlink to ${target ?? "a missing folder"}`);
   }
-  if (!stat.isDirectory()) return offer("A file");
+  if (!stat.isDirectory()) return other("A file");
   const have = hashes(dest);
   if (same(have, want)) return { state: "ok", detail: dest };
   let marked: Record<string, string> | undefined;
@@ -411,7 +499,7 @@ function skillStep(deps: SetupDeps, interactive: boolean): Found {
   if (marked !== undefined && same(have, marked)) {
     return { state: "missing", detail: "an older copy", fix: "ds9 setup updates it.", next: "ds9 setup", ...(interactive ? { act: install("Updated") } : {}) };
   }
-  return offer("A different copy");
+  return other("A different copy");
 }
 
 // Every file under the folder, by its path in it, with its sha256. The marker is left out.
@@ -434,10 +522,13 @@ function same(a: Record<string, string>, b: Record<string, string>): boolean {
   return ka.length === kb.length && ka.every((k, i) => k === kb[i] && a[k] === b[k]);
 }
 
-// Copies beside the old one, then swaps it in. A symlink is removed as a link: its target is never touched.
+// Copies to a folder beside ~/.claude/skills, on the same disk, then swaps it in. A copy staged in skills/ would be a
+// second skill while it is there, and after an interrupt. A symlink is removed as a link: its target is never touched.
 function copySkill(source: string, dest: string, files: Record<string, string>): void {
   mkdirSync(dirname(dest), { recursive: true });
-  const fresh = `${dest}.ds9-new`;
+  // Where an earlier DS9 staged it.
+  rmSync(`${dest}.ds9-new`, { recursive: true, force: true });
+  const fresh = join(dirname(dirname(dest)), ".ds9-skill-new");
   rmSync(fresh, { recursive: true, force: true });
   cpSync(source, fresh, { recursive: true, dereference: true });
   writeFileSync(join(fresh, MARKER), JSON.stringify({ files }, null, 2) + "\n");
@@ -449,40 +540,117 @@ function copySkill(source: string, dest: string, files: Record<string, string>):
 }
 
 
-// The terminal: a line with readline, a secret with the echo off.
-export function terminalPrompter(stdin: NodeJS.ReadStream, stdout: NodeJS.WriteStream): Prompter {
-  const line = async (question: string): Promise<string | undefined> => {
-    const { createInterface } = await import("node:readline");
-    const rl = createInterface({ input: stdin, output: stdout, terminal: true });
-    return new Promise(done => {
-      let answered = false;
-      rl.question(question, a => { answered = true; rl.close(); done(a); });
-      rl.on("close", () => { if (!answered) { stdout.write("\n"); done(undefined); } });
-    });
-  };
-  const secret = (question: string): Promise<string | undefined> => new Promise(done => {
-    stdout.write(question);
-    let typed = "";
-    const wasRaw = stdin.isRaw;
-    stdin.setRawMode(true);
-    stdin.resume();
-    const finish = (value: string | undefined): void => {
-      stdin.removeListener("data", onData);
-      stdin.setRawMode(wasRaw);
-      stdin.pause();
+// The terminal, for one setup session. One reader takes what is typed, in raw mode, into a queue of lines that line()
+// and secret() both answer from, so answers pasted in one go each reach their own prompt. What is typed is echoed only
+// while a line() waits for it; a secret is never echoed. Escape sequences (arrow keys, bracketed-paste markers) are
+// dropped. Ctrl-C stops setup: at a prompt it rejects with SetupInterrupted, and between prompts, while a check runs,
+// it ends the process as Ctrl-C would. Ctrl-D on an empty line, or the end of input, is no answer.
+export interface TtyIn {
+  isRaw?: boolean;
+  setRawMode?(mode: boolean): unknown;
+  on(event: "data", listener: (chunk: Buffer | string) => void): unknown;
+  on(event: "end", listener: () => void): unknown;
+  removeListener(event: "data", listener: (chunk: Buffer | string) => void): unknown;
+  removeListener(event: "end", listener: () => void): unknown;
+  resume(): unknown;
+  pause(): unknown;
+}
+
+export function terminalPrompter(stdin: TtyIn, stdout: { write(text: string): unknown }, onIdleInterrupt: () => void = () => { process.kill(process.pid, "SIGINT"); }): Prompter {
+  const decoder = new StringDecoder("utf8");
+  // Whole lines not yet asked for. Undefined: a Ctrl-D on an empty line.
+  const lines: (string | undefined)[] = [];
+  let typed = "";
+  let escape: "" | "esc" | "csi" | "ss3" = "";
+  let afterCR = false;
+  let ended = false;
+  let interrupted = false;
+  let reading = false;
+  let wasRaw = false;
+  let waiter: { secret: boolean; done: (v: string | undefined) => void; fail: (e: Error) => void } | undefined;
+
+  const echoing = (): boolean => waiter !== undefined && !waiter.secret && lines.length === 0;
+  const push = (value: string | undefined): void => {
+    if (waiter !== undefined && lines.length === 0) {
+      const w = waiter;
+      waiter = undefined;
       stdout.write("\n");
-      done(value);
-    };
-    const onData = (chunk: Buffer): void => {
-      for (const ch of chunk.toString("utf8")) {
-        if (ch === "\r" || ch === "\n") return finish(typed);
-        if (ch === "\u0004") return finish(typed === "" ? undefined : typed);
-        if (ch === "\u0003") { finish(undefined); process.kill(process.pid, "SIGINT"); return; }
-        if (ch === "\u007f" || ch === "\b") typed = typed.slice(0, -1);
-        else if (ch >= " ") typed += ch;
+      w.done(value);
+    } else lines.push(value);
+  };
+  const stop = (): void => {
+    if (!reading) return;
+    reading = false;
+    stdin.removeListener("data", onData);
+    stdin.removeListener("end", onEnd);
+    stdin.setRawMode?.(wasRaw);
+    stdin.pause();
+  };
+  const interrupt = (): void => {
+    interrupted = true;
+    typed = "";
+    lines.length = 0;
+    stop();
+    stdout.write("\n");
+    const w = waiter;
+    waiter = undefined;
+    if (w !== undefined) w.fail(new SetupInterrupted());
+    else onIdleInterrupt();
+  };
+  const feed = (text: string): void => {
+    for (const ch of text) {
+      if (escape === "csi") { if (ch >= "@" && ch <= "~") escape = ""; continue; }
+      if (escape === "ss3") { escape = ""; continue; }
+      if (escape === "esc") {
+        escape = ch === "[" ? "csi" : ch === "O" ? "ss3" : "";
+        // Alt and a key: the key is dropped too. A control character after a lone ESC still counts.
+        if (escape !== "" || ch >= " ") continue;
       }
-    };
+      if (ch === "\u001b") { escape = "esc"; continue; }
+      if (ch === "\n" && afterCR) { afterCR = false; continue; }
+      afterCR = ch === "\r";
+      if (ch === "\r" || ch === "\n") { const t = typed; typed = ""; push(t); continue; }
+      if (ch === "\u0003") { interrupt(); return; }
+      if (ch === "\u0004") { const t = typed; typed = ""; push(t === "" ? undefined : t); continue; }
+      if (ch === "\u007f" || ch === "\b") {
+        if (typed !== "") {
+          typed = Array.from(typed).slice(0, -1).join("");
+          if (echoing()) stdout.write("\b \b");
+        }
+        continue;
+      }
+      if (ch >= " ") { typed += ch; if (echoing()) stdout.write(ch); }
+    }
+  };
+  const onData = (chunk: Buffer | string): void => { feed(typeof chunk === "string" ? chunk : decoder.write(chunk)); };
+  const onEnd = (): void => {
+    ended = true;
+    if (typed !== "") { const t = typed; typed = ""; push(t); }
+    if (waiter !== undefined) push(undefined);
+  };
+  const start = (): void => {
+    if (reading || ended) return;
+    reading = true;
+    wasRaw = stdin.isRaw === true;
+    stdin.setRawMode?.(true);
     stdin.on("data", onData);
+    stdin.on("end", onEnd);
+    stdin.resume();
+  };
+  const ask = (question: string, secret: boolean): Promise<string | undefined> => new Promise((done, fail) => {
+    if (interrupted) { fail(new SetupInterrupted()); return; }
+    stdout.write(question);
+    if (lines.length > 0) {
+      const value = lines.shift();
+      stdout.write((secret || value === undefined ? "" : value) + "\n");
+      done(value);
+      return;
+    }
+    if (ended) { stdout.write("\n"); done(undefined); return; }
+    waiter = { secret, done, fail };
+    // Typed before the question was shown: shown now, unless it is a secret.
+    if (!secret && typed !== "") stdout.write(typed);
+    start();
   });
-  return { line, secret };
+  return { line: q => ask(q, false), secret: q => ask(q, true), close: stop };
 }
