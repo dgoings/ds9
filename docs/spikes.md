@@ -4564,7 +4564,82 @@ was not run.
 ### Still open
 
 - The T3 kit's hook in a cloud template built on the codex base (needs
-  `BUILD_BASE` and the inline kit to follow the agent).
+  `BUILD_BASE` and the inline kit to follow the agent). Done in Codex 2:
+  see "Codex 2: T3 threads".
 - Whether `docker-sbx:openai` renews itself over days, as the Claude one
   did on first use. Its `updatedAt` hadn't moved after the first runs.
-- The move back, cloud to laptop, for a codex sandbox (not run).
+- The move back, cloud to laptop, for a codex sandbox (not run). Run in
+  Codex 2: see "Codex 2: the agent across a move".
+
+## Codex 2: the agent across a move (2026-12-04)
+
+Story DS9-01M918PJRXJ6SK4AWHKFRZ2KQ2. `sbx` 0.55.0, `@docker/sandboxes`
+0.53.0. Sandboxes `ds9-spike-cx2a`, `-c`, `-r`, `-t` and `-u`, all removed
+by name. The cloud record was read through the SDK; only the agent, the
+labels and the image were printed.
+
+- **A laptop sandbox moved to the cloud by `sbx move`** (`-a`, made with
+  `ds9 create --agent codex`): its cloud record has `core.agent: "codex"`,
+  no labels, and a `moved-…` template as its image. So the `ds9-agent`
+  label is missing on every sandbox `sbx` moves to the cloud, and the API
+  can't add one later: its update takes a display name and nothing else.
+- **Moved back to the laptop, it read `codex`** in `sbx ls --json`, not
+  `shell`. `sbx` carries the cloud's `core.agent` to the laptop.
+- **A cloud sandbox DS9 made** (`-c`, `kits.launch("codex")`) has the
+  labels but no `core.agent`. `kits.launch` refuses an agent ("A named kit
+  supplies its image and agent"), and the kit alone doesn't set it. That is
+  why a cloud sandbox DS9 made came back as `shell`.
+- **The same create with `agent: "codex"`** (`-r`: `client.create` with the
+  bundled kit inline, as `kits.launch` sends it, plus `agent`) was accepted
+  and ran. `core.agent` read `codex`. `ds9 agent` ran Codex in it. Moved to the laptop, `sbx ls --json` said `codex`, and
+  the move template's flavor was `codex-docker`.
+- **A `shell` arrival signs no agent in.** Sandboxes `ds9-spike-cx2o`
+  (Codex) and `-p` (Claude), made in the cloud by DS9 at `main` 4aa2c93
+  (`kits.launch`, so no `core.agent`), moved to the laptop. `sbx ls` said
+  `shell` for both, though the move template's flavor was `codex-docker` and
+  `claude-code-docker`. With DS9's own record of the agent written in (a
+  first fix, since dropped), `ds9 agent` ran each agent: Codex got
+  `401 Unauthorized` from `chatgpt.com`, and Claude said `Invalid API key`.
+  `sbx` signs an agent in by its own record of the sandbox's agent, which
+  nothing can set after the move. So the same was true before Codex 2, when
+  DS9 read `shell` as Claude. (C7's Claude ran in a `shell` arrival with
+  DS9's old token in the environment. DS9 now uses only `sbx`'s sign-ins.)
+- **Decision.** A cloud create with a kit inline sends the agent that way,
+  beside the `ds9-agent` label (not a registry-image create, which has no
+  kit, and was not tried). The cloud listing reads the label, else
+  `core.agent`. A cloud sandbox with no `core.agent` (an older DS9's, or a
+  registry image) is not moved to the laptop: the move is refused before
+  anything changes, and the cloud copy, where its agent runs, stays. A move
+  whose arrival still reads another agent than its source stops the arrival
+  and keeps the source.
+- **Sign-ins on arrival.** The account holds `ds9-claude` as well as
+  `docker-sbx:anthropic` and `docker-sbx:openai`. The live Codex moves check
+  that the cloud arrival has no Claude sign-in `sbx` didn't store attached
+  (see the live tests); the move's warning about `ds9-claude` is gone.
+
+## Codex 2: T3 threads (2026-12-04)
+
+- **T3 needs a model with a provider.** `t3 thread start --provider codex`
+  alone: "--provider and --model go together". `t3 project add` has no
+  default-model flag. So DS9 names one.
+- **Codex's own default.** `codex debug models` prints the model catalog as
+  JSON (about 840 KB; `{models: [{slug, priority, visibility, …}]}`). The
+  first `visibility: "list"` model by `priority` is `gpt-6.2-sol` on Codex
+  0.174, which is the default the spike measured. DS9 takes that one when no
+  `--model` is given.
+- **A cloud `--t3` Codex sandbox** (`ds9 create --agent codex --cloud --t3`,
+  82 s, first build): the kit set is built on `sbx`'s codex base, so the
+  template has Codex 0.174, like the laptop, not the cloud kit's 0.165. Its
+  template: `images/tmpl_001m91bqmb5exqrztqden7ccxkr`. In the cloud DS9
+  starts the T3 server itself, as for Claude: a sandbox from a template runs
+  no kit command. On the laptop the kit's start hook starts it, and it did
+  on the codex base. The hook passes `ANTHROPIC_API_KEY` and no OpenAI
+  variable; the laptop Codex thread ran with that list, so Codex needs none
+  there.
+- **Threads.** On the laptop and in the cloud, `--provider codex --model
+  gpt-6.2-sol --option reasoningEffort=low` replied, and a `t3 thread send`
+  follow-up kept the context (the word from the first turn).
+- **Hosts.** In the laptop T3 sandbox, Codex reached `chatgpt.com` and
+  `releases.openai.com` (its update check). The codex kit allows both, with
+  `api.openai.com`, `auth.openai.com`, `files.openai.com` and `openai.com`.
+  So `T3_HOSTS` and `kits/base` need nothing for Codex.

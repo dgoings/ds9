@@ -865,6 +865,15 @@ test("a laptop create where sbx's sign-ins can't be listed warns with sbx's word
   assert.doesNotMatch(w!, /token/i);
 });
 
+test("a laptop create of a Codex sandbox checks sbx's Codex sign-in, and the warning names Codex", async () => {
+  sbxSays = { stdout: "" };
+  const { runner, layer } = setup([[["curl"], { stdout: "200" }], ...LINK]);
+  respond();
+  const codex = new Box({ ...box.info, agent: "codex" }, backend, undefined);
+  assert.deepEqual(await layer.created!(codex), ["T3 threads in ds9-a can't sign in to Codex: no Codex sign-in: sbx has none on this laptop. Run: ds9 login codex"]);
+  assert.ok(runner.calls.some(c => c.argv.join(" ") === "sbx secret ls --service openai -q"));
+});
+
 test("started and moved on the laptop keep the server running and warn when sbx has no sign-in", async () => {
   let { runner, layer } = setup();
   backend.execAnswers = [ok(), ok()];

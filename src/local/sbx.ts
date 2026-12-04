@@ -9,15 +9,17 @@ import type { AllowOptions, Backend, BoxInfo, CreateSpec, ExecOptions, ExecResul
 export const BUILDER = "ds9-builder";
 const MINUTE = 60_000;
 
-// agent: the agent sbx made the sandbox for ("claude", "codex"; "shell" for one that came from the cloud by a move).
+// agent: the agent sbx made the sandbox for ("claude", "codex"). A sandbox that came from the cloud by a move has the
+// agent the cloud recorded for its source, or "shell" when the cloud recorded none (docs/spikes.md, C7, and "Codex 2: the
+// agent across a move").
 interface SbxRow { name: string; id: string; status: string; created_at?: string; last_used_at?: string; agent?: string }
 
-// What sbx's agent says. None reads claude: every laptop sandbox DS9 made before it recorded the agent ran Claude. So
-// does "shell", which sbx says of every sandbox that came back from the cloud by a move (docs/spikes.md, C7): until a
-// move carries the agent, those are the Claude sandboxes DS9 has always moved. Any other is one DS9 doesn't know.
+// What sbx's agent says. None reads claude: every laptop sandbox DS9 made before it recorded the agent ran Claude. Any
+// other is one DS9 doesn't know, "shell" too: it came back from a cloud sandbox that kept no agent, which an older DS9
+// made, and sbx signs no agent in there (docs/spikes.md, "Codex 2: the agent across a move").
 function agentFields(agent: string | undefined): Pick<BoxInfo, "agent" | "agentNamed"> {
   if (isAgent(agent)) return { agent };
-  if (agent === undefined || agent === "" || agent === "shell") return { agent: "claude" };
+  if (agent === undefined || agent === "") return { agent: "claude" };
   return { agentNamed: agent };
 }
 interface PolicyRule { applies_to?: string; decision?: string; resources?: string[] }

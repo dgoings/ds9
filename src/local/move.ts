@@ -7,7 +7,7 @@ import { Ds9Error } from "../errors.ts";
 import type { Runner } from "../proc.ts";
 import type { Backend, BoxInfo, Rules, Where } from "../types.ts";
 import { isService } from "../runs.ts";
-import { SBX_CLAUDE_SECRET } from "../signin.ts";
+import { AGENT, agentOf } from "../agents.ts";
 import { parseDuration } from "../units.ts";
 import { CARRY, pack, settle, transcripts } from "./carry.ts";
 import { movedTemplates, removeTemplate, sandboxOf } from "./templates.ts";
@@ -32,14 +32,14 @@ function olderThan(a: BoxInfo, b: BoxInfo): boolean {
   return !Number.isNaN(x!) && !Number.isNaN(y!) && x! < y!;
 }
 
-// The runs that are running now, with the session of each agent run.
+// The runs that are running now, with the agent and session of each agent run.
 async function running(box: Box): Promise<MoveReport["interrupted"]> {
   const found: MoveReport["interrupted"] = [];
   for (const p of await box.processes()) {
     if (isService(p)) continue;
     if (p.kind === "agent") {
       const s = await (await box.agentRun(p.id)).status();
-      if (s.state === "running") found.push({ run: p.id, kind: "agent", ...(s.sessionId === undefined ? {} : { sessionId: s.sessionId }) });
+      if (s.state === "running") found.push({ run: p.id, kind: "agent", agent: s.agent, ...(s.sessionId === undefined ? {} : { sessionId: s.sessionId }) });
     } else if ((await (await box.process(p.id)).state()).state === "running") {
       found.push({ run: p.id, kind: "process" });
     }
@@ -83,6 +83,14 @@ export function makeMover(deps: {
       ? `${name} also exists ${at(to)} and is running. ${pick}`
       : `${name} also exists ${at(to)} (${far.status}), and ds9 can't tell that it is an older copy, so it is not removed. ${pick}`;
     if (twin !== undefined && !clearable(twin)) throw new Ds9Error("move", refusal(twin));
+    // 4b. No agent the cloud keeps. sbx carries the cloud's own record of the agent to the laptop. A cloud sandbox an
+    // older DS9 made has none, and would arrive as "shell", where sbx signs no agent in: Codex got 401, Claude "Invalid
+    // API key" (docs/spikes.md, "Codex 2: the agent across a move"). Its agent runs where it is.
+    const was = agentOf(box.info);
+    if (to === "local" && box.info.agentKept === false) {
+      const signIn = was === undefined ? "no agent signs in" : `${AGENT[was].title} can't sign in`;
+      throw new Ds9Error("move", `${name} can't move to the laptop: the cloud keeps no agent for it (an older DS9 made it), so sbx would bring it as "shell", where ${signIn}. Nothing was moved. Its agent runs where it is, in the cloud`);
+    }
 
     // 5. Runs. They are only noted: the move is what stops them.
     let interrupted: MoveReport["interrupted"] = [];
@@ -213,18 +221,9 @@ export function makeMover(deps: {
         }
       } catch { /* no warning */ }
     }
-    // A Claude sign-in that isn't sbx's, DS9's old ds9-claude among them, may be attached too (not measured). Then
-    // ds9 agent refuses to run there, and its T3 threads may run on it. sbx's own is fine: ds9 agent and T3 threads use
-    // it (docs/usage.md, "The Claude sign-in").
-    if (to === "cloud" && deps.cloud.secrets !== undefined) {
-      try {
-        const others = (await deps.cloud.secrets())
-          .filter(s => s.serviceType === "anthropic" && s.displayName !== SBX_CLAUDE_SECRET).map(s => s.displayName || "unnamed");
-        if (others.length > 0) {
-          warnings.push(`the Docker cloud account holds a Claude sign-in that isn't sbx's (${others.join(", ")}), and ${name} may have taken it on arrival (not measured). If it did, ds9 agent refuses to run there, and its T3 threads may use it`);
-        }
-      } catch { /* no warning */ }
-    }
+    // It takes the account's sbx sign-ins for every agent, and not DS9's old ds9-claude or any other sign-in that isn't
+    // sbx's (docs/spikes.md, "Codex as a second agent", 6, and "Codex 2: the agent across a move"), so there is no
+    // warning for those.
 
     // 12. Sessions.
     const { missing } = await after("putting its session transcripts back", () => parts.settle(arrival, before, packed));
@@ -262,6 +261,15 @@ export function makeMover(deps: {
       let stopped = "It was stopped";
       try { await there.stop(name); } catch (e) { stopped = `It could not be stopped (${trim(reason(e))})`; }
       throw fail(`${name} was restricted and arrived open ${at(to)}. ${stopped}, and the copy ${at(from)} was not removed. ${again}`, { leftBehind: both });
+    }
+
+    // The arrival runs the source's agent, which sbx carried. One that reads another would be refused by ds9 agent and
+    // T3 threads, and may have no sign-in, so it is stopped, and the source stays.
+    if (was !== undefined && agentOf(info) !== was) {
+      const said = info.agent ?? info.agentNamed ?? "";
+      const stopped = await stopArrival();
+      throw fail(`${name} arrived ${at(to)} with ${JSON.stringify(said)} as its agent, not ${was}, so ds9 agent and T3 threads would refuse it. ${stopped}, and the copy ${at(from)} was not removed. ${again}`,
+        { leftBehind: both });
     }
 
     // 14. Layers.

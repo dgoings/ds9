@@ -564,6 +564,45 @@ liveTest("move: there and back with a session, open on both sides", { cloud: tru
   assert.deepEqual(await templatesOf(name), [], `a move template of ${name} is left`);
 }, 30 * MINUTE);
 
+// Codex across moves (docs/superpowers/specs/2026-12-04-ds9-codex-design.md, "Moves"): the sandbox keeps its agent on
+// both sides, ~/.codex goes along whole, so a session resumes after each move, and the cloud arrival takes sbx's Codex
+// sign-in and not DS9's old ds9-claude. `from` is the side the sandbox is made on.
+async function codexThereAndBack(from: Where): Promise<void> {
+  const name = liveName();
+  const WORD = "marigold";
+  const side = (w: Where): string => (w === "cloud" ? "--cloud" : "--local");
+  const to = other(from);
+  try {
+    await ds9cli(["create", "--agent", "codex", "--name", name, ...(from === "cloud" ? ["--cloud", "--ttl", "1h"] : [])]);
+    const told = await ds9cli<AgentJson>(["agent", name, `Remember the word ${WORD}. Reply with ok.`, side(from)], { timeoutMs: 6 * MINUTE });
+    ended(told, "the Codex run told the word");
+    assert.equal(told.agent, "codex");
+    const session = told.sessionId!;
+
+    for (const [where, what] of [[to, "after the first move"], [from, "after the move back"]] as const) {
+      const report = await moveTo(name, where);
+      assert.deepEqual(report.warnings.filter(w => /sign-in|records the agent/.test(w)), [], `the move ${what} warned about the agent or a sign-in`);
+      assert.equal((await settleOn(name, where)).agent, "codex", `ds9 ls doesn't say ${name} runs codex ${what}`);
+      if (where === "cloud") {
+        const problem = await full().signIns!.problem("claude", "cloud", (await full().get(name, "cloud")).info);
+        assert.doesNotMatch(problem ?? "", /ds9-claude|didn't store/, `the arrival took a Claude sign-in that isn't sbx's: ${problem}`);
+      }
+      const resumed = await ds9cli<AgentJson>(["agent", name, "What was the word?", side(where), "--resume", session], { timeoutMs: 6 * MINUTE });
+      ended(resumed, `the Codex run resumed ${what}`);
+      assert.equal(resumed.agent, "codex");
+      assert.equal(resumed.sessionId, session, `the Codex run resumed ${what} has another session`);
+      assert.match(resumed.result ?? "", new RegExp(WORD, "i"), `the Codex session didn't keep the word ${what}`);
+    }
+  } finally {
+    await cleanUpMove(name);
+  }
+  assert.deepEqual(await templatesOf(name), [], `a move template of ${name} is left`);
+}
+liveTest("move codex: a laptop sandbox goes to the cloud and back as codex, and its session resumes each time", { cloud: true, codex: true },
+  () => codexThereAndBack("local"), 30 * MINUTE);
+liveTest("move codex: a cloud sandbox goes to the laptop and back as codex, and its session resumes each time", { cloud: true, codex: true },
+  () => codexThereAndBack("cloud"), 30 * MINUTE);
+
 liveTest("move: a restricted sandbox stays restricted there and back", { cloud: true }, async () => {
   const name = liveName();
   try {
@@ -1043,7 +1082,8 @@ liveTest("cloud: a T3 sandbox made in the cloud moves to the laptop and keeps it
 
     const move0 = Date.now();
     await moveTo(name, "local");
-    await settleOn(name, "local");
+    // A cloud sandbox DS9 makes records its agent where sbx carries it, so it comes back as claude, not "shell".
+    assert.equal((await settleOn(name, "local")).agent, "claude", "the sandbox came back to the laptop with another agent");
     t.diagnostic(`move to the laptop: ${Math.round((Date.now() - move0) / 1000)}s`);
     assert.equal(await answers(url), 200, "the sandbox's URL did not answer 200 from the laptop within 3 minutes of the move");
 
@@ -1153,6 +1193,45 @@ liveTest("cloud: a T3 thread runs Claude on sbx's attached sign-in, and still do
     await unlinkAt(url);
   }
 }, 30 * MINUTE);
+
+// ---- Codex in T3 threads: a --t3 sandbox made for Codex runs Codex threads through ds9 thread, on sbx's sign-in, on
+// the model Codex picks there, and a follow-up keeps the thread's context.
+interface ThreadJson { thread: string; agent?: string; model?: string; status?: string; reply?: string; error?: string; warnings?: string[] }
+async function codexThread(where: Where, t: TestContext): Promise<void> {
+  const name = liveName();
+  const side = where === "cloud" ? "--cloud" : "--local";
+  const WORD = "tangerine";
+  let url: string | undefined;
+  try {
+    const made0 = Date.now();
+    const made = await ds9cli<{ url?: string; agent?: string; model?: string; warnings: string[] }>(["create", "--agent", "codex", "--t3", "--repo", "octocat/Hello-World", "--name", name,
+      ...(where === "cloud" ? ["--cloud", "--ttl", "1h"] : [])], { timeoutMs: 30 * MINUTE });
+    t.diagnostic(`create --agent codex --t3 ${side}: ${Math.round((Date.now() - made0) / 1000)}s`);
+    url = made.url;
+    isHttpLink(url);
+    assert.equal(made.agent, "codex");
+    assert.deepEqual(made.warnings.filter(w => /sign in/.test(w)), [], "create warned that threads can't sign in");
+    // The model a delegate_task names: the one ds9 thread runs on below.
+    assert.ok(typeof made.model === "string" && made.model.startsWith("gpt-"), `create gave the thread model ${made.model}`);
+
+    const first = await ds9cli<ThreadJson>(["thread", name, side, "--wait", "--effort", "low", "--", `Remember the word ${WORD}. Reply with just ok.`], { timeoutMs: 8 * MINUTE });
+    assert.equal(first.agent, "codex");
+    assert.equal(first.model, made.model, "the thread ran on another model than create gave");
+    assert.equal(first.status, "completed", `the first thread ended ${first.status}: ${first.error}`);
+    assert.deepEqual((first.warnings ?? []).filter(w => /sign in/.test(w)), [], "ds9 thread warned that threads can't sign in");
+
+    const again = await ds9cli<ThreadJson>(["thread", "send", name, first.thread, side, "--wait", "--", "What was the word?"], { timeoutMs: 8 * MINUTE });
+    assert.equal(again.status, "completed", `the follow-up ended ${again.status}: ${again.error}`);
+    assert.match(again.reply ?? "", new RegExp(WORD, "i"), "the follow-up didn't keep the thread's context");
+  } finally {
+    if (where === "cloud") await removeWithKit(name); else await removeEverywhere(name);
+    await unlinkAt(url);
+  }
+}
+liveTest("laptop: a T3 thread in a Codex sandbox runs Codex, and a follow-up keeps its context", { codex: true, tailnet: true, t3: true },
+  t => codexThread("local", t), 30 * MINUTE);
+liveTest("cloud: a T3 thread in a Codex sandbox runs Codex on a template built on the codex base, and a follow-up keeps its context",
+  { cloud: true, codex: true, tailnet: true, t3: true }, t => codexThread("cloud", t), 40 * MINUTE);
 
 // The laptop's own address on the tailnet: an IPv4 address of one of its interfaces in 100.64.0.0/10.
 function laptopTailnetIp(): string | undefined {

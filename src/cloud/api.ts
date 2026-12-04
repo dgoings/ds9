@@ -1,12 +1,14 @@
 import type { ExecResult, SpawnOptions } from "../types.ts";
 
-// id is "sandboxes/sbx_...". labels: the sandbox's labels, such as ds9 and ds9-agent; left out when it has none.
-export interface CloudSandbox { id: string; displayName: string; status: string; createdAt?: string; expiresAt?: string; labels?: Record<string, string> }
+// id is "sandboxes/sbx_...". labels: the sandbox's labels, such as ds9 and ds9-agent; left out when it has none. agent: the
+// cloud's own record of the agent it runs (core.agent), which sbx sets on a sandbox it moves there and carries back.
+export interface CloudSandbox { id: string; displayName: string; status: string; createdAt?: string; expiresAt?: string; labels?: Record<string, string>; agent?: string }
 export interface CloudCreate {
   displayName: string; kit?: string; image?: string; imageRef?: string; cpus: number; memoryMib: number;
   timeoutMs: number; onTimeout: "stop" | "delete"; arch: "arm64" | "amd64"; secretIds: string[]; allowNetworks?: string[]; labels: Record<string, string>;
   open?: true; // ask for every host by rule ("**"), not by the account's default policy
   withKit?: string; // the bundled kit a create from a template gets inline: the sandbox's agent's. Claude's when left out
+  agent?: string; // the agent the cloud records for the sandbox, which sbx carries across a move. None sent when left out
 }
 // serviceType: what the secret is for, such as "github". updatedAt: when its material last changed, as the API says it.
 export interface CloudSecret { id: string; displayName: string; serviceType?: string; updatedAt?: string }

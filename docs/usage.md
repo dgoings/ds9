@@ -31,8 +31,7 @@ sandbox. `--upload` copies one in.
   (`ds9 create --tailnet`, `ds9 serve`).
 - Run T3 Code in a sandbox, linked to the T3 Code on the laptop, and pair a
   phone with it (`ds9 create --t3`, `ds9 link`, `ds9 pair`). Its threads run
-  Claude: see "Claude in T3 threads". T3 threads in a Codex sandbox come in
-  a later change.
+  the sandbox's agent, Claude or Codex: see "The agent in T3 threads".
 - Run sandbox work as a T3 thread you can watch: from a T3 thread with
   `delegate_task`, or from a terminal with `ds9 thread`. See "Sandbox work
   as a T3 thread".
@@ -211,22 +210,40 @@ them:
 
 `ds9 setup` notes both, with these commands.
 
-## Claude in T3 threads
+## The agent in T3 threads
 
-T3 threads run Claude only, for now. T3 threads in a Codex sandbox come in a
-later change: until then, `--t3` with `--agent codex` makes the sandbox, but
-its threads don't work. Use `ds9 agent` there.
+A T3 thread runs the sandbox's agent, as T3's server starts it: Claude in a
+Claude sandbox, Codex in a Codex one. `ds9 thread` and the model in
+`create --t3 --json` follow the sandbox's agent:
 
-A T3 thread runs Claude in the sandbox, as T3's server starts it. It uses
-the same sign-in as `ds9 agent`: `sbx`'s, on the sandbox's side. The T3
-server holds no token. DS9 never restarts it to give it one.
+| Agent | T3 provider | Model when none is given | Effort option |
+| --- | --- | --- | --- |
+| Claude | `claudeAgent` | `claude-opus-5-5` | `effort=<e>` |
+| Codex | `codex` | the first model Codex lists in the sandbox | `reasoningEffort=<e>` |
+
+T3 takes a provider only with a model, and the sandbox's project has no
+default. For Codex, DS9 reads the model from `codex debug models` in the
+sandbox, as Codex would pick it. On 2026-12-04 that was `gpt-6.2-sol` in a
+laptop sandbox and in a cloud `--t3` sandbox. The cloud template is built on
+`sbx`'s codex base, so it has the laptop's Codex version, not the cloud
+kit's older one.
+
+`create --t3 --json` and `ds9 link --json` give the `provider` and `model`
+for a `delegate_task` into the sandbox. A `delegate_task` from a real T3
+thread into a Codex sandbox has not been run yet (2026-12-04). `ds9 thread`
+has, on the laptop and in the cloud.
+
+A thread uses the same sign-in as `ds9 agent`: `sbx`'s, for the sandbox's
+agent, on the sandbox's side. The T3 server holds no token. DS9 never
+restarts it to give it one.
 
 - **On the laptop,** `sbx`'s stored sign-in reaches every sandbox. A laptop
   `ds9 create --t3`, `ds9 start` or move to the laptop warns when `sbx` has
-  none:
+  none for the sandbox's agent. The warning names the agent:
 
 ```
 ds9: warning: T3 threads in ds9-x can't sign in to Claude: no Claude sign-in: sbx has none on this laptop. Run: ds9 login claude
+ds9: warning: T3 threads in ds9-y can't sign in to Codex: no Codex sign-in: sbx has none on this laptop. Run: ds9 login codex
 ```
 
 - **In the cloud,** a sandbox made while the account has
@@ -803,8 +820,10 @@ ds9-clone-k3x9q   cloud  codex   running  restricted  3h
 ```
 
 AGENT is the agent the sandbox was made for (see `ds9 create`). A sandbox
-made before DS9 recorded one reads `claude`. So does a laptop sandbox that
-came back from the cloud by a move, which `sbx` records as `shell`. A record
+made before DS9 recorded one reads `claude`. A sandbox keeps its agent
+across a move (see `ds9 move`). A laptop sandbox that an older DS9 moved
+from a cloud sandbox an older DS9 made shows `shell`: `sbx` signs no agent
+in there. A record
 that names an agent this DS9 doesn't know shows that name; in `--json` that
 row has `agentNamed` in place of `agent`, and `ds9 agent` refuses it:
 `DS9 can't tell which agent <box> runs: its record says "<name>"`. A cloud
@@ -1063,7 +1082,36 @@ sandbox is still started first, as the backup would have done (the cloud
 runs no command in a stopped sandbox); if it won't start, nothing is moved.
 
 **What travels.** The files in the sandbox, its home folder included. The
-Claude session records: DS9 lists the transcripts first and packs the
+agent: the arrival runs the same agent, and `ds9 ls` shows it. A cloud
+sandbox DS9 makes records its agent in the cloud's own field (the API's
+`agent`, beside the `ds9-agent` label), and `sbx` carries that field both
+ways: to the laptop, and back to the cloud for one that started on the
+laptop. A sandbox `sbx` moves to the cloud has no labels, so DS9 reads its
+agent from that field.
+
+A cloud sandbox an older DS9 made has no such field. `sbx` would bring it to
+the laptop with the agent `shell`, and `sbx` signs no agent in there: on
+2026-12-04 Codex got `401 Unauthorized` and Claude `Invalid API key`. So
+DS9 doesn't move it, and changes nothing:
+
+```
+ds9: ds9-demo can't move to the laptop: the cloud keeps no agent for it (an older DS9 made it), so sbx would bring it as "shell", where Codex can't sign in. Nothing was moved. Its agent runs where it is, in the cloud
+```
+
+A cloud sandbox from a registry-image base (`--base docker.io/…`) has no
+such field either, and stays in the cloud the same way.
+
+An arrival whose agent reads otherwise all the same would be refused by
+`ds9 agent` and T3 threads. So the move stops it, keeps the source, and
+fails:
+
+```
+ds9: ds9-demo arrived on the laptop with "shell" as its agent, not claude, so ds9 agent and T3 threads would refuse it. The new copy was stopped, and the copy in the cloud was not removed. To try again: check with ds9 ls that the copy in the cloud is still there, then ds9 rm ds9-demo --force --local, and run the move again.
+```
+
+Codex's sessions are in `/home/agent/.codex`, which is not a volume, so it
+goes along with the rest of the files, both ways; nothing is packed for it.
+The Claude session records: DS9 lists the transcripts first and packs the
 folders `projects`, `sessions`, `todos`, `shell-snapshots` and `statsig` of
 `/home/agent/.claude` into `/home/agent/.ds9/carry/claude.tgz` inside the
 sandbox. After the move it unpacks that copy only if a transcript did not
@@ -1078,9 +1126,14 @@ these steps is a warning, since the move worked.
 
 **What does not travel: the secrets.** `sbx move` carries no secret and has
 no flag to attach one. The arrival takes the secrets of the side it lands
-on. A sandbox on the laptop has the laptop's GitHub sign-in. A sandbox that
-arrives in the cloud takes the secrets stored in the Docker cloud account
-(see "The GitHub secret").
+on. A sandbox on the laptop has the laptop's GitHub sign-in and `sbx`'s
+laptop sign-ins. A sandbox that arrives in the cloud takes the secrets
+stored in the Docker cloud account (see "The GitHub secret"), and `sbx`'s
+sign-ins for every agent with them: `docker-sbx:anthropic` and
+`docker-sbx:openai`. A Codex sandbox moved to the cloud didn't take DS9's
+old `ds9-claude`, or another sign-in `sbx` didn't store (checked on
+2026-12-04 with the account holding `ds9-claude`). A Claude sandbox's move
+was not checked for that.
 
 With a GitHub secret in the cloud account, a moved sandbox can push. So can
 the backup `ds9 rm --cloud` makes, and the backup before `ds9 move --to
@@ -1105,11 +1158,17 @@ be sure, move it back with `--no-backup` and move it to the cloud again.
 **What stops.** Every run in the sandbox. The move lists the runs that were
 going under `interrupted`, and they read `lost` after the move. Service runs
 are not listed: the layers start them again on the far side. For each
-stopped agent run, stderr gets the line that resumes it:
+stopped agent run, stderr gets the line that resumes it, with the run's
+agent:
 
 ```
-ds9: stopped agent run 20261128t101500z-ab12. Resume it: ds9 agent ds9-demo --cloud --resume 4f1c2a9e-... "<what to do next>"
+ds9: stopped Claude run 20261128t101500z-ab12. Resume it: ds9 agent ds9-demo --cloud --resume 4f1c2a9e-... "<what to do next>"
+ds9: stopped Codex run 20261128t101900z-cd34. Resume it: ds9 agent ds9-demo --cloud --resume 01a242b0-... "<what to do next>"
 ```
+
+`ds9 agent` runs the sandbox's agent. A Codex resume with no `--model`
+passes the session's model on, which matters here: the laptop and cloud
+kits ship different Codex versions with different default models.
 
 A run that is not an agent run, or has no session id yet, is
 `ds9: stopped run <run>`. Start what you need again on the far side, with
@@ -1120,7 +1179,7 @@ for each checkout it pushed, then the stopped runs and the warnings on
 stderr. With `--json`:
 
 ```json
-{"name":"ds9-demo","from":"local","to":"cloud","backedUp":["/home/agent/workspace"],"skipped":[],"interrupted":[{"run":"20261128t101500z-ab12","kind":"agent","sessionId":"4f1c2a9e-..."}],"warnings":[]}
+{"name":"ds9-demo","from":"local","to":"cloud","backedUp":["/home/agent/workspace"],"skipped":[],"interrupted":[{"run":"20261128t101500z-ab12","kind":"agent","agent":"claude","sessionId":"4f1c2a9e-..."}],"warnings":[]}
 ```
 
 The JSON has no resume lines: build them from `interrupted`.
@@ -1525,20 +1584,28 @@ T3: http://ds9-hello-world-k3x9q.tail1234.ts.net
 `environmentId` is the sandbox's link in the laptop's T3, and `projectId` is
 the T3 project of `/home/agent/workspace`. A T3 thread on the laptop starts a
 thread in the sandbox with them: `delegate_task` with `target:
-{environmentId, projectId, model}` (the sandbox's project has no default
-model). It needs them from DS9, because the laptop's
-T3 labels a cloud sandbox's link with its `sbx` id, not its name. A sandbox
-with no checkout has no project, so `projectId` is left out. If the create
+{environmentId, projectId, providerInstanceId, model}`, where
+`providerInstanceId` is `provider` (the sandbox's project has no default
+model, and a thread with no provider takes the caller's). It needs them from DS9, because the laptop's
+T3 labels a cloud sandbox's link with its `sbx` id, not its name. `model` is
+the one `ds9 thread` would use there: `claude-opus-5-5` in a Claude sandbox,
+and in a Codex one the first model Codex lists in it (see "The agent in T3
+threads"). `provider` is T3's for the agent: `claudeAgent` or `codex`. If DS9
+can't read Codex's model, `model` is left out with a warning that says to
+name one in `delegate_task`, or with `ds9 thread --model`. A sandbox with no
+checkout has no project, so `projectId`, `provider` and `model` are left
+out, as they are for an agent DS9 doesn't know. If the create
 can't tell the environment id, it is left out with a warning. The ids are
 only in `--json`. To get both later, for an older sandbox or a lost
 output, run `ds9 link <box> --json`.
 
 From a terminal, `ds9 thread` starts a thread in the sandbox (see
 `ds9 thread`). It runs the sandbox's own T3 CLI, which needs only the
-name, and a model:
+name, and a provider with a model:
 
 ```fish
 ds9 exec ds9-hello-world-k3x9q -- t3 thread start --title "Fix the tests" --provider claudeAgent --model claude-opus-5-5 --wait --json /home/agent/workspace "Fix the failing tests"
+ds9 exec ds9-codex-k3x9q -- t3 thread start --title "Fix the tests" --provider codex --model gpt-6.2-sol --option reasoningEffort=low --wait --json /home/agent/workspace "Fix the failing tests"
 ds9 exec ds9-hello-world-k3x9q -- t3 thread send --wait --json <threadId> "Now push it"
 ```
 
@@ -1593,9 +1660,11 @@ DS9 writes T3's settings file and starts the T3 server as a service run,
 beside the start of `tailscaled` and the workspace steps, before the tailnet
 login. Nothing runs yet in a new sandbox, so neither start checks first.
 The first build of that kit set
-takes about 90 seconds (see "Kits in the cloud"). The create attaches
-`sbx`'s cloud Claude sign-in when the account has it, or warns that there is
-none (see "Claude in T3 threads").
+takes about 90 seconds (see "Kits in the cloud"). The kit set is built on the
+sandbox's agent's base, `claude` or `codex`, so a Codex sandbox has its own
+template. The create attaches `sbx`'s cloud sign-in for the sandbox's agent
+when the account has it, or warns that there is none (see "The agent in T3
+threads").
 
 **The link.** T3 Code holds it. DS9 keeps no record of it, and finds a
 sandbox's link in `t3 environment list --json` by its host,
@@ -1645,8 +1714,9 @@ ds9 link ds9-hello-world-k3x9q --cloud
 
 Links a T3 sandbox to the laptop's T3 Code again. That is also how a link
 is renewed: a new link expires 30 days on. It warns when the sandbox's T3
-threads have no Claude sign-in (`"warnings"` in `--json`; see "Claude in T3
-threads"). The sandbox must be running, and made with `--t3`:
+threads have no sign-in for its agent (`"warnings"` in `--json`; see "The
+agent in T3 threads"). With `--json` it also gives `projectId`, `provider`
+and `model`, as `create --t3 --json` does. The sandbox must be running, and made with `--t3`:
 
 ```
 Linked ds9-hello-world-k3x9q to T3 as <environmentId>.
@@ -1724,8 +1794,8 @@ the QR is drawn in color. With `--json`: `{"url":"...","appLink":"...","qr":"...
 where `qr` is the QR as text.
 
 The sandbox must be running, and made with `--t3`, as for `ds9 link`. It
-warns when the sandbox's T3 threads have no Claude sign-in, as `ds9 link`
-does (`"warnings"` in `--json`). `ds9 pair` changes nothing in the server.
+warns when the sandbox's T3 threads have no sign-in for its agent, as
+`ds9 link` does (`"warnings"` in `--json`). `ds9 pair` changes nothing in the server.
 
 ### `ds9 thread <box> "<prompt>"`
 
@@ -1738,9 +1808,12 @@ ds9 thread send ds9-hello-world-k3x9q mcp:2d29… "Now fix it" --wait
 
 Starts a T3 thread in a T3 sandbox, from a plain terminal. It runs
 `t3 thread start` in the sandbox, in the project of `/home/agent/workspace`,
-on Claude. Flags: `--model` (default `claude-opus-5-5`; the sandbox's
-project has no default model, so DS9 names one), `--effort`, `--title`, and
-`--wait`. A prompt that starts with `-` goes after `--`, and a title that
+on the sandbox's agent: T3's `claudeAgent` provider for Claude, `codex` for
+Codex. Flags: `--model`, `--effort`, `--title`, and `--wait`. The sandbox's
+project has no default model, so DS9 names one: `claude-opus-5-5` for
+Claude, and for Codex the first model Codex lists in the sandbox.
+`--effort` goes to T3 as `effort=<e>` for Claude and `reasoningEffort=<e>`
+for Codex. A sandbox whose agent DS9 can't tell is refused (see `ds9 ls`). A prompt that starts with `-` goes after `--`, and a title that
 starts with `-` takes `=`: `--title=-wip`.
 
 Without `--wait` it returns as soon as the thread starts:
@@ -1753,7 +1826,7 @@ Read it: ds9 thread status ds9-hello-world-k3x9q mcp:2d29… --local
 
 The link is the one the sandbox's T3 gives the thread. Whether the T3 Code
 app opens it was not checked. With `--json`:
-`{"thread":"mcp:…","box":"…","where":"local","run":"run:…","link":"https://…"}`.
+`{"thread":"mcp:…","box":"…","where":"local","run":"run:…","agent":"codex","model":"gpt-6.2-sol","link":"https://…"}`.
 If the link can't be read, the start still counts, and a warning says so.
 
 With `--wait` it waits for the reply and prints it. `--json` adds `status`,
@@ -1783,7 +1856,7 @@ A stopped sandbox is refused with `<box> is stopped. Start it first: ds9
 start <box>`: an exec would start a laptop sandbox, but not its T3 server.
 A sandbox without T3 is refused with `<box> has no T3 server. Make one with
 ds9 create --agent <its agent> --t3`. A start or a send warns when the sandbox's T3 threads
-have no Claude sign-in, as `ds9 pair` does (see "Claude in T3 threads"). A sandbox without a checkout has no project, and T3
+have no sign-in for its agent, as `ds9 pair` does (see "The agent in T3 threads"). A sandbox without a checkout has no project, and T3
 refuses the start with its own message. A thread started this way runs in
 full access. The laptop's T3 server doesn't list it; read it with
 `ds9 thread status`, or open its link.
@@ -2258,12 +2331,13 @@ tool lines `ds9 agent` prints. `isError` and `error` appear once the run has end
 ```ts
 const { box: there, report } = await box.move({ to: "cloud", ttl: "8h" });
 for (const r of report.interrupted) {
-  if (r.kind === "agent" && r.sessionId !== undefined) await there.agent({ prompt: "Go on", token, resume: r.sessionId });
+  if (r.kind === "agent" && r.sessionId !== undefined) await there.agent({ prompt: "Go on", resume: r.sessionId });
 }
 ```
 
 `box.move({ to, ttl, backup })` resolves with the arrival and the report that
-`ds9 move --json` prints. `ttl` is for a move to the cloud only. `backup:
+`ds9 move --json` prints. The arrival runs the same agent, and each agent
+run in `interrupted` names its `agent`. `ttl` is for a move to the cloud only. `backup:
 false` is `--no-backup`. A box already
 on the `to` side is refused: `ds9-demo is already in the cloud`.
 
@@ -2308,8 +2382,8 @@ const box = await ds9.create({ agent: "claude", where: "local", repo: "octocat/H
 ```
 
 The T3 server gets no token. On the laptop, the layer warns at a create,
-start or move when `sbx` has no Claude sign-in (see "Claude in T3
-threads"). `ds9/t3` exports that check as `laptopSignIn(box, runner)`, which
+start or move when `sbx` has no sign-in for the sandbox's agent (see "The
+agent in T3 threads"). `ds9/t3` exports that check as `laptopSignIn(box, runner)`, which
 resolves to warnings and never throws. `ds9.signIns.problem(agent, where,
 box)` checks either side for an agent, and `ds9.signIns.status()` is what
 `ds9 login status` shows. A layer's `upkeep` gets `warn(text)` in its

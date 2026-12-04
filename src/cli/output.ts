@@ -2,7 +2,7 @@ import type { Ds9Error } from "../errors.ts";
 import type { Job } from "../local/launchd.ts";
 import type { MoveReport, RemoveReport } from "../box.ts";
 import type { BoxInfo, NetworkEntry, SweepAction, SweepResult, Where } from "../types.ts";
-import { agentShown } from "../agents.ts";
+import { AGENT, agentShown } from "../agents.ts";
 
 export const USAGE = `Usage: ds9 <command> [flags]
 
@@ -100,10 +100,11 @@ export function moved(report: MoveReport): string {
   return `Moved ${report.name} to ${report.to === "cloud" ? "the cloud" : "the laptop"}.\n` + report.backedUp.map(p => `Backed up: ${p}\n`).join("");
 }
 
-// A run the move stopped, and how to go on with it where the sandbox is now.
+// A run the move stopped, and how to go on with it where the sandbox is now: ds9 agent runs the sandbox's agent, and
+// resumes its session there.
 export function stoppedLine(report: MoveReport, run: MoveReport["interrupted"][number]): string {
   if (run.kind !== "agent" || run.sessionId === undefined) return `ds9: stopped run ${run.run}\n`;
-  return `ds9: stopped agent run ${run.run}. Resume it: ds9 agent ${report.name} ${report.to === "cloud" ? "--cloud" : "--local"} --resume ${run.sessionId} "<what to do next>"\n`;
+  return `ds9: stopped ${run.agent === undefined ? "agent" : AGENT[run.agent].title} run ${run.run}. Resume it: ds9 agent ${report.name} ${report.to === "cloud" ? "--cloud" : "--local"} --resume ${run.sessionId} "<what to do next>"\n`;
 }
 
 const SWEEP_WORDS: Record<SweepAction["kind"], string> = {

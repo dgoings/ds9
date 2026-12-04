@@ -94,6 +94,7 @@ class FakeDs9 {
   status: BoxInfo["status"] = "running";
   // The agent the sandbox get finds was made for. Undefined: an older record, which reads claude.
   boxAgent: BoxInfo["agent"] = undefined;
+  boxAgentNamed: string | undefined = undefined; // what the record names in place of an agent DS9 knows
   runOutcome: RunOutcome = { exitCode: 0, stdout: "", stderr: "", box: "ds9-x", kept: false, blocked: [], warnings: [] };
   execResult: ExecResult = { exitCode: 0, stdout: "", stderr: "" };
   execResults: ExecResult[] = [];
@@ -164,7 +165,7 @@ class FakeDs9 {
   get = async (name: string, where?: Where): Promise<Box> => {
     if (this.fail) throw this.fail;
     this.got.push([name, where]);
-    return this.box({ name, where: where ?? "local", id: "1", status: this.status, ...(this.boxAgent === undefined ? {} : { agent: this.boxAgent }) });
+    return this.box({ name, where: where ?? "local", id: "1", status: this.status, ...(this.boxAgent === undefined ? {} : { agent: this.boxAgent }), ...(this.boxAgentNamed === undefined ? {} : { agentNamed: this.boxAgentNamed }) });
   };
   list = async () => this.listed;
   built: BuildOptions[] = [];
@@ -316,13 +317,15 @@ test("ls ages in minutes and days, says when there is nothing, and --json has bo
   assert.match(t.out, /ds9-b .* 2d\n$/);
 });
 test("ls --json gives each sandbox's agent, and one with no record reads claude in the table", async () => {
-  t.ds9.listed = { boxes: [{ name: "ds9-a", where: "local", id: "1", status: "running" }, { name: "ds9-b", where: "cloud", id: "2", status: "running", agent: "codex" }], warnings: [] };
+  t.ds9.listed = { boxes: [{ name: "ds9-a", where: "local", id: "1", status: "running" }, { name: "ds9-b", where: "cloud", id: "2", status: "running", agent: "codex", agentKept: false }], warnings: [] };
   await main(["ls"], t);
   assert.match(t.out, /^ds9-a {2}local {2}claude /m);
   assert.match(t.out, /^ds9-b {2}cloud {2}codex /m);
   t.out = "";
   await main(["ls", "--json"], t);
   assert.deepEqual(JSON.parse(t.out).boxes.map((b: BoxInfo) => b.agent), [undefined, "codex"]);
+  // Whether the cloud keeps the agent itself is the move's business, not the listing's.
+  assert.equal(JSON.parse(t.out).boxes[1].agentKept, undefined);
 });
 // ---- --agent: every command that makes a sandbox needs one, and there is no default.
 for (const argv of [["create"], ["run", "--", "true"], ["kit", "build", "--push"]])
@@ -918,6 +921,12 @@ test("move to the laptop says --local, and a run without a session says it was s
   assert.equal(t.out, "Moved ds9-a to the laptop.\n");
   assert.equal(t.err, 'ds9: stopped run p1\nds9: stopped agent run r2. Resume it: ds9 agent ds9-a --local --resume s-2 "<what to do next>"\nds9: stopped run r3\n');
 });
+test("move names the agent of each agent run it stopped", async () => {
+  t.ds9.moved = { name: "ds9-a", from: "local", to: "cloud", backedUp: [], skipped: [], interrupted: [{ run: "r1", kind: "agent", agent: "codex", sessionId: "t-1" }, { run: "r2", kind: "agent", agent: "claude", sessionId: "s-2" }], warnings: [] };
+  assert.equal(await main(["move", "ds9-a", "--to", "cloud"], t), 0);
+  assert.equal(t.err, 'ds9: stopped Codex run r1. Resume it: ds9 agent ds9-a --cloud --resume t-1 "<what to do next>"\n'
+    + 'ds9: stopped Claude run r2. Resume it: ds9 agent ds9-a --cloud --resume s-2 "<what to do next>"\n');
+});
 test("move --ttl is passed on, and --json prints the report", async () => {
   t.ds9.moved = { name: "ds9-a", from: "local", to: "cloud", backedUp: [], skipped: [], interrupted: [{ run: "r1", kind: "agent", sessionId: "s-1" }], warnings: ["w"] };
   assert.equal(await main(["move", "ds9-a", "--to", "cloud", "--ttl", "2h", "--json"], t), 0);
@@ -1259,9 +1268,33 @@ test("create --t3 --json gives the T3 environment id from the layer's link, and 
   t.ds9.t3Environment = "env-1";
   t.ds9.files.set("/home/agent/.ds9/t3.json", JSON.stringify({ projectId: PROJECT }) + "\n");
   assert.equal(await main(["create", "--agent", "claude", "--cloud", "--name", "ds9-a", "--t3", "--json"], t), 0);
-  assert.deepEqual(JSON.parse(t.out), { name: "ds9-a", where: "cloud", agent: "claude", network: "open", warnings: [], url: URL_A, environmentId: "env-1", projectId: PROJECT });
+  assert.deepEqual(JSON.parse(t.out), { name: "ds9-a", where: "cloud", agent: "claude", network: "open", warnings: [], url: URL_A, environmentId: "env-1", projectId: PROJECT, provider: "claudeAgent", model: "claude-opus-5-5" });
   // The layer's link already found the id: no second list.
   assert.equal(runner.calls.some(c => c.argv[1] === "environment"), false);
+});
+// A thread needs a model with its provider, and the caller's delegate_task names one: the JSON gives the one ds9 thread
+// would use. For Codex, the first model Codex lists in the sandbox.
+test("create --t3 --json of a Codex sandbox gives the model Codex lists first there", async () => {
+  t3Io();
+  t.ds9.t3Environment = "env-1";
+  t.ds9.files.set("/home/agent/.ds9/t3.json", JSON.stringify({ projectId: PROJECT }) + "\n");
+  t.ds9.execResults = [jsonOut({ models: [{ slug: "gpt-6.1-sol", priority: 5, visibility: "list" }, { slug: "gpt-6.2-sol", priority: 1, visibility: "list" }] })];
+  assert.equal(await main(["create", "--agent", "codex", "--name", "ds9-a", "--t3", "--json"], t), 0);
+  const o = JSON.parse(t.out);
+  assert.deepEqual([o.agent, o.projectId, o.provider, o.model], ["codex", PROJECT, "codex", "gpt-6.2-sol"]);
+  assert.deepEqual(t.ds9.execed[0]![0], ["codex", "debug", "models"]);
+
+  // A catalog that can't be read leaves the model out, and says where to name one: create has no --model.
+  t3Io();
+  t.out = "";
+  t.ds9.t3Environment = "env-1";
+  t.ds9.files.set("/home/agent/.ds9/t3.json", JSON.stringify({ projectId: PROJECT }) + "\n");
+  t.ds9.execResults = [{ exitCode: 1, stdout: "", stderr: "codex: not found" }];
+  assert.equal(await main(["create", "--agent", "codex", "--name", "ds9-a", "--t3", "--json"], t), 0);
+  const p2 = JSON.parse(t.out);
+  assert.equal("model" in p2, false);
+  assert.equal(p2.provider, "codex");
+  assert.match(p2.warnings[0], /couldn't tell which model Codex runs in ds9-a \(.*\)\. Name one in delegate_task, or with ds9 thread --model$/);
 });
 test("create --t3 --json warns when the environment id is missing, and still gives the project id", async () => {
   t3Io();
@@ -1329,7 +1362,26 @@ test("link --json gives the project id too, so a caller can find both ids after 
   t.ds9.execResults = [OK, MINT];
   t.ds9.files.set("/home/agent/.ds9/t3.json", JSON.stringify({ projectId: PROJECT }) + "\n");
   assert.equal(await main(["link", "ds9-a", "--cloud", "--json"], t), 0, t.err + t.out);
-  assert.deepEqual(JSON.parse(t.out), { name: "ds9-a", url: URL_A, environmentId: "env-1", projectId: PROJECT });
+  assert.deepEqual(JSON.parse(t.out), { name: "ds9-a", url: URL_A, environmentId: "env-1", projectId: PROJECT, provider: "claudeAgent", model: "claude-opus-5-5" });
+});
+test("link --json of a Codex sandbox gives Codex's provider and the model Codex lists first there", async () => {
+  t3Io();
+  t.ds9.boxAgent = "codex";
+  t.ds9.execResults = [OK, MINT, jsonOut({ models: [{ slug: "gpt-6.2-sol", priority: 1, visibility: "list" }] })];
+  t.ds9.files.set("/home/agent/.ds9/t3.json", JSON.stringify({ projectId: PROJECT }) + "\n");
+  assert.equal(await main(["link", "ds9-a", "--cloud", "--json"], t), 0, t.err + t.out);
+  assert.deepEqual(JSON.parse(t.out), { name: "ds9-a", url: URL_A, environmentId: "env-1", projectId: PROJECT, provider: "codex", model: "gpt-6.2-sol" });
+});
+test("link --json of a sandbox whose agent DS9 doesn't know gives no model, and says why once", async () => {
+  t3Io();
+  t.ds9.boxAgentNamed = "shell";
+  t.ds9.signIns = signIns();
+  t.ds9.execResults = [OK, MINT];
+  t.ds9.files.set("/home/agent/.ds9/t3.json", JSON.stringify({ projectId: PROJECT }) + "\n");
+  assert.equal(await main(["link", "ds9-a", "--cloud", "--json"], t), 0, t.err + t.out);
+  const o = JSON.parse(t.out);
+  assert.equal("model" in o || "provider" in o, false);
+  assert.equal(o.warnings.filter((w: string) => w.includes("DS9 can't tell which agent ds9-a runs")).length, 1);
 });
 // T3 threads use sbx's sign-in: link and pair warn when the sandbox's threads have none, and change nothing.
 test("link and pair warn when the threads have no Claude sign-in, and start no server", async () => {
@@ -1637,12 +1689,12 @@ test("thread --json prints one line with the thread, the box and the link", asyn
   assert.equal(await main(["thread", "ds9-a", "--cloud", "--effort", "low", "--json", "--", "-x"], t), 0);
   assert.deepEqual(t.ds9.got[0], ["ds9-a", "cloud"]);
   assert.deepEqual(t.ds9.execed[0]![0].slice(3), ["--provider", "claudeAgent", "--model", "claude-opus-5-5", "--option", "effort=low", "--json", "--", "/home/agent/workspace", "-x"]);
-  assert.deepEqual(JSON.parse(t.out), { thread: "mcp:t1", box: "ds9-a", where: "cloud", run: "run:1", link: "https://app.t3.codes/threads/e1/mcp%3At1" });
+  assert.deepEqual(JSON.parse(t.out), { thread: "mcp:t1", box: "ds9-a", where: "cloud", run: "run:1", agent: "claude", model: "claude-opus-5-5", link: "https://app.t3.codes/threads/e1/mcp%3At1" });
 });
 test("thread keeps the start when the link can't be read, and warns", async () => {
   t.ds9.execResults = [jsonOut({ threadId: "mcp:t1", runId: "run:1" }), { exitCode: 1, stdout: "", stderr: "busy" }];
   assert.equal(await main(["thread", "ds9-a", "p", "--json"], t), 0);
-  assert.deepEqual(JSON.parse(t.out), { thread: "mcp:t1", box: "ds9-a", where: "local", run: "run:1", warnings: ["couldn't read the link of thread mcp:t1: t3 thread show exited 1 in ds9-a: busy"] });
+  assert.deepEqual(JSON.parse(t.out), { thread: "mcp:t1", box: "ds9-a", where: "local", run: "run:1", agent: "claude", model: "claude-opus-5-5", warnings: ["couldn't read the link of thread mcp:t1: t3 thread show exited 1 in ds9-a: busy"] });
 });
 test("thread --wait prints the outcome and the error, and exits 0: status carries a failed run", async () => {
   t.ds9.execResults = [{ exitCode: 1, stdout: JSON.stringify({ threadId: "mcp:t1", runId: "run:1", status: "failed", reply: null, error: "boom" }), stderr: "" }, jsonOut(threadShown)];
@@ -1679,7 +1731,7 @@ test("thread usage errors", async () => {
 test("thread --wait on a run that waits for an answer exits 0, with the status and the question in the JSON", async () => {
   t.ds9.execResults = [{ exitCode: 2, stdout: JSON.stringify({ threadId: "mcp:t1", runId: "run:1", status: "waiting", reply: "Should I force-push?", error: null }), stderr: "" }, jsonOut(threadShown)];
   assert.equal(await main(["thread", "ds9-a", "p", "--wait", "--json"], t), 0);
-  assert.deepEqual(JSON.parse(t.out), { thread: "mcp:t1", box: "ds9-a", where: "local", run: "run:1", status: "waiting", reply: "Should I force-push?", link: "https://app.t3.codes/threads/e1/mcp%3At1" });
+  assert.deepEqual(JSON.parse(t.out), { thread: "mcp:t1", box: "ds9-a", where: "local", run: "run:1", agent: "claude", model: "claude-opus-5-5", status: "waiting", reply: "Should I force-push?", link: "https://app.t3.codes/threads/e1/mcp%3At1" });
 });
 test("thread send without --wait says it was sent and how to read it", async () => {
   t.ds9.execResults = [jsonOut({ threadId: "mcp:t1", runId: "run:2" })];
@@ -1715,6 +1767,17 @@ test("thread start and send warn when the sandbox's threads have no Claude sign-
   t.ds9.execResults = [jsonOut({ threadId: "mcp:t1", runId: "run:2" })];
   assert.equal(await main(["thread", "send", "ds9-a", "mcp:t1", "again"], t), 0);
   assert.match(t.err, /warning: T3 threads in ds9-a can't sign in to Claude/);
+});
+// A Codex sandbox's threads run Codex, on its sign-in: the warning names it, and the JSON says what the thread ran on.
+test("thread in a Codex sandbox starts a Codex thread, and its warning names the Codex sign-in", async () => {
+  t.ds9.boxAgent = "codex";
+  t.ds9.signIns = signIns("no Codex sign-in: sbx has none on this laptop. Run: ds9 login codex");
+  t.ds9.execResults = [jsonOut({ threadId: "mcp:t1", runId: "run:1" }), jsonOut(threadShown)];
+  assert.equal(await main(["thread", "ds9-a", "p", "--model", "gpt-6.2-sol", "--effort", "low", "--json"], t), 0);
+  const j = JSON.parse(t.out);
+  assert.deepEqual([j.agent, j.model], ["codex", "gpt-6.2-sol"]);
+  assert.deepEqual(t.ds9.execed[0]![0].slice(0, 9), ["t3", "thread", "start", "--provider", "codex", "--model", "gpt-6.2-sol", "--option", "reasoningEffort=low"]);
+  assert.equal(j.warnings[0], "T3 threads in ds9-a can't sign in to Codex: no Codex sign-in: sbx has none on this laptop. Run: ds9 login codex");
 });
 test("thread with a prompt that starts with - says to put it after --", async () => {
   assert.equal(await main(["thread", "ds9-a", "-x"], t), 2);

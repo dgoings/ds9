@@ -26,7 +26,7 @@ beforeEach(() => {
 test("create launches the named kit as arm64 with a time limit, open by rule", async () => {
   api.sandboxes = [];
   const box = await backend.create(spec({ cpus: 2, memoryGb: 4, ttlMs: 28_800_000, labels: { purpose: "tests" } }));
-  assert.deepEqual(api.calls[0], ["create", { displayName: "ds9-a", kit: "claude", cpus: 2, memoryMib: 4096, timeoutMs: 28_800_000, onTimeout: "stop", arch: "arm64", secretIds: [], labels: { purpose: "tests", ds9: "1", "ds9-agent": "claude" }, withKit: "claude", open: true }]);
+  assert.deepEqual(api.calls[0], ["create", { displayName: "ds9-a", kit: "claude", cpus: 2, memoryMib: 4096, timeoutMs: 28_800_000, onTimeout: "stop", arch: "arm64", secretIds: [], labels: { purpose: "tests", ds9: "1", "ds9-agent": "claude" }, agent: "claude", withKit: "claude", open: true }]);
   assert.equal(box.where, "cloud"); assert.equal(box.name, "ds9-a"); assert.equal(box.network, "open");
   assert.equal(api.calls.some(c => c[0] === "list" || c[0] === "secrets"), false);
 });
@@ -636,6 +636,8 @@ test("create labels the sandbox with its agent and launches the agent's kit", as
   const sent = api.calls[0]![1] as CloudCreate;
   assert.equal(sent.kit, "codex");
   assert.deepEqual(sent.labels, { ds9: "1", "ds9-agent": "codex" });
+  // The cloud's own record of the agent too, which sbx carries across a move.
+  assert.equal(sent.agent, "codex");
   // A template gets the agent's kit inline.
   await backend.create(spec({ name: "ds9-b", agent: "codex", base: "images/tmpl_1" }));
   assert.equal((api.calls[1]![1] as CloudCreate).withKit, "codex");
@@ -645,6 +647,19 @@ test("list reads each sandbox's agent from its label, one with none as claude, a
     sb("ds9-c", "stopped"), { ...sb("ds9-d", "stopped"), labels: { "ds9-agent": "gemini" } }];
   assert.deepEqual((await backend.list()).map(b => [b.name, b.agent, b.agentNamed]),
     [["ds9-a", "codex", undefined], ["ds9-b", "claude", undefined], ["ds9-c", "claude", undefined], ["ds9-d", undefined, "gemini"]]);
+});
+// A sandbox that arrives in the cloud by sbx move has no labels: sbx made it. Its agent is the cloud's own record of it,
+// which sbx sets from the laptop sandbox's. The label wins when both are there.
+test("list reads the agent of a sandbox with no label from the cloud's record of it", async () => {
+  api.sandboxes = [{ ...sb("ds9-a", "running"), agent: "codex" }, { ...sb("ds9-b", "running"), agent: "claude" },
+    { ...sb("ds9-c", "running"), agent: "shell" }, { ...sb("ds9-d", "running"), agent: "claude", labels: { ds9: "1", "ds9-agent": "codex" } }];
+  assert.deepEqual((await backend.list()).map(b => [b.name, b.agent, b.agentNamed]),
+    [["ds9-a", "codex", undefined], ["ds9-b", "claude", undefined], ["ds9-c", undefined, "shell"], ["ds9-d", "codex", undefined]]);
+});
+// A cloud sandbox the cloud keeps no agent for (an older DS9 made it) is marked: a move to the laptop is refused.
+test("list marks a sandbox the cloud keeps no agent for", async () => {
+  api.sandboxes = [{ ...sb("ds9-a", "running"), labels: { ds9: "1", "ds9-agent": "codex" } }, { ...sb("ds9-b", "running"), agent: "codex", labels: { ds9: "1", "ds9-agent": "codex" } }];
+  assert.deepEqual((await backend.list()).map(b => [b.name, b.agent, b.agentKept]), [["ds9-a", "codex", false], ["ds9-b", "codex", undefined]]);
 });
 test("a create from a cloud template sends the codex kit inline for a codex sandbox", () => {
   const base: CloudCreate = { displayName: "ds9-a", cpus: 2, memoryMib: 4096, timeoutMs: 1000, onTimeout: "stop", arch: "arm64", secretIds: [], labels: {}, withKit: "codex" };

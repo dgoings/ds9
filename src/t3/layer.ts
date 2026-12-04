@@ -7,7 +7,7 @@ import type { Runner } from "../proc.ts";
 import { ensureService, serve, startService } from "../tailnet/layer.ts";
 import type { ExecResult } from "../types.ts";
 import { signInProblem } from "../signin.ts";
-import { agentOf, unknownAgent } from "../agents.ts";
+import { AGENT, agentOf, unknownAgent, type Agent } from "../agents.ts";
 import { timed } from "../timing.ts";
 import { answering, environmentsAt, hasT3, link, LINK_LABEL, mintToken, NO_T3_CLI, nodeAddress, servedT3, SHORT_PROBE, T3_PORT, T3_ROUTE, workerUrl } from "./link.ts";
 import type { T3 } from "./t3.ts";
@@ -18,7 +18,9 @@ export const resumeMessage = (where: "local" | "cloud"): string =>
   + "restart anything you need (dev servers, watchers) and carry on where you left off.";
 export const RENEW_WITHIN_DAYS = 7;
 
-// The hosts kits/base and kits/t3 allow. A cloud create puts them in its policy.
+// The hosts kits/base and kits/t3 allow. A cloud create puts them in its policy. downloads.claude.ai is Claude's updates;
+// Codex needs none here, since the codex kit allows OpenAI's hosts, releases.openai.com among them (docs/spikes.md,
+// "Codex 2: T3 threads").
 export const T3_HOSTS = ["github.com:443", "api.github.com:443", "downloads.claude.ai:443",
   "release-assets.githubusercontent.com:443", "objects.githubusercontent.com:443"];
 export const T3_SETTINGS_FILE = "/home/agent/.t3/userdata/settings.json";
@@ -54,17 +56,17 @@ const keep = (box: Box): Promise<boolean> => ensureService(box, "t3", SERVER, AN
 
 // stopped: true once the wait for the server is no longer wanted, as after the create failed.
 interface Wait { sleep?: (ms: number) => Promise<void>; now?: () => Date; stopped?: () => boolean }
-// T3 threads sign in to Claude with sbx's sign-in, as agent runs do (src/signin.ts): the T3 server holds no token. A
-// warning when a sandbox's threads have no sign-in they may use. Nothing is changed. In the cloud it needs the API, so
-// only the laptop is checked here; ds9 link, pair and thread check both sides through ds9.signIns.
+// T3 threads run the sandbox's agent and sign in with sbx's sign-in for it, as agent runs do (src/signin.ts): the T3
+// server holds no token. A warning when a sandbox's threads have no sign-in they may use. Nothing is changed. In the cloud
+// it needs the API, so only the laptop is checked here; ds9 link, pair and thread check both sides through ds9.signIns.
 export async function laptopSignIn(box: Box, runner: Runner): Promise<string[]> {
   if (box.info.where === "cloud") return [];
   const agent = agentOf(box.info);
   if (agent === undefined) return [`T3 threads in ${box.info.name} may not run: ${unknownAgent(box.info)}`];
   const problem = await signInProblem({ runner }, agent, "local", box.info);
-  return problem === undefined ? [] : [threadsWarning(box.info.name, problem)];
+  return problem === undefined ? [] : [threadsWarning(box.info.name, agent, problem)];
 }
-export const threadsWarning = (name: string, problem: string): string => `T3 threads in ${name} can't sign in to Claude: ${problem}`;
+export const threadsWarning = (name: string, agent: Agent, problem: string): string => `T3 threads in ${name} can't sign in to ${AGENT[agent].title}: ${problem}`;
 
 // Whether the T3 server answers on its port in the sandbox, asked every half second for up to 30 seconds, or until
 // the wait is stopped.
@@ -135,7 +137,7 @@ export function t3Layer(deps: {
   }
 
   // The T3 server of a started or moved sandbox, started when nothing answers on its port, and on the laptop a warning
-  // when sbx has no Claude sign-in there. Its strings are warnings.
+  // when sbx has no sign-in there for the sandbox's agent. Its strings are warnings.
   async function server(box: Box): Promise<string[]> {
     await keep(box);
     return laptopSignIn(box, deps.runner);
@@ -160,7 +162,7 @@ export function t3Layer(deps: {
   }
 
   // A create's T3 steps, once the sandbox is on the tailnet. Only the link needs serve and the probe, so beside them:
-  // on the laptop sbx's Claude sign-in is checked; once the server answers (`t3 pair` needs it
+  // on the laptop sbx's sign-in for the sandbox's agent is checked; once the server answers (`t3 pair` needs it
   // up) the code is minted, then the project added; and the laptop lists its environments and reads the URL, and the
   // sandbox gives its address for the probe. A failure waits for the rest to end, so nothing runs on after the create
   // has failed; a wait for the server there ends on its next pass. A code minted for a link that then doesn't happen lives in the sandbox's T3 server, which the failed

@@ -112,7 +112,7 @@ export class CloudBackend implements Backend {
     const input: CloudCreate = {
       displayName: spec.name, cpus: spec.cpus, memoryMib: spec.memoryGb * 1024,
       timeoutMs: spec.ttlMs, onTimeout: spec.onTimeout, arch: spec.arch, secretIds,
-      labels: { ...spec.labels, ds9: "1", [AGENT_LABEL]: spec.agent }, withKit: AGENT[spec.agent].base,
+      labels: { ...spec.labels, ds9: "1", [AGENT_LABEL]: spec.agent }, agent: spec.agent, withKit: AGENT[spec.agent].base,
     };
     if (!spec.base.includes("/")) input.kit = spec.base;
     else if (spec.base.startsWith("images/")) input.image = spec.base;
@@ -164,11 +164,14 @@ export class CloudBackend implements Backend {
     this.learn(all);
     return Promise.all(all.filter(s => s.displayName.startsWith("ds9-")).map(async (s): Promise<BoxInfo> => {
       const box: BoxInfo = { name: s.displayName, where: "cloud", id: s.id, status: status(s.status) };
-      // A sandbox made before DS9 recorded the agent has no label: it was made for Claude. One DS9 doesn't know is left out.
-      const label = s.labels?.[AGENT_LABEL];
-      if (label === undefined) box.agent = "claude";
-      else if (isAgent(label)) box.agent = label;
-      else box.agentNamed = label;
+      // The label DS9 gave it, else the cloud's own record: a sandbox sbx moved here has no labels, and sbx records the
+      // agent it ran on the laptop. One with neither was made before DS9 recorded the agent, for Claude. One DS9 doesn't
+      // know is left out.
+      const named = s.labels?.[AGENT_LABEL] ?? s.agent;
+      if (named === undefined) box.agent = "claude";
+      else if (isAgent(named)) box.agent = named;
+      else box.agentNamed = named;
+      if (s.agent === undefined) box.agentKept = false; // a move to the laptop is refused
       if (s.createdAt !== undefined) box.createdAt = s.createdAt;
       if (s.expiresAt !== undefined) box.expiresAt = s.expiresAt;
       if (box.status === "running") {
