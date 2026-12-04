@@ -403,14 +403,13 @@ function plan(deps: SetupDeps, opts: SetupOptions, interactive: boolean): Step[]
 const place = (cloud: boolean): string => (cloud ? "in the cloud" : "on the laptop");
 const setGithub = (cloud: boolean): string[] => ["sbx", ...(cloud ? ["--cloud"] : []), "secret", "set", "github"];
 
-// Whether sbx has a secret for github, from names only; undefined when sbx can't list them. On the laptop, `--service
-// github -q` lists only names. In the cloud the list is metadata, never values: `sbx --cloud secret set github` stores
-// it as docker-sbx:github, for the service github (docs/spikes.md). What sbx prints is read here and never shown.
+// Whether sbx has a secret for github, from names only; undefined when sbx can't list them. `--service github -q` lists
+// only the service's name, on the laptop and in the cloud alike (checked 2026-12-04: it prints "github"). What sbx
+// prints is read here and never shown.
 async function githubSecret(runner: Runner, cloud: boolean): Promise<boolean | undefined> {
-  const r = await answers(runner, cloud ? ["sbx", "--cloud", "secret", "ls"] : ["sbx", "secret", "ls", "--service", "github", "-q"]);
+  const r = await answers(runner, ["sbx", ...(cloud ? ["--cloud"] : []), "secret", "ls", "--service", "github", "-q"]);
   if (r === undefined || r.code !== 0) return undefined;
-  if (!cloud) return r.stdout.trim() !== "";
-  return r.stdout.split("\n").some(l => l.trim().split(/\s+/).some(f => f === "github" || f === "docker-sbx:github"));
+  return r.stdout.split("\n").some(l => l.trim() !== "");
 }
 
 // gh's token, into sbx's github secret on each side that lacks one. The token goes from gh's stdout to sbx's stdin, and

@@ -36,8 +36,6 @@ const fullWorld = (): World => ({
   keychain: new Map([["ds9-docker-username", "ann"], ["ds9-docker-pat", DOCKER_TOKEN], ["ds9-claude-token", CLAUDE_TOKEN]]),
   tailscale: true, tailscaleUp: true, t3Answers: true, accounts: new Map(), localGithub: true, cloudGithub: true,
 });
-// What `sbx --cloud secret ls` prints: metadata, no values.
-const cloudSecrets = (github: boolean) => "NAME                SERVICE   SCOPE\n" + (github ? "docker-sbx:github   github    account\n" : "") + "docker              docker    account\n";
 
 const missing = (program: string): never => { throw new Error(`could not start ${program}: spawn ${program} ENOENT`); };
 const runner: Runner = async (argv, opts) => {
@@ -51,7 +49,7 @@ const runner: Runner = async (argv, opts) => {
       if (!world.sbx) return missing("sbx");
       if (a === "version") return ok("sbx version v0.54.1 abc\n");
       if (a === "secret ls --service github -q") return world.localGithub === undefined ? fail(1, "cannot list secrets") : ok(world.localGithub ? "github\n" : "");
-      if (a === "--cloud secret ls") return world.cloudGithub === undefined ? fail(1, "cannot list secrets") : ok(cloudSecrets(world.cloudGithub));
+      if (a === "--cloud secret ls --service github -q") return world.cloudGithub === undefined ? fail(1, "cannot list secrets") : ok(world.cloudGithub ? "github\n" : "");
       if (a === "secret set github" || a === "--cloud secret set github") {
         if (world.secretSetFails !== undefined) return fail(1, world.secretSetFails);
         if (String(opts?.input ?? "") !== GH_TOKEN + "\n") return fail(1, "no token on stdin");
