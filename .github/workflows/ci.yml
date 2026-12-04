@@ -35,6 +35,6 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
-      # Without DS9_LIVE the live tests skip: they need sbx, a Docker account and a Claude token.
+      # Without DS9_LIVE the live tests skip: they need sbx, a Docker account and sbx's Claude sign-in.
       - name: Test
         run: npm test

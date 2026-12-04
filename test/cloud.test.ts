@@ -6,7 +6,7 @@ import { Ds9Error } from "../src/errors.ts";
 import type { CreateSpec } from "../src/types.ts";
 import { FakeCloudApi, FakeRunner } from "./fakes.ts";
 import { createDs9 } from "../src/index.ts";
-import { asSandboxGone, asTemplateGone, attachedOf, claudeKit, createInput, effectiveMode, isoTime, launchOptions, saveSecretWith, secretRow, serverMessage } from "../src/cloud/sdk.ts";
+import { asSandboxGone, asTemplateGone, attachedOf, claudeKit, createInput, effectiveMode, isoTime, launchOptions, secretRow, serverMessage } from "../src/cloud/sdk.ts";
 import { isSandboxGone, isTemplateGone, SandboxGone, TemplateGone } from "../src/errors.ts";
 
 const spec = (over: Partial<CreateSpec>): CreateSpec => ({
@@ -386,22 +386,6 @@ test("a cloud create from a template that is gone fails with the server's words,
   await assert.rejects(backend.create(spec({ base: "images/tmpl_x" })), (e: unknown) => e instanceof Ds9Error && !isTemplateGone(e));
 });
 
-// ds9 claude store's second store updates the secret in place: the same id, so sandboxes it is attached to get the new
-// material. The name is not sent again.
-test("saveSecretWith creates a new secret, and updates an existing one in place by its id", async () => {
-  const calls: unknown[][] = [];
-  const row = (name: string) => ({ name, displayName: "ds9-claude", serviceType: "anthropic", updatedAt: "2026-12-03T15:00:00.000Z" });
-  const secrets = {
-    create: async (input: unknown) => { calls.push(["create", input]); return row("secrets/new"); },
-    get: async (id: string) => { calls.push(["get", id]); return { update: async (input: unknown) => { calls.push(["update", id, input]); return row(id); } }; },
-  };
-  const input = { displayName: "ds9-claude", serviceType: "anthropic", oauth: { refreshToken: "r", initialAccessToken: "a", clientId: "c", expiresAt: "2027-09-29T15:00:00.000Z" } };
-  assert.deepEqual(await saveSecretWith(secrets, input), { id: "secrets/new", displayName: "ds9-claude", serviceType: "anthropic", updatedAt: "2026-12-03T15:00:00.000Z" });
-  assert.deepEqual(calls, [["create", input]]);
-  calls.length = 0;
-  assert.equal((await saveSecretWith(secrets, input, "secrets/s1")).id, "secrets/s1");
-  assert.deepEqual(calls, [["get", "secrets/s1"], ["update", "secrets/s1", { serviceType: "anthropic", oauth: input.oauth }]]);
-});
 
 // A sandbox is found by name once per process, then reached by its id (docs/spikes.md, "Where create spends its time").
 const lists = () => api.calls.filter(c => c[0] === "list").length;

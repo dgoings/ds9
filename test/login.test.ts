@@ -253,7 +253,7 @@ test("ds9 claude login stopped with Ctrl-C exits 130 after the removal", async (
   assert.match(t.err(), /^ds9: interrupted: sbx has no Claude sign-in on the laptop\./m);
 });
 
-test("ds9 claude store, status and rm take no --cloud, and login takes no other argument", async () => {
+test("ds9 claude status takes no --cloud, and login takes no other argument", async () => {
   const s = io();
   assert.equal(await main(["claude", "status", "--cloud"], s.io), 2);
   assert.match(s.err(), /claude status takes no --cloud/);
@@ -262,7 +262,7 @@ test("ds9 claude store, status and rm take no --cloud, and login takes no other 
   assert.match(l.err(), /claude login takes no arguments/);
   const u = io();
   assert.equal(await main(["claude"], u.io), 2);
-  assert.match(u.err(), /ds9 claude login\|store\|status\|rm/);
+  assert.match(u.err(), /ds9 claude login\|status\n/);
 });
 
 // Setup's own folder for the throwaway sandbox, so no test writes under the real temp folder's DS9 names.

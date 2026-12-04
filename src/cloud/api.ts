@@ -14,11 +14,6 @@ export interface AttachedSecret { id?: string; serviceType?: string }
 // What a sandbox has attached, and the credential services its kits name (the claude kit names "anthropic" only when a
 // Claude sign-in is attached).
 export interface Attached { secrets: AttachedSecret[]; kitServices: string[] }
-// A stored secret of the OAuth kind, as the API takes it (docs/spikes.md, S2 part B3).
-export interface OAuthSecretInput {
-  displayName: string; serviceType: string;
-  oauth: { refreshToken: string; initialAccessToken: string; clientId: string; expiresAt: string };
-}
 export interface CloudApi {
   create(input: CloudCreate): Promise<CloudSandbox>; // resolves when the sandbox exists, not when it runs
   waitRunning(id: string): Promise<CloudSandbox>; // resolves when the sandbox is running, rejects if it fails to start
@@ -37,8 +32,6 @@ export interface CloudApi {
   policyLog(id: string): Promise<{ resource: string; decision: string; count: number; reason?: string }[]>;
   secrets(): Promise<CloudSecret[]>;
   attachedSecrets(id: string): Promise<Attached>; // the account's secrets this sandbox has attached. Rejects when it can't tell
-  saveSecret(input: OAuthSecretInput, id?: string): Promise<CloudSecret>; // id: the secret to update in place; else a new one
-  removeSecret(id: string): Promise<void>;
   sandboxPolicy(id: string): Promise<{ policyId: string; hosts: string[] } | undefined>;
   setPolicyHosts(policyId: string, hosts: string[]): Promise<void>;
   forget?(id: string): void; // drops what this process keeps of the sandbox; the next call gets it afresh. An API that keeps nothing leaves it out

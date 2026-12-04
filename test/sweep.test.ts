@@ -520,10 +520,10 @@ test("an upkeep that throws is a warning", async () => {
 
 test("what an upkeep found and left is a warning beside its actions", async () => {
   w.local = [local(NAME, "running", 0.5)];
-  w.layers = { t3: { upkeep: async (_b, o) => { o.warn?.("the T3 server runs without the Claude token"); return ["renewed"]; } } };
+  w.layers = { t3: { upkeep: async (_b, o) => { o.warn?.("a T3 link could not be renewed"); return ["renewed"]; } } };
   const r = await sweeper()();
   assert.deepEqual(r.actions.map(a => a.reason), ["renewed"]);
-  assert.deepEqual(r.warnings, [`${NAME}: the T3 server runs without the Claude token`]);
+  assert.deepEqual(r.warnings, [`${NAME}: a T3 link could not be renewed`]);
 });
 
 test("a service run is not activity: with nothing else going, an idle sandbox is stopped", () => {

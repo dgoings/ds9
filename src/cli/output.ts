@@ -35,7 +35,7 @@ export const USAGE = `Usage: ds9 <command> [flags]
   ds9 link <box> [--cloud|--local]
   ds9 pair <box> [--device D] [--https] [--cloud|--local]
   ds9 claude login [--cloud]
-  ds9 claude store|status|rm
+  ds9 claude status
   ds9 thread <box> "<prompt>" [--model M] [--effort E] [--title T] [--wait] [--cloud|--local]
   ds9 thread <box> [flags] -- "<prompt>"
   ds9 thread send <box> <thread> "<message>" [--wait] [--cloud|--local]

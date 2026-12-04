@@ -10,8 +10,9 @@ import type { Runner } from "../proc.ts";
 import { hasItem, itemAccount, storable, storeItem } from "../keychain.ts";
 import { T3, t3Cli } from "../t3/t3.ts";
 import { TAILSCALE_ITEMS } from "../tailnet/credentials.ts";
-import { CLAUDE_ITEM, DOCKER_ITEMS } from "./credentials.ts";
+import { DOCKER_ITEMS } from "./credentials.ts";
 import { claudeLogin, loginFix, place as side, sbxHasClaude } from "./login.ts";
+import { OLD_CLAUDE_SECRET } from "../claude.ts";
 
 export interface Prompter {
   // A line the user types, shown as typed. Undefined at the end of input.
@@ -40,6 +41,9 @@ export interface SetupDeps {
   skillSource: string;
   // Absent: nothing to ask in, so setup only reports.
   prompt?: Prompter;
+  // The Docker cloud account's Claude sign-ins that aren't sbx's, for the one an older DS9 stored. Asked once the Docker
+  // token is in; absent, or failing, nothing is said about it.
+  cloudClaude?: () => Promise<string[]>;
   out: (text: string) => void;
 }
 // replaceSkill: put this install's copy of the skill in place of a symlink or a copy DS9 didn't make (not with check).
@@ -57,6 +61,8 @@ interface Found { state: StepState; detail: string; fix?: string; next?: string;
 interface Step { id: string; title: string; check: () => Promise<Found> }
 
 const SKILL = "ds9-subagents";
+// The keychain item of the Claude token an older DS9 read. DS9 never reads or removes it now.
+const OLD_CLAUDE_ITEM = "ds9-claude-token";
 const MARKER = ".ds9-install.json";
 const SBX_INSTALL = "brew install docker/tap/sbx";
 // The oldest sbx DS9 is checked against. 0.55 changed how rm, host folders and secret headers behave.
@@ -212,6 +218,21 @@ function plan(deps: SetupDeps, opts: SetupOptions, interactive: boolean): Step[]
   const where = (r: { from: "env" | "keychain" }, vars: string[], names: string[]): string =>
     r.from === "env" ? `from ${vars.join(" and ")}` : `in the keychain (${names.join(", ")})`;
 
+  // What an older DS9 left: the keychain item of its Claude token, and its Claude sign-in in the cloud account.
+  const leftovers = async (): Promise<string[]> => {
+    const notes: string[] = [];
+    if (await hasItem(runner, OLD_CLAUDE_ITEM)) {
+      notes.push(`The keychain item ${OLD_CLAUDE_ITEM} holds the Claude token an older DS9 used. DS9 no longer reads it. To remove it: security delete-generic-password -s ${OLD_CLAUDE_ITEM}`);
+    }
+    if (dockerOk && deps.cloudClaude !== undefined) {
+      let others: string[] = [];
+      try { others = await deps.cloudClaude(); } catch { others = []; }
+      if (others.includes(OLD_CLAUDE_SECRET)) {
+        notes.push(`The Docker cloud account has ${OLD_CLAUDE_SECRET}, the Claude sign-in an older DS9 stored. DS9 no longer uses it. To remove it: sbx --cloud secret rm ${OLD_CLAUDE_SECRET}`);
+      }
+    }
+    return notes;
+  };
   let sbxThere = true;
   let sbxIn = false;
   let ghSignedIn = false;
@@ -333,7 +354,8 @@ function plan(deps: SetupDeps, opts: SetupOptions, interactive: boolean): Step[]
       },
     },
     {
-      // sbx's own Claude sign-ins, which ds9 claude login makes. DS9 never asks for or stores a Claude token here.
+      // sbx's own Claude sign-ins, which ds9 claude login makes, and the only ones DS9 uses. An older DS9 used a Claude
+      // token; what is left of it is named, with the command to remove it, and never removed.
       id: "claude-signin", title: "Claude sign-in",
       check: async () => {
         if (!sbxThere) return { state: "missing", detail: "sbx isn't installed", fix: `Install sbx first: ${SBX_INSTALL}`, next: SBX_INSTALL, wait: false };
@@ -341,19 +363,22 @@ function plan(deps: SetupDeps, opts: SetupOptions, interactive: boolean): Step[]
           try { return { cloud, has: await sbxHasClaude(runner, cloud) }; } catch { return { cloud, has: undefined }; }
         }));
         const lacking = sides.filter(x => x.has !== true).map(x => x.cloud);
-        if (lacking.length === 0) return { state: "ok", detail: "sbx has a Claude sign-in on the laptop and in the cloud" };
+        if (lacking.length === 0) {
+          const old = await leftovers();
+          const detail = "sbx has a Claude sign-in on the laptop and in the cloud";
+          return old.length === 0 ? { state: "ok", detail } : { state: "note", detail: `${detail}. An older DS9 left Claude credentials it no longer uses`, fix: old.join("\n") };
+        }
         const unread = sides.filter(x => x.has === undefined).map(x => x.cloud);
         const detail = `sbx has no Claude sign-in ${lacking.map(side).join(" or ")}${unread.length === 0 ? "" : ` (DS9 couldn't list sbx's secrets ${unread.map(side).join(" or ")})`}`;
         // A side can be signed in now once sbx is signed in, and the cloud once the Docker token is in.
         const blocked = (cloud: boolean): string | undefined => !sbxIn ? "Sign sbx in first: sbx login"
           : cloud && !dockerOk ? "Cloud sandboxes need the Docker token first (the step above)" : undefined;
         const lines = lacking.map(cloud => blocked(cloud) === undefined ? loginFix(cloud) : `${loginFix(cloud)}  (${blocked(cloud)})`);
-        const token = set("CLAUDE_CODE_OAUTH_TOKEN") ? "CLAUDE_CODE_OAUTH_TOKEN" : await hasItem(runner, CLAUDE_ITEM) ? `the keychain item ${CLAUDE_ITEM}` : undefined;
-        const fallback = token === undefined ? "" : `\nThe Claude token in ${token} is still used, as a fallback where sbx has no sign-in.`;
         const ready = lacking.filter(cloud => blocked(cloud) === undefined);
+        const old = await leftovers();
         return {
           state: "missing", detail, next: loginFix(lacking[0]!),
-          fix: `To sign in ${lacking.map(side).join(" and ")}, run:\n${lines.join("\n")}${fallback}`,
+          fix: `To sign in ${lacking.map(side).join(" and ")}, run:\n${lines.join("\n")}${old.map(l => `\n${l}`).join("")}`,
           ...(interactive && ready.length > 0 ? {
             act: async () => {
               for (const cloud of ready) {

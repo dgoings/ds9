@@ -6,6 +6,8 @@ import { join } from "node:path";
 import type { ProcOptions, Runner } from "../src/proc.ts";
 import { setup, SetupInterrupted, TAILNET_POLICY, type Prompter, type SetupDeps, type SetupOptions, type StepReport } from "../src/cli/setup.ts";
 import { main } from "../src/cli/main.ts";
+import { createDs9 } from "../src/index.ts";
+import { FakeCloudApi } from "./fakes.ts";
 
 // A laptop, as the runner sees it. Each answer reads this state, so a check after a fix sees the fix.
 interface World {
@@ -406,19 +408,51 @@ test("the Claude sign-in: missing, it names ds9 claude login for each side, and 
   assert.deepEqual(logins(), []);
 });
 
-test("the Claude sign-in: a Claude token doesn't stand in for it, and is named as the fallback", async () => {
+// DS9 uses no Claude token. One an older DS9 left is named with the command to remove it, and never read or removed.
+const OLD_ITEM_NOTE = "The keychain item ds9-claude-token holds the Claude token an older DS9 used. DS9 no longer reads it. To remove it: security delete-generic-password -s ds9-claude-token";
+const OLD_SECRET_NOTE = "The Docker cloud account has ds9-claude, the Claude sign-in an older DS9 stored. DS9 no longer uses it. To remove it: sbx --cloud secret rm ds9-claude";
+const tokenRead = () => calls.some(c => c.argv[0] === "security" && (c.argv.includes("-w") || c.argv[1] === "delete-generic-password") && c.argv.includes("ds9-claude-token"));
+
+test("the Claude sign-in: a Claude token doesn't stand in for it, and one an older DS9 left is a note with how to remove it", async () => {
   world.localClaude = false;
   world.keychain.set("ds9-claude-token", CLAUDE_TOKEN);
-  let report = await run(new Answers([]), { check: true });
+  let report = await run(new Answers([]), { check: true }, { env: { USER: "ann", DS9_T3_CLI: t3cli, CLAUDE_CODE_OAUTH_TOKEN: CLAUDE_TOKEN } });
   assert.equal(claudeStep(report).state, "missing");
-  assert.match(claudeStep(report).fix ?? "", /a fallback where sbx has no sign-in/);
+  assert.equal(report.next, "ds9 claude login");
+  assert.ok((claudeStep(report).fix ?? "").includes(OLD_ITEM_NOTE), claudeStep(report).fix);
+  assert.doesNotMatch(claudeStep(report).fix ?? "", /CLAUDE_CODE_OAUTH_TOKEN|setup-token|fallback/);
   assert.equal(printed.includes(CLAUDE_TOKEN), false);
+  // Its value is never read, and it is never removed.
+  assert.equal(tokenRead(), false);
+  assert.equal(world.keychain.has("ds9-claude-token"), true);
 
-  world.keychain.delete("ds9-claude-token");
-  report = await run(undefined, { check: true }, { env: { USER: "ann", DS9_T3_CLI: t3cli, CLAUDE_CODE_OAUTH_TOKEN: CLAUDE_TOKEN } });
-  assert.equal(claudeStep(report).state, "missing");
-  assert.match(claudeStep(report).fix ?? "", /CLAUDE_CODE_OAUTH_TOKEN.*a fallback where sbx has no sign-in/);
-  assert.equal(printed.includes(CLAUDE_TOKEN), false);
+  // Both sides signed in: the step is in place, with the note.
+  world.localClaude = true;
+  report = await run(new Answers([]), { check: true });
+  assert.deepEqual([claudeStep(report).state, claudeStep(report).fix], ["note", OLD_ITEM_NOTE]);
+  assert.equal(tokenRead(), false);
+});
+
+test("the Claude sign-in: DS9's old ds9-claude in the cloud account is a note with how to remove it, and is never removed", async () => {
+  let asked = 0;
+  const report = await run(new Answers([]), { check: true }, { cloudClaude: async () => { asked++; return ["my-claude", "ds9-claude"]; } });
+  assert.equal(asked, 1);
+  assert.deepEqual([claudeStep(report).state, claudeStep(report).fix], ["note", OLD_SECRET_NOTE]);
+  assert.match(claudeStep(report).detail ?? "", /An older DS9 left Claude credentials it no longer uses/);
+  assert.equal(calls.some(c => c.argv.includes("rm") && c.argv.includes("ds9-claude")), false);
+  // Another sign-in that isn't sbx's is no leftover of DS9's: nothing to say here.
+  const other = await run(new Answers([]), { check: true }, { cloudClaude: async () => ["my-claude"] });
+  assert.equal(claudeStep(other).state, "ok");
+  // A cloud check that fails says nothing of leftovers.
+  const failed = await run(new Answers([]), { check: true }, { cloudClaude: async () => { throw new Error("down"); } });
+  assert.equal(claudeStep(failed).state, "ok");
+});
+
+test("the Claude sign-in: without the Docker token the cloud account isn't asked for leftovers", async () => {
+  world.keychain.delete("ds9-docker-pat");
+  let asked = 0;
+  await run(new Answers([]), { check: true }, { cloudClaude: async () => { asked++; return ["ds9-claude"]; } });
+  assert.equal(asked, 0);
 });
 
 test("the Claude sign-in: the cloud side waits for the Docker token, and the laptop side for sbx login", async () => {
@@ -619,7 +653,7 @@ test("ds9 setup --check --json prints the report and exits 1 when something is m
   world.localClaude = false;
   const out: string[] = [];
   const code = await main(["setup", "--check", "--json"], {
-    stdout: s => out.push(s), stderr: () => {}, cwd: dir, env: { USER: "ann", DS9_T3_CLI: t3cli }, runner, home, platform: "darwin",
+    stdout: s => out.push(s), stderr: () => {}, cwd: dir, env: { USER: "ann", DS9_T3_CLI: t3cli }, runner, home, platform: "darwin", ds9: createDs9({ cloudApi: new FakeCloudApi(), runner, home }),
   });
   assert.equal(code, 1);
   const report = JSON.parse(out.join(""));
@@ -633,7 +667,7 @@ test("ds9 setup with no terminal asks nothing and exits 1 when something is miss
   world.localClaude = false;
   const out: string[] = [];
   const code = await main(["setup"], {
-    stdout: s => out.push(s), stderr: () => {}, cwd: dir, env: { USER: "ann", DS9_T3_CLI: t3cli }, runner, home, platform: "darwin",
+    stdout: s => out.push(s), stderr: () => {}, cwd: dir, env: { USER: "ann", DS9_T3_CLI: t3cli }, runner, home, platform: "darwin", ds9: createDs9({ cloudApi: new FakeCloudApi(), runner, home }),
   });
   assert.equal(code, 1);
   assert.match(out.join(""), /Missing: .*Claude sign-in/);
@@ -663,7 +697,7 @@ test("Ctrl-C at a prompt stops ds9 setup with exit 130 and one line, and the pro
   const out: string[] = [];
   const err: string[] = [];
   const code = await main(["setup"], {
-    stdout: s => out.push(s), stderr: s => err.push(s), cwd: dir, env: { USER: "ann", DS9_T3_CLI: t3cli }, runner, home, platform: "darwin", prompt,
+    stdout: s => out.push(s), stderr: s => err.push(s), cwd: dir, env: { USER: "ann", DS9_T3_CLI: t3cli }, runner, home, platform: "darwin", ds9: createDs9({ cloudApi: new FakeCloudApi(), runner, home }), prompt,
   });
   assert.equal(code, 130);
   assert.equal(err.join("").trim().split("\n").length, 1);
@@ -764,7 +798,7 @@ test("--json includes the github step", async () => {
   world.cloudGithub = false;
   const out: string[] = [];
   const code = await main(["setup", "--json"], {
-    stdout: s => out.push(s), stderr: () => {}, cwd: dir, env: { USER: "ann", DS9_T3_CLI: t3cli }, runner, home, platform: "darwin",
+    stdout: s => out.push(s), stderr: () => {}, cwd: dir, env: { USER: "ann", DS9_T3_CLI: t3cli }, runner, home, platform: "darwin", ds9: createDs9({ cloudApi: new FakeCloudApi(), runner, home }),
   });
   assert.equal(code, 1);
   const report = JSON.parse(out.join(""));

@@ -55,28 +55,16 @@ export interface KitTemplates {
   forget(kits: string[], size: { cpus?: number; memoryGb?: number }): Promise<void>;
 }
 
-// The Claude sign-in DS9 stores in the Docker cloud account for T3 threads (src/signin.ts, ds9 claude).
-// others: the account's Claude sign-ins DS9 didn't store, such as sbx's own login. DS9 never attaches them at create; a
-// sandbox moved to the cloud may take them (not measured).
-// sbx: the account has sbx's own cloud sign-in, which cloud sandboxes DS9 makes use in place of DS9's. others: the
-// account's Claude sign-ins that are neither DS9's nor sbx's.
-export interface StoreReport { secret: string; replaced: boolean; storedAt: string; expiresAt: string; laptop: "environment"; others: string[]; sbx: boolean }
+// sbx's Claude sign-ins, the only ones DS9 uses (src/signin.ts, ds9 claude status).
 export interface SignInStatus {
-  // names: the account's Claude sign-ins; others: those DS9 didn't store. fromHere: DS9's is the one this laptop stored,
-  // when both times are known.
-  // sbx: sbx's own cloud sign-in (docker-sbx:anthropic) is there; others: those neither DS9 nor sbx stored.
-  cloud: { names: string[]; ds9: boolean; sbx: boolean; others: string[]; fromHere?: boolean } | { error: string } | { none: "no Docker token" };
-  record?: { storedAt: string; expiresAt: string };
-  token: "matches" | "differs" | "none"; // the token DS9 finds now, against the record
-  // way: what laptop sandboxes use, sbx's stored sign-in or the token in the environment. names: sbx's stored sign-ins
-  // on the laptop. error: sbx's could not be listed.
-  laptop: { way: "sbx" | "environment"; sbxSignIn: boolean; names: string[]; error?: string };
+  // names: sbx's stored sign-ins on the laptop. error: they could not be listed.
+  laptop: { names: string[] } | { error: string };
+  // sbx: the account has sbx's own cloud sign-in (docker-sbx:anthropic). others: its Claude sign-ins that aren't sbx's.
+  // old: one of them is ds9-claude, which an older DS9 stored.
+  cloud: { sbx: boolean; others: string[]; old: boolean } | { error: string } | { none: "no Docker token" };
 }
-// What the sign-in check says before an agent run: a refusal (why it must not run), a warning to go on with the token,
-// { use: "sbx" } to run with sbx's stored sign-in and no token, or undefined to go on with the token.
-export type SignInCheck = string | { warning: string } | { use: "sbx" } | undefined;
 export interface ClaudeSignIns {
-  store(token: string): Promise<StoreReport>;
-  status(token: string | undefined): Promise<SignInStatus>;
-  remove(): Promise<{ removed: string[]; record: boolean }>;
+  status(): Promise<SignInStatus>;
+  // Why Claude in this sandbox has no sign-in DS9 lets it use; undefined when it has sbx's.
+  problem(where: Where, box: { name: string; id: string }): Promise<string | undefined>;
 }

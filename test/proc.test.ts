@@ -103,3 +103,23 @@ process.stdout.write(JSON.stringify(r) + "\\n");`;
   assert.equal(r.stdout, 'got-typed\n{"code":3,"stdout":"","stderr":""}\n');
   assert.equal(r.stderr, "err\n");
 });
+
+// DS9's only Claude sign-ins are sbx's: a Claude token in DS9's own environment never reaches a command it runs.
+test("a CLAUDE_CODE_OAUTH_TOKEN in DS9's environment, or in the env given, never reaches the command", async () => {
+  const before = process.env.CLAUDE_CODE_OAUTH_TOKEN;
+  process.env.CLAUDE_CODE_OAUTH_TOKEN = "sk-ant-oat01-fromtheenvironment";
+  try {
+    const show = ["sh", "-c", "echo ${CLAUDE_CODE_OAUTH_TOKEN-unset} $DS9_T"];
+    assert.equal((await spawnRunner(show)).stdout, "unset\n");
+    assert.equal((await spawnRunner(show, { env: { DS9_T: "kept", CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-given" } })).stdout, "unset kept\n");
+    const dir = mkdtempSync(join(tmpdir(), "ds9-proc-env-"));
+    const file = join(dir, "env");
+    await spawnDetached(["sh", "-c", `echo \${CLAUDE_CODE_OAUTH_TOKEN-unset} > ${file}`]);
+    for (let i = 0; i < 100 && !existsSync(file); i++) await new Promise(r => setTimeout(r, 20));
+    await new Promise(r => setTimeout(r, 50));
+    assert.equal(readFileSync(file, "utf8"), "unset\n");
+    rmSync(dir, { recursive: true, force: true });
+  } finally {
+    if (before === undefined) delete process.env.CLAUDE_CODE_OAUTH_TOKEN; else process.env.CLAUDE_CODE_OAUTH_TOKEN = before;
+  }
+});

@@ -6,21 +6,22 @@ import type { Ds9, BuildOptions, CreateOptions, RunOptions } from "../core.ts";
 import type { AgentMessage, AgentOptions, AgentRun } from "../agent.ts";
 import type { Box } from "../box.ts";
 import type { Proc, Signal } from "../runs.ts";
-import { Ds9Error, NoClaudeToken } from "../errors.ts";
+import { Ds9Error } from "../errors.ts";
 import { newlyBlocked } from "../netlog.ts";
 import type { ExecOptions, NetworkEntry, Where } from "../types.ts";
 import { spawnRunner } from "../proc.ts";
 import { installSweep, uninstallSweep } from "../local/launchd.ts";
 import { serve as serveIt } from "../tailnet/layer.ts";
 import { checkDevice, hasT3, link as linkIt, NO_T3_CLI, pair as pairIt, T3_PORT, workerUrl } from "../t3/link.ts";
-import { checkServerToken, giveServerToken, projectOf } from "../t3/layer.ts";
+import { projectOf, threadsWarning } from "../t3/layer.ts";
 import { T3, t3Cli } from "../t3/t3.ts";
 import { encode, render } from "../t3/qr.ts";
 import { parseDuration } from "../units.ts";
 import { sendThread, startThread, threadState, type ThreadRun, type ThreadStartOptions } from "../thread.ts";
-import { CLAUDE_SECRET, SBX_CLAUDE_SECRET, hasSbxSignIn } from "../signin.ts";
-import { claudeToken } from "./credentials.ts";
+import { OLD_CLAUDE_SECRET, SBX_CLAUDE_SECRET, type SignInStatus } from "../signin.ts";
 import { ds9Version } from "./version.ts";
+import { dockerCredentials } from "./credentials.ts";
+import { createDs9 } from "../index.ts";
 import { setup as runSetup, SetupInterrupted } from "./setup.ts";
 import { claudeLogin, loginFix, place } from "./login.ts";
 import type { Io } from "./main.ts";
@@ -367,14 +368,6 @@ const net: Command = {
 };
 
 export const PROMPT_AFTER = 'ds9 agent <box> [flags] -- "<prompt>"';
-// How to get the Claude sign-in an agent run lacked. A cloud sandbox gets sbx's cloud sign-in when it is made.
-const SIGN_IN = (w: Where): string => w === "cloud"
-  ? "Sign in: ds9 claude login --cloud, then make the sandbox again: a cloud sandbox gets sbx's sign-in when it is made"
-  : "Sign in: ds9 claude login";
-// ds9 claude store stores the token, the fallback for sbx's own sign-in.
-const NO_TOKEN = "no Claude token: ds9 claude store stores the one in CLAUDE_CODE_OAUTH_TOKEN or the keychain item ds9-claude-token. "
-  + "Cloud sandboxes can use sbx's own Claude sign-in instead: ds9 claude login --cloud";
-const USES_SBX = "this run uses sbx's stored Claude sign-in";
 // Flags only the form that starts a run takes.
 const STARTING = ["model", "effort", "resume", "permission-mode", "cwd", "ttl", "detach"] as const;
 const STRING_FLAGS = ["model", "effort", "resume", "permission-mode", "cwd", "ttl"] as const;
@@ -429,7 +422,7 @@ async function follow(p: Parsed, b: Box, run: AgentRun, before: NetworkEntry[], 
   if (quiet) {
     const { run: id, state, exitCode, sessionId, result, error } = status;
     p.io.stdout(JSON.stringify({
-      run: id, box: name, where: b.info.where, ...signInField(run), state,
+      run: id, box: name, where: b.info.where, state,
       ...(exitCode === undefined ? {} : { exitCode }), ...(sessionId === undefined ? {} : { sessionId }),
       ...(result === undefined ? {} : { result }), isError, ...(error === undefined ? {} : { error }),
       blocked, ...(run.warnings.length + warnings.length > 0 ? { warnings: [...run.warnings, ...warnings] } : {}),
@@ -443,13 +436,10 @@ async function follow(p: Parsed, b: Box, run: AgentRun, before: NetworkEntry[], 
   return isError ? 1 : 0;
 }
 
-// Which Claude sign-in a run uses, for --json: known for a run this command started.
-const signInField = (run: AgentRun): { signIn?: "sbx" | "token" } => (run.signIn === undefined ? {} : { signIn: run.signIn });
-
 // The model is --model, else DS9_AGENT_MODEL when it is not empty, else none.
-function agentOptions(p: Parsed, prompt: string): Omit<AgentOptions, "token"> {
+function agentOptions(p: Parsed, prompt: string): AgentOptions {
   const v = p.values;
-  const o: Omit<AgentOptions, "token"> = { prompt };
+  const o: AgentOptions = { prompt };
   const model = str(v, "model") ?? (p.io.env.DS9_AGENT_MODEL === "" ? undefined : p.io.env.DS9_AGENT_MODEL);
   if (model !== undefined) o.model = model;
   const effort = str(v, "effort"); if (effort !== undefined) o.effort = effort;
@@ -499,21 +489,15 @@ const agent: Command = {
     const options = agentOptions(p, prompt);
     const detach = flag(p.values, "detach");
     return async ds9 => {
-      // With no token the library decides: a sign-in sbx stores needs none.
-      const token = await claudeToken(p.io.env, p.io.runner ?? spawnRunner);
+      // Claude signs in with sbx's sign-in: the library refuses a run without one (NoClaudeSignIn), saying how to sign in.
       const b = await ds9.get(first, w);
       const watch = blockedWatcher(b);
       const before = detach ? [] : await watch.read();
-      let run: AgentRun;
-      try { run = await b.agent({ ...options, ...(token === undefined ? {} : { token }) }); } catch (e) {
-        if (e instanceof NoClaudeToken) throw new Ds9Error("agent", `${e.message}. ${SIGN_IN(b.info.where)}`);
-        throw e;
-      }
-      if (run.signIn === "sbx" && !flag(p.values, "json")) p.io.stderr(`ds9: ${USES_SBX}\n`);
+      const run = await b.agent(options);
       warn(p.io, p.values, run.warnings);
       if (detach) {
         const at = b.info.where;
-        out(p.io, p.values, { run: run.id, box: first, where: at, ...signInField(run), ...(run.warnings.length > 0 ? { warnings: run.warnings } : {}) },
+        out(p.io, p.values, { run: run.id, box: first, where: at, ...(run.warnings.length > 0 ? { warnings: run.warnings } : {}) },
           `Started ${run.id} in ${first}. Follow it: ${attachCommand(first, run.id, at)}\n`);
         return 0;
       }
@@ -713,8 +697,17 @@ const serve: Command = {
 };
 
 
-// Whether sbx stores a Claude sign-in on the laptop: then laptop T3 threads use it, and need no token.
-const sbxCheck = (p: Parsed): { sbxSignIn: () => Promise<boolean | undefined> } => ({ sbxSignIn: () => hasSbxSignIn(p.io.runner ?? spawnRunner) });
+// T3 threads sign in to Claude with sbx's sign-in on the sandbox's side, as agent runs do: a warning when they have none
+// they may use. Nothing is changed.
+async function threadSignIn(ds9: Ds9, b: Box): Promise<string[]> {
+  if (ds9.claude === undefined) return [];
+  try {
+    const problem = await ds9.claude.problem(b.info.where, b.info);
+    return problem === undefined ? [] : [threadsWarning(b.info.name, problem)];
+  } catch (e) {
+    return [`couldn't check the Claude sign-in of the T3 threads in ${b.info.name}: ${e instanceof Error ? e.message : String(e)}`];
+  }
+}
 
 // Links a sandbox's T3 server to the T3 Code on the laptop.
 const linkCommand: Command = {
@@ -727,12 +720,8 @@ const linkCommand: Command = {
       if (!t3.installed()) throw new Ds9Error("link", NO_T3_CLI(t3.cli));
       const b = await ds9.get(name, w);
       const runner = p.io.runner ?? spawnRunner;
-      // A laptop T3 server that lost the Claude token in a restart DS9 didn't do gets it back before the link.
-      const warnings = [...b.warnings];
-      if (b.info.where === "local" && await hasT3(b).catch(() => false)) {
-        warnings.push(...await giveServerToken(b, { claudeToken: () => claudeToken(p.io.env, runner), sbxSignIn: () => hasSbxSignIn(runner) }));
-      }
       const result = await linkIt({ t3, runner }, b);
+      const warnings = [...b.warnings, ...await threadSignIn(ds9, b)];
       // With the environment id, what a T3 thread needs to start a thread in the sandbox. None when it has no checkout.
       const projectId = flag(p.values, "json") ? await projectOf(b) : undefined;
       out(p.io, p.values, { ...result, ...(projectId === undefined ? {} : { projectId }), ...(warnings.length > 0 ? { warnings } : {}) },
@@ -755,8 +744,7 @@ const pairCommand: Command = {
     return async ds9 => {
       const b = await ds9.get(name, w);
       const { url, appLink } = await pairIt({ runner: p.io.runner ?? spawnRunner }, b, device, flag(p.values, "https") ? "https" : "http");
-      // Pairing changes nothing in the server: a laptop server without the Claude token is only a warning.
-      const warnings = [...b.warnings, ...await checkServerToken(b, sbxCheck(p))];
+      const warnings = [...b.warnings, ...await threadSignIn(ds9, b)];
       const matrix = encode(new TextEncoder().encode(url));
       out(p.io, p.values, { url, appLink, qr: render(matrix, false), ...(warnings.length > 0 ? { warnings } : {}) },
         `Pairing URL (single use, expires in 10 minutes):\n  ${url}\n\nApp link:\n  ${appLink}\n\n${render(matrix, p.io.isTTY === true)}\n`);
@@ -804,7 +792,7 @@ const thread: Command = {
           return 0;
         }
         const r = await sendThread(b, id, message!, { wait: flag(v, "wait") });
-        return printRun(p, name, b.info.where, r, [...b.warnings, ...await checkServerToken(b, sbxCheck(p))], false);
+        return printRun(p, name, b.info.where, r, [...b.warnings, ...await threadSignIn(ds9, b)], false);
       };
     }
     const prompt = oneMessage(args, p.rest);
@@ -822,9 +810,7 @@ const thread: Command = {
       try { link = (await threadState(b, r.thread)).link; } catch (e) {
         warnings.push(`couldn't read the link of thread ${r.thread}: ${e instanceof Error ? e.message : String(e)}`);
       }
-      // A laptop T3 server that lost the Claude token starts the thread, and the thread then can't sign in, unless sbx
-      // stores a Claude sign-in on the laptop.
-      warnings.push(...await checkServerToken(b, sbxCheck(p)));
+      warnings.push(...await threadSignIn(ds9, b));
       return printRun(p, first, b.info.where, { ...r, ...(link === undefined ? {} : { link }) }, warnings, true);
     };
   },
@@ -840,63 +826,37 @@ function printRun(p: Parsed, name: string, w: Where, r: ThreadRun & { link?: str
   return 0;
 }
 
-// The Claude sign-in DS9 stores in the Docker cloud account for T3 threads. See src/signin.ts.
-const day = (iso: string): string => iso.slice(0, 10);
-// The account's Claude sign-ins neither DS9 nor sbx stored, and what may attach them (docs/spikes.md, "The secrets a
-// cloud sandbox has attached"). Empty when there are none.
-const notDs9 = (others: string[]): string => others.length === 0 ? ""
-  : `Not stored by DS9 or sbx: ${others.join(", ")}. DS9 never attaches one at create, but a sandbox moved to the cloud may take it (not measured). ds9 agent won't run in a sandbox that has it attached.\n`;
-// What laptop sandboxes sign in to Claude with.
-function laptopLine(l: { way: "sbx" | "environment"; names: string[]; error?: string }): string {
-  if (l.way === "sbx") return `Laptop: sandboxes use sbx's stored Claude sign-in (${l.names.join(", ")}). DS9 passes them no token.`;
-  return `Laptop: agent runs and T3 threads get the token. ${l.error === undefined ? "sbx has no stored Claude sign-in: ds9 claude login signs it in." : `DS9 couldn't check sbx for a stored Claude sign-in (${l.error}).`}`;
+// sbx's Claude sign-ins, the only ones DS9 uses (src/signin.ts): ds9 claude login makes them, ds9 claude status shows
+// them.
+function statusText(s: SignInStatus): string {
+  const laptop = "error" in s.laptop ? `Laptop: DS9 couldn't check sbx for a Claude sign-in (${s.laptop.error}).`
+    : s.laptop.names.length > 0 ? `Laptop: sbx has a Claude sign-in (${s.laptop.names.join(", ")}). Laptop sandboxes use it.`
+      : "Laptop: sbx has no Claude sign-in. Sign in: ds9 claude login";
+  const cloud = "error" in s.cloud ? `Cloud: can't tell (${s.cloud.error}).` : "none" in s.cloud ? "Cloud: not set up (no Docker token)."
+    : s.cloud.sbx ? `Cloud: sbx has a Claude sign-in (${SBX_CLAUDE_SECRET}). Cloud sandboxes DS9 makes use it.`
+      : "Cloud: sbx has no Claude sign-in. Sign in: ds9 claude login --cloud";
+  const lines = [laptop, cloud];
+  // DS9's old one has its own line, below.
+  const others = "others" in s.cloud ? s.cloud.others.filter(n => n !== OLD_CLAUDE_SECRET) : [];
+  if (others.length > 0) {
+    lines.push(`Not sbx's: ${others.join(", ")}. DS9 never attaches one at create, but a sandbox moved to the cloud may take it (not measured). ds9 agent won't run in a sandbox that has it attached.`);
+  }
+  if ("old" in s.cloud && s.cloud.old) lines.push(OLD_SECRET_NOTE);
+  return lines.join("\n") + "\n";
 }
+export const OLD_SECRET_NOTE = `${OLD_CLAUDE_SECRET} is the Claude sign-in an older DS9 stored. DS9 no longer uses it. To remove it: sbx --cloud secret rm ${OLD_CLAUDE_SECRET}`;
 const claude: Command = {
   options: { ...json, ...cloud },
   plan: p => {
     const [sub, ...extra] = p.positionals;
-    if (sub !== "login" && sub !== "store" && sub !== "status" && sub !== "rm") throw new UsageError("give a claude command: ds9 claude login|store|status|rm");
+    if (sub !== "login" && sub !== "status") throw new UsageError("give a claude command: ds9 claude login|status");
     if (extra.length > 0) throw new UsageError(`claude ${sub} takes no arguments`);
     if (sub === "login") return loginJob(p);
     if (flag(p.values, "cloud")) throw new UsageError(`claude ${sub} takes no --cloud`);
-    const signIns = (ds9: Ds9) => {
-      if (ds9.claude === undefined) throw new Ds9Error("claude", "this entry can't store a Claude sign-in");
-      return ds9.claude;
-    };
-    // The token is read here, as ds9 agent reads it, and goes to the library only.
-    const token = (): Promise<string | undefined> => claudeToken(p.io.env, p.io.runner ?? spawnRunner);
-    if (sub === "store") {
-      return async ds9 => {
-        const t = await token();
-        if (t === undefined) throw new Ds9Error("claude", NO_TOKEN);
-        const r = await signIns(ds9).store(t);
-        out(p.io, p.values, r,
-          `Stored the Claude sign-in ${r.secret} in the Docker cloud account${r.replaced ? ", in place of the one DS9 stored before" : ""}. `
-          + `It lasts until ${day(r.expiresAt)}: store the token again when you renew it.\n`
-          + (r.sbx ? `Cloud sandboxes DS9 makes use sbx's Claude sign-in (${SBX_CLAUDE_SECRET}) while the account has it: ${r.secret} is the fallback.\n`
-            : "Cloud T3 sandboxes made from now on use it.\n")
-          + "On the laptop, T3 threads get the token in the T3 server's environment, unless sbx has a stored Claude sign-in there.\n"
-          + notDs9(r.others));
-        return 0;
-      };
-    }
-    if (sub === "status") {
-      return async ds9 => {
-        const s = await signIns(ds9).status(await token());
-        const cloudLine = "names" in s.cloud
-          ? (s.cloud.names.length === 0 ? "Cloud: no Claude sign-in stored." : `Cloud: ${s.cloud.names.join(", ")}${s.cloud.fromHere === false ? ` (${CLAUDE_SECRET} changed after this laptop stored it: run ds9 claude store)` : ""}.`
-            + (s.cloud.sbx ? " Cloud sandboxes DS9 makes use sbx's Claude sign-in, so ds9 claude store isn't needed." : ""))
-          : "error" in s.cloud ? `Cloud: can't tell (${s.cloud.error}).` : "Cloud: not set up (no Docker token).";
-        const recordLine = s.record === undefined ? "Record: DS9 has stored none from this laptop."
-          : `Record: stored ${day(s.record.storedAt)}, lasts until ${day(s.record.expiresAt)}. Your token ${s.token === "matches" ? "matches it" : s.token === "differs" ? "differs: run ds9 claude store" : "was not found"}.`;
-        out(p.io, p.values, s, `${cloudLine}\n${"names" in s.cloud ? notDs9(s.cloud.others) : ""}${recordLine}\n${laptopLine(s.laptop)}\n`);
-        return 0;
-      };
-    }
     return async ds9 => {
-      const r = await signIns(ds9).remove();
-      out(p.io, p.values, r, r.removed.length === 0 && !r.record ? "No Claude sign-in stored by DS9.\n"
-        : `Removed ${[...r.removed.map(n => `${n} from the Docker cloud account`), ...(r.record ? ["the record"] : [])].join(" and ")}.\n`);
+      if (ds9.claude === undefined) throw new Ds9Error("claude", "this entry can't check Claude sign-ins");
+      const s = await ds9.claude.status();
+      out(p.io, p.values, s, statusText(s));
       return 0;
     };
   },
@@ -924,6 +884,19 @@ function loginJob(p: Parsed): Standalone {
   };
 }
 
+// The Docker cloud account's Claude sign-ins that aren't sbx's, for setup to name the one an older DS9 stored.
+async function oldSignIns(io: Io): Promise<string[]> {
+  const runner = io.runner ?? spawnRunner;
+  let ds9 = io.ds9;
+  if (ds9 === undefined) {
+    const docker = await dockerCredentials(io.env, runner);
+    if (docker === undefined) return [];
+    ds9 = createDs9({ docker, runner });
+  }
+  const s = await ds9.claude?.status();
+  return s !== undefined && "others" in s.cloud ? s.cloud.others : [];
+}
+
 // ds9 setup: checks the laptop and, in a terminal, walks through what is missing. With --check, --json or no terminal
 // it only reports. Exits 1 while something is missing.
 const setupCommand: Command = {
@@ -940,6 +913,7 @@ const setupCommand: Command = {
             runner: io.runner ?? spawnRunner, env: io.env, home: io.home ?? homedir(), platform: io.platform ?? process.platform,
             nodeVersion: process.versions.node, skillSource: fileURLToPath(new URL("../../skills/ds9-subagents", import.meta.url)),
             ...(io.prompt === undefined || asJson ? {} : { prompt: io.prompt }),
+            cloudClaude: () => oldSignIns(io),
             out: asJson ? () => {} : io.stdout,
           }, { tailnet: flag(values, "tailnet"), t3: flag(values, "t3"), check: flag(values, "check") || asJson, replaceSkill: flag(values, "replace-skill") });
         } catch (e) {

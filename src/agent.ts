@@ -1,9 +1,9 @@
 import { Ds9Error } from "./errors.ts";
 import { getProc, listProcs, startProc, type Proc, type Target } from "./runs.ts";
 
-// token: the Claude token. Left out, the run needs a Claude sign-in sbx stores (see SignInCheck).
+// Claude signs in with sbx's stored sign-in (src/signin.ts): a run takes no token.
 export interface AgentOptions {
-  prompt: string; token?: string;
+  prompt: string;
   model?: string;
   effort?: string; resume?: string; permissionMode?: string;
   cwd?: string; label?: string;
@@ -25,10 +25,9 @@ const STDERR_CHARS = 2_000;
 const LOST = "the sandbox stopped or moved while this ran";
 const SIZE = 'f="$1/$2"; if [ -f "$f" ]; then wc -c < "$f"; else echo 0; fi';
 
-// Everything that can be refused without knowing where the sandbox is. Nothing here holds the token.
+// Everything that can be refused without knowing where the sandbox is.
 export function checkAgent(o: AgentOptions): void {
   if (o.prompt === "") throw new Ds9Error("agent", "give a prompt");
-  if (o.token === "") throw new Ds9Error("agent", "give a Claude token");
   if (o.model === "") throw new Ds9Error("agent", "the model is empty: leave it out to let the Claude CLI pick");
   const bytes = new TextEncoder().encode(o.prompt).length;
   if (bytes > MAX_PROMPT_BYTES) {
@@ -82,8 +81,6 @@ function read(lines: string[]): Facts {
 export class AgentRun {
   readonly proc: Proc;
   readonly warnings: string[];
-  // The Claude sign-in the run uses: sbx's stored one, or the token. Known for a run this Box.agent started.
-  signIn?: "sbx" | "token";
   private target: Target;
 
   constructor(target: Target, proc: Proc, warnings: string[] = []) {
@@ -176,7 +173,6 @@ export async function startAgent(target: Target, o: AgentOptions): Promise<Agent
     kind: "agent",
     ...(o.label === undefined ? {} : { label: o.label }),
     ...(o.cwd === undefined ? {} : { cwd: o.cwd }),
-    ...(o.token === undefined ? {} : { env: { CLAUDE_CODE_OAUTH_TOKEN: o.token } }),
   });
   return new AgentRun(target, proc);
 }

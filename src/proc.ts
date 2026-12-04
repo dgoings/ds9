@@ -10,6 +10,15 @@ export interface ProcOptions { input?: string | Uint8Array; cwd?: string; env?: 
 export interface RunResult { code: number; stdout: string; stderr: string }
 export type Runner = (argv: string[], opts?: ProcOptions) => Promise<RunResult>;
 
+// DS9's only Claude sign-ins are sbx's (src/signin.ts). A Claude token in DS9's own environment is never passed on: no
+// command DS9 runs gets one, from DS9's environment or from the env it is given.
+const NEVER_PASSED = "CLAUDE_CODE_OAUTH_TOKEN";
+function childEnv(extra?: Record<string, string>): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env, ...extra };
+  delete env[NEVER_PASSED];
+  return env;
+}
+
 const DONE_GRACE_MS = 200;
 // A command is stopped with SIGTERM, then SIGKILL if it is still up this long after.
 const KILL_GRACE_MS = 2_000;
@@ -19,7 +28,7 @@ export const spawnRunner: Runner = (argv, opts = {}) =>
     const [program, ...args] = argv;
     const child = spawn(program!, args, {
       cwd: opts.cwd,
-      env: opts.env ? { ...process.env, ...opts.env } : process.env,
+      env: childEnv(opts.env),
       stdio: opts.terminal === true ? "inherit" : ["pipe", "pipe", "pipe"],
     });
     const out: Buffer[] = [];
@@ -86,7 +95,7 @@ export const spawnDetached: Detacher = (argv, opts = {}) =>
     const child = spawn(program!, args, {
       detached: true,
       stdio: "ignore",
-      env: opts.env ? { ...process.env, ...opts.env } : process.env,
+      env: childEnv(opts.env),
     });
     child.on("error", (e) => {
       reject(new Ds9Error("spawn", `could not start ${program}: ${e.message}`, { command: argv.join(" "), cause: e }));

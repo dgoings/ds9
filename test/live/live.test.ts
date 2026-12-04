@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { claudeToken, dockerCredentials } from "../../src/cli/credentials.ts";
+import { dockerCredentials } from "../../src/cli/credentials.ts";
 import { createDs9, Ds9Error, type AgentOptions, type AgentRun, type BoxInfo, type CreateOptions, type Ds9, type MoveReport, type Proc, type SweepResult, type Where } from "../../src/index.ts";
 import { createCloud } from "../../src/cloud/index.ts";
 import { buildName } from "../../src/local/kitset.ts";
@@ -22,7 +22,6 @@ import { RUNS } from "../../src/runs.ts";
 import { TailscaleApi } from "../../src/tailnet/api.ts";
 import { tailscaleCredentials } from "../../src/tailnet/credentials.ts";
 import { environmentsAt } from "../../src/t3/link.ts";
-import { SERVER_HAS_TOKEN, SERVER_STOP } from "../../src/t3/layer.ts";
 import { T3, t3Cli } from "../../src/t3/t3.ts";
 import type { Box } from "../../src/box.ts";
 
@@ -35,10 +34,8 @@ const sh = promisify(execFile);
 
 // The same lookups the CLI makes: the environment variables, then the keychain items. None of them is ever printed.
 const credentials = live ? await dockerCredentials(process.env, spawnRunner) : undefined;
-const token = live ? await claudeToken(process.env, spawnRunner) : undefined;
 const tailnet = live ? await tailscaleCredentials(process.env, spawnRunner) : undefined;
 const NO_CREDENTIALS = "no Docker credentials: set DS9_DOCKER_USERNAME and DS9_DOCKER_TOKEN, or the ds9-docker-username and ds9-docker-pat keychain items";
-const NO_TOKEN = "no Claude token: set CLAUDE_CODE_OAUTH_TOKEN, or the ds9-claude-token keychain item";
 const NO_TAILNET = "no Tailscale OAuth client: set DS9_TAILSCALE_OAUTH_ID and DS9_TAILSCALE_OAUTH_SECRET, or the ds9-tailscale-oauth-id and ds9-tailscale-oauth-secret keychain items";
 const NO_LAPTOP_TAILSCALE = "Tailscale is not running on the laptop: `tailscale status --json` does not say Running";
 
@@ -65,7 +62,8 @@ interface Needs { cloud?: true; claude?: true; tailnet?: true; t3?: true }
 function skipReason(needs: Needs): string | false {
   if (!live) return "set DS9_LIVE=1";
   if (needs.cloud === true && credentials === undefined) return NO_CREDENTIALS;
-  if (needs.claude === true && token === undefined) return NO_TOKEN;
+  if (needs.claude === true && !laptopClaude) return NO_LAPTOP_CLAUDE;
+  if (needs.claude === true && needs.cloud === true && !cloudClaude) return NO_CLOUD_CLAUDE;
   if (needs.tailnet === true && tailnet === undefined) return NO_TAILNET;
   if (needs.tailnet === true && !laptopTailscale) return NO_LAPTOP_TAILSCALE;
   if (needs.t3 === true && !laptopT3) return NO_T3;
@@ -82,6 +80,13 @@ const cloudTest = (name: string, run: (t: TestContext) => Promise<void>, timeout
 const localTest = (name: string, run: (t: TestContext) => Promise<void>, timeout = 15 * MINUTE) => liveTest(name, {}, run, timeout);
 
 const full = (): Ds9 => createDs9(credentials === undefined ? {} : { docker: credentials });
+// sbx's Claude sign-ins, the only ones agent runs and T3 threads use (src/signin.ts): read as ds9 claude status reads
+// them, and never changed. A test that runs Claude needs the one on its side.
+const signIns = live ? await full().claude?.status() : undefined;
+const laptopClaude = signIns !== undefined && "names" in signIns.laptop && signIns.laptop.names.length > 0;
+const cloudClaude = signIns !== undefined && "sbx" in signIns.cloud && signIns.cloud.sbx;
+const NO_LAPTOP_CLAUDE = "sbx has no Claude sign-in on this laptop: run ds9 claude login";
+const NO_CLOUD_CLAUDE = "sbx has no Claude sign-in in the cloud: run ds9 claude login --cloud";
 const cloudOnly = (): Ds9 => createCloud({ docker: credentials! });
 
 // Make a sandbox named ds9-live-xxxxx, hand it to the test, and remove it afterwards, whatever happened.
@@ -132,12 +137,10 @@ const MODEL = "claude-haiku-5-5";
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
 const DS9 = join(ROOT, "bin", "ds9");
 
-interface CliOptions { token?: boolean; env?: Record<string, string | undefined>; timeoutMs?: number }
+interface CliOptions { env?: Record<string, string | undefined>; timeoutMs?: number }
 // bin/ds9 with --json, as a child process: the one line of JSON it prints. A failure fails the test with its step and message.
-// The Claude token reaches the child only in its environment.
 async function ds9cli<T = Record<string, unknown>>(args: string[], opts: CliOptions = {}): Promise<T> {
   const env: Record<string, string | undefined> = { ...(opts.env ?? process.env) };
-  if (opts.token === true) env.CLAUDE_CODE_OAUTH_TOKEN = token!;
   const what = `ds9 ${args.slice(0, 2).join(" ")}`;
   const { stdout, stderr } = await new Promise<{ stdout: string; stderr: string }>(done => {
     // --json goes before a "--": what follows that is the command for the sandbox.
@@ -166,9 +169,9 @@ const ended = (a: AgentJson, what: string): void => {
   assert.equal(typeof a.sessionId, "string", `${what}: no session id`);
 };
 
-// An agent run through the library, with the token. Where sbx stores a Claude sign-in, the run uses that instead.
-async function agent(box: Box, o: Omit<AgentOptions, "token">): Promise<AgentRun> {
-  return box.agent({ ...o, token: token! });
+// An agent run through the library. Claude signs in with sbx's sign-in on the sandbox's side.
+async function agent(box: Box, o: AgentOptions): Promise<AgentRun> {
+  return box.agent(o);
 }
 
 // The rows of `ds9 ls --json` with this name, on either side, and the listing's warnings.
@@ -478,7 +481,7 @@ liveTest("cloud: an agent run started detached is picked up by a new process", {
     assert.equal((await box.exec(["cat"], { input: "from stdin\n" })).stdout, "from stdin\n", "stdin didn't reach the cloud sandbox");
 
     const started = await ds9cli<{ run: string; box: string; where: string }>(
-      ["agent", name, "Reply with the word pong.", "--cloud", "--detach", "--model", MODEL], { token: true });
+      ["agent", name, "Reply with the word pong.", "--cloud", "--detach", "--model", MODEL]);
     assert.equal(started.box, name);
     assert.equal(started.where, "cloud");
     assert.match(started.run, /^[a-z0-9-]+$/);
@@ -494,20 +497,20 @@ liveTest("move: there and back with a session, open on both sides", { cloud: tru
   const WORD = "heliotrope";
   try {
     await ds9cli(["create", "--name", name]);
-    const told = await ds9cli<AgentJson>(["agent", name, `Remember the word ${WORD}. Reply with ok.`, "--model", MODEL], { token: true, timeoutMs: 6 * MINUTE });
+    const told = await ds9cli<AgentJson>(["agent", name, `Remember the word ${WORD}. Reply with ok.`, "--model", MODEL], { timeoutMs: 6 * MINUTE });
     ended(told, "the run told the word");
     const session = told.sessionId!;
 
     await moveTo(name, "cloud");
     assert.equal((await settleOn(name, "cloud")).network, "open", "ds9 ls doesn't show the sandbox open in the cloud");
-    const there = await ds9cli<AgentJson>(["agent", name, "What was the word?", "--cloud", "--resume", session, "--model", MODEL], { token: true, timeoutMs: 6 * MINUTE });
+    const there = await ds9cli<AgentJson>(["agent", name, "What was the word?", "--cloud", "--resume", session, "--model", MODEL], { timeoutMs: 6 * MINUTE });
     ended(there, "the run resumed in the cloud");
     assert.equal(there.sessionId, session, "the run resumed in the cloud has another session");
     assert.match(there.result ?? "", new RegExp(WORD, "i"), "the session didn't keep the word in the cloud");
 
     await moveTo(name, "local");
     assert.equal((await settleOn(name, "local")).network, "open", "ds9 ls doesn't show the sandbox open on the laptop");
-    const back = await ds9cli<AgentJson>(["agent", name, "What was the word?", "--resume", session, "--model", MODEL], { token: true, timeoutMs: 6 * MINUTE });
+    const back = await ds9cli<AgentJson>(["agent", name, "What was the word?", "--resume", session, "--model", MODEL], { timeoutMs: 6 * MINUTE });
     ended(back, "the run resumed on the laptop");
     assert.equal(back.sessionId, session, "the run resumed on the laptop has another session");
     assert.match(back.result ?? "", new RegExp(WORD, "i"), "the session didn't keep the word on the laptop");
@@ -606,7 +609,7 @@ liveTest("cloud: an agent run renews its sandbox, and a sweep renews it while th
 
     // The run sleeps, so it is still going when the sweep reads its runs.
     const started = await ds9cli<{ run: string }>(
-      ["agent", name, "Run the shell command `sleep 90`, then reply with the word done.", "--cloud", "--detach", "--ttl", "2h", "--model", MODEL], { token: true });
+      ["agent", name, "Run the shell command `sleep 90`, then reply with the word done.", "--cloud", "--detach", "--ttl", "2h", "--model", MODEL]);
     const renewed = await timeLeft(name);
     assert.ok(renewed > 110 * MINUTE && renewed <= 121 * MINUTE, `after the run started the time limit is ${Math.round(renewed / MINUTE)}m away, not about 2h`);
     const going = await ds9cli<AgentJson>(["agent", "status", name, started.run, "--cloud"]);
@@ -630,7 +633,7 @@ liveTest("cloud: an agent run with no model names the one it ran on", { cloud: t
     const name = box.info.name;
     const env: Record<string, string | undefined> = { ...process.env };
     delete env.DS9_AGENT_MODEL;
-    const done = await ds9cli<AgentJson>(["agent", name, "Reply with the word pong.", "--cloud"], { token: true, env, timeoutMs: 6 * MINUTE });
+    const done = await ds9cli<AgentJson>(["agent", name, "Reply with the word pong.", "--cloud"], { env, timeoutMs: 6 * MINUTE });
     ended(done, "the run with no model");
     assert.ok((done.result ?? "") !== "", "the run gave no result");
     const s = await ds9cli<AgentJson>(["agent", "status", name, done.run, "--cloud"]);
@@ -1035,8 +1038,13 @@ async function threadReplies(name: string, side: "--local" | "--cloud", what: st
   assert.equal(thread.status, "completed", `${what}: the thread ended ${thread.status}: ${JSON.stringify(thread.error)}`);
   assert.match(String(thread.reply), /pong/i, `${what}: the thread did not reply pong`);
 }
-// The exit code of the T3 layer's check: 0 when the process on T3's port holds a Claude token, 1 when it doesn't, 2 when
-// nothing listens there.
+// "$1" is the port. Exit 0: the process listening on it holds a Claude token in its environment. 1: it doesn't. 2: nothing
+// listens. 3: something listens, and its process can't be found. Prints nothing: only whether the variable is set is
+// read, never its value. Read from /proc, as the image has neither awk nor pgrep.
+const SERVER_HAS_TOKEN = 'inodes() { h=$(printf ":%04X" "$1"); for f in /proc/net/tcp /proc/net/tcp6; do [ -r "$f" ] || continue; while read -r _ l _ s _ _ _ _ _ i _; do [ "$s" = 0A ] && case "$l" in *"$h") echo "$i" ;; esac; done < "$f"; done; }; '
+  + 'pids() { n=$(inodes "$1"); [ -n "$n" ] || return 0; for fd in /proc/[0-9]*/fd/*; do k=$(readlink "$fd" 2>/dev/null) || continue; for i in $n; do [ "$k" = "socket:[$i]" ] && { p=${fd#/proc/}; echo "${p%%/*}"; }; done; done | sort -u; }; '
+  + `[ -n "$(inodes "$1")" ] || exit 2; p=$(pids "$1"); [ -n "$p" ] || exit 3; for x in $p; do tr '\\0' '\\n' < /proc/$x/environ 2>/dev/null | grep -q '^CLAUDE_CODE_OAUTH_TOKEN=.' || exit 1; done; exit 0`;
+// That check on T3's port in the sandbox. DS9 gives the T3 server no token, so a running server answers 1.
 async function serverToken(name: string, side: "--local" | "--cloud"): Promise<number> {
   return (await ds9cli<{ exitCode: number }>(["exec", name, side, "--", "sh", "-c", SERVER_HAS_TOKEN, "sh", "3773"])).exitCode;
 }
@@ -1047,7 +1055,7 @@ async function tokenFiles(name: string, side: "--local" | "--cloud"): Promise<st
   return r.stdout.trim();
 }
 
-liveTest("laptop: a T3 thread runs Claude on the token in the T3 server's environment, and still does after a stop and a start",
+liveTest("laptop: a T3 thread runs Claude on sbx's sign-in with no token in the T3 server, and still does after a stop and a start",
   { claude: true, tailnet: true, t3: true }, async t => {
   const name = liveName();
   let url: string | undefined;
@@ -1056,27 +1064,18 @@ liveTest("laptop: a T3 thread runs Claude on the token in the T3 server's enviro
     url = made.url;
     isHttpLink(url);
     assert.deepEqual(made.warnings.filter(w => /sign in/.test(w)), [], "create warned that threads can't sign in");
-    assert.equal(await serverToken(name, "--local"), 0, "the laptop T3 server has no Claude token in its environment");
+    // Docker's proxy adds sbx's sign-in to each request: the server runs without a token.
+    assert.equal(await serverToken(name, "--local"), 1, "the laptop T3 server is not running, or holds a Claude token");
     const first = Date.now();
     await threadReplies(name, "--local", "after create");
     t.diagnostic(`first thread: ${Math.round((Date.now() - first) / 1000)}s`);
 
     await ds9cli(["stop", name, "--local"]);
     await ds9cli(["start", name, "--local"]);
-    assert.equal(await serverToken(name, "--local"), 0, "after the start, the T3 server has no Claude token");
+    assert.equal(await serverToken(name, "--local"), 1, "after the start, the T3 server is not running, or holds a Claude token");
     await threadReplies(name, "--local", "after a stop and a start");
-
-    // A restart DS9 didn't do, as the kit's startup command makes one: the server comes back without the token.
-    assert.equal((await ds9cli<{ exitCode: number }>(["exec", name, "--local", "--", "sh", "-c", SERVER_STOP, "sh", "3773"])).exitCode, 0);
-    await ds9cli(["exec", name, "--local", "--detach", "--", "/usr/local/bin/ds9-t3-serve"]);
-    let without = -1;
-    for (let i = 0; i < 60 && without !== 1; i++) { without = await serverToken(name, "--local"); if (without !== 1) await sleep(1000); }
-    assert.equal(without, 1, "the server started outside DS9 has the Claude token, or did not start");
-    // ds9 link gives it the token back.
     const relinked = await ds9cli<{ warnings?: string[] }>(["link", name, "--local"]);
     assert.deepEqual(relinked.warnings ?? [], [], "ds9 link warned");
-    assert.equal(await serverToken(name, "--local"), 0, "after ds9 link, the T3 server has no Claude token");
-    await threadReplies(name, "--local", "after ds9 link gave a restarted server the token");
     assert.equal(await tokenFiles(name, "--local"), "", "a file in the sandbox holds a Claude token");
   } finally {
     await removeEverywhere(name);
@@ -1084,12 +1083,8 @@ liveTest("laptop: a T3 thread runs Claude on the token in the T3 server's enviro
   }
 }, 30 * MINUTE);
 
-liveTest("cloud: a T3 thread runs Claude on the attached sign-in (sbx's, else DS9's), and still does after a stop and a start",
+liveTest("cloud: a T3 thread runs Claude on sbx's attached sign-in, and still does after a stop and a start",
   { cloud: true, claude: true, tailnet: true, t3: true }, async t => {
-  const status = await ds9cli<{ cloud: { ds9?: boolean; sbx?: boolean }; token: string }>(["claude", "status"], { token: true });
-  if (status.cloud.sbx !== true && (status.cloud.ds9 !== true || status.token !== "matches")) {
-    throw new Skip("no Claude sign-in in the cloud: sbx --cloud secret set anthropic --oauth, or ds9 claude store");
-  }
   const name = liveName();
   let url: string | undefined;
   try {
@@ -1099,7 +1094,7 @@ liveTest("cloud: a T3 thread runs Claude on the attached sign-in (sbx's, else DS
     url = made.url;
     isHttpLink(url);
     assert.deepEqual(made.warnings.filter(w => /sign in/.test(w)), [], "create warned that threads can't sign in");
-    // The sandbox never holds the token: the server runs without it, and Docker's proxy adds the stored sign-in.
+    // The sandbox never holds a token: the server runs without one, and Docker's proxy adds the attached sign-in.
     assert.equal(await serverToken(name, "--cloud"), 1, "the cloud T3 server is not running, or holds a Claude token");
     await threadReplies(name, "--cloud", "after create");
 
