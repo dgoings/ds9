@@ -89,3 +89,11 @@ Every command, flag and output: [docs/usage.md](docs/usage.md).
 Tests: `npm test`. In a fresh sandbox: `npm run test:sandbox`, or
 `npm run test:sandbox -- --cloud` to run it in the cloud. Against
 the real services: `npm run test:live`, on the laptop, since it needs `sbx`.
+
+## License
+
+DS9 is [Fair Source](https://fsl.software), under the Functional Source
+License, version 1.1, MIT future license (`FSL-1.1-MIT`; see `LICENSE`).
+Use it for anything except a product or service that competes with DS9,
+including at work and on client projects. Each release becomes MIT two
+years after it comes out.
