@@ -3867,6 +3867,170 @@ and no Let's Encrypt limit. iOS is still unchecked (App Transport Security
 blocks plain HTTP in apps unless allowed, and its local-network exemption
 doesn't cover `.ts.net` names); `ds9 pair` stays on HTTPS until it is.
 
+## sbx's own Claude login (2026-12-03, day 0)
+
+Story DS9-01M8Y4D9VGX07J1RMRY6G51RJN. `sbx` 0.54.1, `@docker/sandboxes`
+0.53.0. Cloud sandboxes `ds9-spike-sxa` to `ds9-spike-sxe`, each `--ttl 1h`
+and removed by name. No secret was changed.
+
+**The start.** Dylan ran `sbx --cloud secret set anthropic --oauth` and
+signed in in the browser. On `sbx` 0.54.1 that works only with `--cloud`;
+the laptop has no Anthropic OAuth login (`--oauth` is for openai there). The
+laptop still has no `anthropic` secret.
+
+### 1. What the login stored
+
+| Seen by | Name | Service | Type | Scopes | Created | Updated |
+| --- | --- | --- | --- | --- | --- | --- |
+| `sbx --cloud secret ls` | `anthropic`, global | anthropic | `oauth_refresh` | – | 22:03:23Z | – |
+| Docker API | `docker-sbx:anthropic` | anthropic | `oauthRefresh` | `user:file_upload`, `user:inference`, `user:mcp_servers`, `user:profile`, `user:sessions:claude_code` | 22:03:23.938Z | 22:03:23.998Z |
+| Docker API, DS9's | `ds9-claude` | anthropic | `oauthRefresh` | none | 14:51:09Z | 17:17:15Z |
+
+- **It is a real OAuth sign-in, with a refresh token.** Its token endpoint
+  is `https://platform.claude.com/v1/oauth/token`, the same as DS9's, and it
+  has a client id. Its scopes are Claude Code's full set. DS9's
+  `setup-token` token has only `user:inference`.
+- **`sbx` shows only its own.** `sbx --cloud secret ls` lists `github` and
+  `anthropic`; it leaves out `docker` and `ds9-claude`. Its `--json` has
+  `name`, `scope`, `type`, `secret_type` and `created_at`, nothing more.
+- **No expiry can be read.** The API's secret has `createdAt`, `updatedAt`,
+  `type`, `scopes` and `oauthConfig` (endpoint and client id). The
+  `expiresAt` of the OAuth material can be written but is never given back.
+  So the daily check reads `updatedAt`: a later time means the cloud
+  renewed the sign-in. The account's `docker` secret, also `oauthRefresh`,
+  was made on 11-26 and updated today, so the cloud does move `updatedAt`
+  when it refreshes one.
+- **It renewed once already, on first use.** Its `updatedAt` went from
+  22:03:23.998Z (the login) to 22:09:47.925Z, the minute sxb (below) first
+  used it. So the cloud's proxy did a refresh then, and it worked: the
+  replies after it were good. `ds9-claude`'s `updatedAt` did not move after
+  sxc used it, so the proxy did not try its made-up refresh token.
+
+### 2. Does it work for Claude in a cloud sandbox?
+
+| Sandbox | Sign-in attached | `SBX_CRED_ANTHROPIC_MODE` | `claude -p` pong, no token | OAuth profile call |
+| --- | --- | --- | --- | --- |
+| sxa: plain | none | unset | "Not logged in · Please run /login" | 401 |
+| sxb: plain, `--secret docker-sbx:anthropic` | sbx's | `oauth` | `pong` | 200, an account and organization |
+| sxc: `--t3` | `ds9-claude` | `oauth` | `pong` | 403, "does not meet scope requirement any_of(user:profile, user:office)" |
+| sxd: `--t3 --secret docker-sbx:anthropic` | both | – | refused at create: `failedPrecondition` | – |
+| sxe: plain, `--secret ds9-claude --secret docker-sbx:anthropic` | both | – | refused at create: `failedPrecondition` | – |
+
+- **sbx's login works when it is attached.** In sxb, `claude -p` with no
+  token in the sandbox replied `pong`. Docker's proxy adds the sign-in, as it
+  does for `ds9-claude`.
+- **It is not attached by itself.** A sandbox made through the API gets only
+  the secrets named at create. A global `sbx` secret is not one of them:
+  sxa had no Claude sign-in at all. Only `--secret docker-sbx:anthropic`
+  attaches it. (`--secret anthropic` would match both by service type, and
+  DS9 refuses that as ambiguous.) Not tested: `sbx --cloud create`, and a
+  sandbox moved to the cloud, which take the account's secrets.
+- **`ds9 agent --cloud` now refuses every run, in every cloud sandbox.**
+  Both in sxa and in sxb:
+  `the Docker cloud account has a stored Claude sign-in DS9 didn't store
+  (docker-sbx:anthropic), and it would be sent in place of your token.
+  Remove it: sbx --cloud secret rm anthropic`. The check looks at the
+  account, not at what the sandbox has attached. In sxa nothing is attached,
+  so the token would have been used; the refusal there is wrong. Until the
+  login is removed or the check is changed, `ds9 agent` doesn't run in the
+  cloud.
+- **A cloud T3 thread still works.** In sxc (`--t3`, so `ds9-claude`
+  attached) `t3 thread start --wait` replied `pong`, status `completed`.
+  The create gave no warning. (The thread needs a T3 project: without
+  `--repo` the workspace isn't one, so `t3 project add /home/agent/workspace`
+  came first.)
+
+### 4. Which one wins, and can both exist?
+
+- **Both can be stored in the account at once.** They are now: `ds9-claude`
+  and `docker-sbx:anthropic`.
+- **Both can't be attached to one sandbox.** The cloud refuses a create with
+  the two Anthropic secrets, `--t3` or not, with a bare `ConflictError:
+  failedPrecondition` and no other detail. Each one alone is accepted. So
+  there is no sandbox where one has to win: whichever DS9 attaches is the
+  one used.
+- **Which one a sandbox uses can be seen without touching either secret.**
+  A call to `https://api.anthropic.com/api/oauth/profile` from the sandbox,
+  with a made-up bearer token, gets 200 with sbx's login (it has
+  `user:profile`) and 403, a scope error, with DS9's `setup-token` token.
+  Only the status and the error type were read, never the profile itself.
+- **In a `--t3` sandbox DS9 makes, DS9's sign-in is the one used:** sxc
+  answered 403. sbx's login isn't attached, since DS9 names `ds9-claude`
+  only.
+
+### 3. How long it lasts
+
+Not answered on day 0. The daily check, `scripts/spike-sbx-login-check.sh`,
+makes one plain cloud sandbox with `--secret docker-sbx:anthropic` (`--ttl
+1h`), runs `claude -p` for `pong` with no token, removes the sandbox by name
+in every case, and prints one line:
+
+```
+<UTC time> type=<TYPE> updated=<time> pong=<ok|fail: short reason>
+```
+
+It uses `ds9 exec`, not `ds9 agent`, because `ds9 agent` refuses while the
+login is stored (above), and because `ds9 agent` always sends DS9's token.
+
+Day 0 (17 s, sandbox removed):
+
+```
+2026-12-03T22:17:01Z type=oauth_refresh updated=2026-12-03T22:09:47.925Z pong=ok
+```
+
+### So far
+
+- sbx's login works in the cloud, but only in a sandbox it is attached to by
+  name, and it can't share a sandbox with `ds9-claude`.
+- While it is stored, `ds9 agent --cloud` refuses to run. That costs Dylan
+  cloud agent runs now. Either remove the login when the spike ends, or
+  narrow DS9's check to the sign-ins attached to the sandbox (a sandbox made
+  without `--t3` and without `--secret anthropic` has none).
+- It renewed itself once, on first use. Whether it keeps renewing over
+  days, with no sandbox using it in between, is what the daily check is for.
+- No recommendation yet on switching. If it keeps renewing, it would be the
+  better sign-in for T3 (a refresh token and no yearly `setup-token`),
+  attached with `--secret docker-sbx:anthropic` in place of `ds9-claude`.
+
+### The laptop sign-in (2026-12-04, day 0)
+
+`sbx` 0.55.0. Since 0.55 a laptop sandbox has its own Claude login: run
+`/login` inside one (`sbx run claude`) and sbx stores the result on the host
+as the global secret `anthropic`, shared with every laptop sandbox.
+`sbx secret ls` shows it as "(oauth configured)". Anthropic `--oauth` in
+`sbx secret set` is still cloud only.
+
+How the first login went, from away from the laptop: tmux drove
+`sbx run claude` on the laptop, `/login` printed a short sbx-brokered
+`claude.ai/oauth/authorize` link, Dylan opened it on another machine, and the
+code came back through a secret card into the paste box. Claude said "Login
+successful". The code file was deleted after use.
+
+What a laptop sandbox sees, checked without printing any value:
+
+- No `CLAUDE_CODE_OAUTH_TOKEN`, and `SBX_CRED_ANTHROPIC_MODE=none`.
+- `/home/agent/.claude/.credentials.json` holds an access token and a
+  refresh token with the usual `sk-ant-oat` and `sk-ant-ort` prefixes, but
+  each is 26 characters and contains "proxy-managed". They are placeholders.
+  The real tokens stay on the host, and sbx's proxy puts them on the request.
+  So the in-sandbox agent can't read or leak them.
+
+With main's sbx-signin change, `ds9 create` then `ds9 agent ... --json` on
+the laptop ran on sbx's sign-in (`"signIn":"sbx"`) and replied pong, with no
+token of DS9's. The daily check now runs this too (`laptop=` and `lpong=`
+in the log), from 2026-12-04.
+
+Open: does the host renew the laptop login on its own, as the cloud does?
+The daily `lpong` answers that over the coming days.
+
+### Decision (2026-12-04)
+
+Dylan chose sbx's sign-ins as DS9's Claude sign-in now, without waiting out
+the daily checks. Two days of cloud checks and the laptop day 0 all passed.
+He uses it day to day and reports back if it breaks. The Claude token in the
+keychain stays as the fallback. The daily check is stopped;
+`scripts/spike-sbx-login-check.sh` stays for a check by hand.
+
 ## The secrets a cloud sandbox has attached (2026-12-03)
 
 Story DS9-01M8YZSNJFZPD6SAYAZ7SQ25Z0. The SDK, `@docker/sandboxes`, at
