@@ -6,6 +6,8 @@ import { join } from "node:path";
 import { makeDs9, NO_BUILDER, type Ds9 } from "../src/core.ts";
 import { createCloud } from "../src/cloud/index.ts";
 import { createDs9 } from "../src/index.ts";
+import { SbxBackend } from "../src/local/sbx.ts";
+import { signInRefusal } from "../src/signin.ts";
 import { Ds9Error, TemplateGone } from "../src/errors.ts";
 import { Box, type MoveOptions, type MoveReport } from "../src/box.ts";
 import type { BoxInfo, CreateSpec, ExecOptions, KitSet, Where } from "../src/types.ts";
@@ -325,21 +327,41 @@ test("start on a stopped local sandbox goes ahead", async () => {
 });
 // sbx's answers for an agent start on the laptop: the run's state script says it runs.
 const STATE_RUNNING = (argv: string[]): { stdout: string } => ({ stdout: argv.some(a => a.includes("boot_id")) && !argv.some(a => a.includes("> \"$d/stdout\"")) ? "running\n" : "" });
-test("createDs9 runs a local agent with sbx's stored Claude sign-in when there is one, and passes no token", async () => {
-  const fake = new FakeRunner([[["sbx", "secret", "ls"], { stdout: "anthropic\n" }], ...Array.from({ length: 20 }, (): [string[], typeof STATE_RUNNING] => [["sbx", "exec"], STATE_RUNNING])]);
-  const box = await createDs9({ runner: fake.run }).create({ where: "local", name: "ds9-a" });
+// A laptop agent run on a real SbxBackend whose runner and detach are fakes, with the same sign-in check createDs9
+// gives it: nothing reaches the real sbx or claude.
+function laptopAgent(answers: ConstructorParameters<typeof FakeRunner>[0] = []): { ds9: Ds9; fake: FakeRunner; detached: { argv: string[]; env?: Record<string, string> }[] } {
+  const fake = new FakeRunner([...answers, ...Array.from({ length: 20 }, (): [string[], typeof STATE_RUNNING] => [["sbx", "exec"], STATE_RUNNING])]);
+  const detached: { argv: string[]; env?: Record<string, string> }[] = [];
+  const sbx = new SbxBackend(fake.run, { detach: async (argv, o) => { detached.push({ argv, ...(o?.env === undefined ? {} : { env: o.env }) }); } });
+  const ds9 = makeDs9({ local: sbx, claudeSignIn: (where, token, box) => signInRefusal({ runner: fake.run, home: "/nonexistent-ds9-home" }, where, token, box) });
+  return { ds9, fake, detached };
+}
+test("a local agent runs with sbx's stored Claude sign-in when there is one, and passes no token", async () => {
+  const { ds9, fake, detached } = laptopAgent([[["sbx", "secret", "ls"], { stdout: "anthropic\n" }]]);
+  const box = await ds9.create({ where: "local", name: "ds9-a" });
   const run = await box.agent({ prompt: "p", token: "tok-secret" });
   assert.equal(run.signIn, "sbx");
   assert.deepEqual(fake.calls.filter(c => c.argv[1] === "secret").map(c => c.argv), [["sbx", "secret", "ls", "--service", "anthropic", "-q"]]);
-  assert.equal(JSON.stringify(fake.calls).includes("tok-secret"), false);
-  assert.equal(JSON.stringify(fake.calls).includes("CLAUDE_CODE_OAUTH_TOKEN"), false);
+  assert.equal(detached.length, 1);
+  assert.ok(detached[0]!.argv.includes("claude"));
+  for (const seen of [fake.calls, detached]) {
+    assert.equal(JSON.stringify(seen).includes("tok-secret"), false);
+    assert.equal(JSON.stringify(seen).includes("CLAUDE_CODE_OAUTH_TOKEN"), false);
+  }
   // No token at all.
-  const bare = new FakeRunner([[["sbx", "secret", "ls"], { stdout: "anthropic\n" }], ...Array.from({ length: 20 }, (): [string[], typeof STATE_RUNNING] => [["sbx", "exec"], STATE_RUNNING])]);
-  const again = await createDs9({ runner: bare.run }).create({ where: "local", name: "ds9-a" });
+  const bare = laptopAgent([[["sbx", "secret", "ls"], { stdout: "anthropic\n" }]]);
+  const again = await bare.ds9.create({ where: "local", name: "ds9-a" });
   assert.equal((await again.agent({ prompt: "p" })).signIn, "sbx");
+  assert.equal(JSON.stringify(bare.detached).includes("CLAUDE_CODE_OAUTH_TOKEN"), false);
   // None stored: the token is needed.
-  const none = await createDs9({ runner: new FakeRunner().run }).create({ where: "local", name: "ds9-a" });
-  await assert.rejects(none.agent({ prompt: "p" }), /no Claude token, and sbx has no stored Claude sign-in on this laptop/);
+  const none = laptopAgent();
+  await assert.rejects((await none.ds9.create({ where: "local", name: "ds9-a" })).agent({ prompt: "p" }), /no Claude token, and sbx has no stored Claude sign-in on this laptop/);
+  assert.equal(none.detached.length, 0);
+  // None stored, with a token: the token goes in the run's environment, not its argv.
+  const token = laptopAgent();
+  assert.equal((await (await token.ds9.create({ where: "local", name: "ds9-a" })).agent({ prompt: "p", token: "tok-secret" })).signIn, "token");
+  assert.equal(token.detached[0]!.env?.CLAUDE_CODE_OAUTH_TOKEN, "tok-secret");
+  assert.equal(JSON.stringify(token.detached[0]!.argv).includes("tok-secret"), false);
 });
 test("createDs9 lets a cloud agent run go on with the sign-in DS9 stored from the same token, and refuses another", async () => {
   const home = mkdtempSync(join(tmpdir(), "ds9-core-signin-"));
@@ -391,8 +413,8 @@ test("createDs9 runs a cloud agent with the token in a sandbox with no Claude si
 });
 test("a Box gets the sign-in check from Deps", async () => {
   local.boxes = [info("ds9-a", "local", "running")];
-  const box = await makeDs9({ local, claudeSignIn: async () => "sbx has a stored Claude sign-in. Remove it: sbx secret rm anthropic" }).get("ds9-a");
-  await assert.rejects(box.agent({ prompt: "p", token: "t" }), /sbx secret rm anthropic/);
+  const box = await makeDs9({ local, claudeSignIn: async () => "ds9-a has a Claude sign-in DS9 didn't store attached (my-claude)" }).get("ds9-a");
+  await assert.rejects(box.agent({ prompt: "p", token: "t" }), /Claude sign-in DS9 didn't store attached \(my-claude\)/);
   assert.equal(local.calls.some(c => c[0] === "spawn"), false);
 });
 test("box.move without a mover is refused, and with one returns a Box on the other side", async () => {
