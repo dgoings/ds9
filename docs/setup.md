@@ -36,7 +36,8 @@ It checks:
 - the Docker username and access token, for cloud sandboxes. It says where
   to make the token, then asks for both and stores them in the keychain;
 - the Claude token. Run `claude setup-token` in another terminal and paste
-  the token when it asks;
+  the token when it asks. Where `sbx` has a stored Claude sign-in, the token
+  is not needed on that side, and setup says so (see step 5);
 - the `ds9-subagents` skill. It copies it into `~/.claude/skills`. A copy it
   made before is updated. A symlink or a copy you changed is left alone, as a
   note. `ds9 setup --replace-skill` puts this install's copy in its place.
@@ -213,6 +214,18 @@ Paste the token at the prompt. `CLAUDE_CODE_OAUTH_TOKEN` takes the place of
 the item when it is set. The token reaches one process in the sandbox, in
 its environment, and is never put in a file or on a command line.
 
+A Claude sign-in `sbx` stores stands in for the token on its side. This is
+Docker's own way. In the cloud, sign `sbx` in once, in the browser:
+
+```fish
+sbx --cloud secret set anthropic --oauth
+```
+
+DS9 then attaches that sign-in to each cloud sandbox it makes, and passes no
+token there. On the laptop, DS9 uses the sign-in `sbx secret ls --service
+anthropic` lists, when there is one. Where `sbx` has a sign-in, the token is
+not needed: `ds9 setup` says so.
+
 Check: step 13 runs `ds9 agent`. With no token it fails with
 `no Claude token`, and says how to add one.
 
@@ -228,11 +241,9 @@ gh auth token | sbx --cloud secret set github
 A sandbox moved to the cloud takes it by itself. A sandbox made in the cloud
 takes it with `ds9 create --cloud --secret github`.
 
-**Do not store a Claude sign-in in `sbx`.** Do not run
-`sbx secret set anthropic` or `sbx --cloud secret set anthropic`. `sbx`
-would send that sign-in in place of your token. If one is stored on the
-laptop, `ds9 agent` stops and names the command that removes it. In the
-cloud, `ds9 agent` won't run in a sandbox that has one attached.
+**A Claude sign-in in `sbx`** is sent in place of any token. DS9 uses it
+when it is there (see step 5). Don't store a Claude token in `sbx` with
+`sbx secret set anthropic`: keep the token in the keychain.
 
 Check:
 
