@@ -918,6 +918,12 @@ test("move to the laptop says --local, and a run without a session says it was s
   assert.equal(t.out, "Moved ds9-a to the laptop.\n");
   assert.equal(t.err, 'ds9: stopped run p1\nds9: stopped agent run r2. Resume it: ds9 agent ds9-a --local --resume s-2 "<what to do next>"\nds9: stopped run r3\n');
 });
+test("move names the agent of each agent run it stopped", async () => {
+  t.ds9.moved = { name: "ds9-a", from: "local", to: "cloud", backedUp: [], skipped: [], interrupted: [{ run: "r1", kind: "agent", agent: "codex", sessionId: "t-1" }, { run: "r2", kind: "agent", agent: "claude", sessionId: "s-2" }], warnings: [] };
+  assert.equal(await main(["move", "ds9-a", "--to", "cloud"], t), 0);
+  assert.equal(t.err, 'ds9: stopped Codex run r1. Resume it: ds9 agent ds9-a --cloud --resume t-1 "<what to do next>"\n'
+    + 'ds9: stopped Claude run r2. Resume it: ds9 agent ds9-a --cloud --resume s-2 "<what to do next>"\n');
+});
 test("move --ttl is passed on, and --json prints the report", async () => {
   t.ds9.moved = { name: "ds9-a", from: "local", to: "cloud", backedUp: [], skipped: [], interrupted: [{ run: "r1", kind: "agent", sessionId: "s-1" }], warnings: ["w"] };
   assert.equal(await main(["move", "ds9-a", "--to", "cloud", "--ttl", "2h", "--json"], t), 0);
@@ -1637,12 +1643,12 @@ test("thread --json prints one line with the thread, the box and the link", asyn
   assert.equal(await main(["thread", "ds9-a", "--cloud", "--effort", "low", "--json", "--", "-x"], t), 0);
   assert.deepEqual(t.ds9.got[0], ["ds9-a", "cloud"]);
   assert.deepEqual(t.ds9.execed[0]![0].slice(3), ["--provider", "claudeAgent", "--model", "claude-opus-5-5", "--option", "effort=low", "--json", "--", "/home/agent/workspace", "-x"]);
-  assert.deepEqual(JSON.parse(t.out), { thread: "mcp:t1", box: "ds9-a", where: "cloud", run: "run:1", link: "https://app.t3.codes/threads/e1/mcp%3At1" });
+  assert.deepEqual(JSON.parse(t.out), { thread: "mcp:t1", box: "ds9-a", where: "cloud", run: "run:1", agent: "claude", model: "claude-opus-5-5", link: "https://app.t3.codes/threads/e1/mcp%3At1" });
 });
 test("thread keeps the start when the link can't be read, and warns", async () => {
   t.ds9.execResults = [jsonOut({ threadId: "mcp:t1", runId: "run:1" }), { exitCode: 1, stdout: "", stderr: "busy" }];
   assert.equal(await main(["thread", "ds9-a", "p", "--json"], t), 0);
-  assert.deepEqual(JSON.parse(t.out), { thread: "mcp:t1", box: "ds9-a", where: "local", run: "run:1", warnings: ["couldn't read the link of thread mcp:t1: t3 thread show exited 1 in ds9-a: busy"] });
+  assert.deepEqual(JSON.parse(t.out), { thread: "mcp:t1", box: "ds9-a", where: "local", run: "run:1", agent: "claude", model: "claude-opus-5-5", warnings: ["couldn't read the link of thread mcp:t1: t3 thread show exited 1 in ds9-a: busy"] });
 });
 test("thread --wait prints the outcome and the error, and exits 0: status carries a failed run", async () => {
   t.ds9.execResults = [{ exitCode: 1, stdout: JSON.stringify({ threadId: "mcp:t1", runId: "run:1", status: "failed", reply: null, error: "boom" }), stderr: "" }, jsonOut(threadShown)];
@@ -1679,7 +1685,7 @@ test("thread usage errors", async () => {
 test("thread --wait on a run that waits for an answer exits 0, with the status and the question in the JSON", async () => {
   t.ds9.execResults = [{ exitCode: 2, stdout: JSON.stringify({ threadId: "mcp:t1", runId: "run:1", status: "waiting", reply: "Should I force-push?", error: null }), stderr: "" }, jsonOut(threadShown)];
   assert.equal(await main(["thread", "ds9-a", "p", "--wait", "--json"], t), 0);
-  assert.deepEqual(JSON.parse(t.out), { thread: "mcp:t1", box: "ds9-a", where: "local", run: "run:1", status: "waiting", reply: "Should I force-push?", link: "https://app.t3.codes/threads/e1/mcp%3At1" });
+  assert.deepEqual(JSON.parse(t.out), { thread: "mcp:t1", box: "ds9-a", where: "local", run: "run:1", agent: "claude", model: "claude-opus-5-5", status: "waiting", reply: "Should I force-push?", link: "https://app.t3.codes/threads/e1/mcp%3At1" });
 });
 test("thread send without --wait says it was sent and how to read it", async () => {
   t.ds9.execResults = [jsonOut({ threadId: "mcp:t1", runId: "run:2" })];
@@ -1715,6 +1721,17 @@ test("thread start and send warn when the sandbox's threads have no Claude sign-
   t.ds9.execResults = [jsonOut({ threadId: "mcp:t1", runId: "run:2" })];
   assert.equal(await main(["thread", "send", "ds9-a", "mcp:t1", "again"], t), 0);
   assert.match(t.err, /warning: T3 threads in ds9-a can't sign in to Claude/);
+});
+// A Codex sandbox's threads run Codex, on its sign-in: the warning names it, and the JSON says what the thread ran on.
+test("thread in a Codex sandbox starts a Codex thread, and its warning names the Codex sign-in", async () => {
+  t.ds9.boxAgent = "codex";
+  t.ds9.signIns = signIns("no Codex sign-in: sbx has none on this laptop. Run: ds9 login codex");
+  t.ds9.execResults = [jsonOut({ threadId: "mcp:t1", runId: "run:1" }), jsonOut(threadShown)];
+  assert.equal(await main(["thread", "ds9-a", "p", "--model", "gpt-6.2-sol", "--effort", "low", "--json"], t), 0);
+  const j = JSON.parse(t.out);
+  assert.deepEqual([j.agent, j.model], ["codex", "gpt-6.2-sol"]);
+  assert.deepEqual(t.ds9.execed[0]![0].slice(0, 9), ["t3", "thread", "start", "--provider", "codex", "--model", "gpt-6.2-sol", "--option", "reasoningEffort=low"]);
+  assert.equal(j.warnings[0], "T3 threads in ds9-a can't sign in to Codex: no Codex sign-in: sbx has none on this laptop. Run: ds9 login codex");
 });
 test("thread with a prompt that starts with - says to put it after --", async () => {
   assert.equal(await main(["thread", "ds9-a", "-x"], t), 2);

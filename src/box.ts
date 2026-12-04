@@ -13,7 +13,8 @@ export interface MoveOptions { to: Where; ttl?: string; backup?: boolean }
 export interface MoveReport {
   name: string; from: Where; to: Where;
   backedUp: string[]; skipped: string[];
-  interrupted: { run: string; kind: "process" | "agent"; sessionId?: string }[]; // the runs the move stopped
+  // The runs the move stopped. An agent run names its agent, and its session when it had one.
+  interrupted: { run: string; kind: "process" | "agent"; agent?: Agent; sessionId?: string }[];
   warnings: string[];
 }
 

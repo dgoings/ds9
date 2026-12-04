@@ -7,7 +7,7 @@ import { Ds9Error } from "../errors.ts";
 import type { Runner } from "../proc.ts";
 import type { Backend, BoxInfo, Rules, Where } from "../types.ts";
 import { isService } from "../runs.ts";
-import { SBX_CLAUDE_SECRET } from "../signin.ts";
+import { agentOf } from "../agents.ts";
 import { parseDuration } from "../units.ts";
 import { CARRY, pack, settle, transcripts } from "./carry.ts";
 import { movedTemplates, removeTemplate, sandboxOf } from "./templates.ts";
@@ -32,14 +32,14 @@ function olderThan(a: BoxInfo, b: BoxInfo): boolean {
   return !Number.isNaN(x!) && !Number.isNaN(y!) && x! < y!;
 }
 
-// The runs that are running now, with the session of each agent run.
+// The runs that are running now, with the agent and session of each agent run.
 async function running(box: Box): Promise<MoveReport["interrupted"]> {
   const found: MoveReport["interrupted"] = [];
   for (const p of await box.processes()) {
     if (isService(p)) continue;
     if (p.kind === "agent") {
       const s = await (await box.agentRun(p.id)).status();
-      if (s.state === "running") found.push({ run: p.id, kind: "agent", ...(s.sessionId === undefined ? {} : { sessionId: s.sessionId }) });
+      if (s.state === "running") found.push({ run: p.id, kind: "agent", agent: s.agent, ...(s.sessionId === undefined ? {} : { sessionId: s.sessionId }) });
     } else if ((await (await box.process(p.id)).state()).state === "running") {
       found.push({ run: p.id, kind: "process" });
     }
@@ -213,18 +213,9 @@ export function makeMover(deps: {
         }
       } catch { /* no warning */ }
     }
-    // A Claude sign-in that isn't sbx's, DS9's old ds9-claude among them, may be attached too (not measured). Then
-    // ds9 agent refuses to run there, and its T3 threads may run on it. sbx's own is fine: ds9 agent and T3 threads use
-    // it (docs/usage.md, "The Claude sign-in").
-    if (to === "cloud" && deps.cloud.secrets !== undefined) {
-      try {
-        const others = (await deps.cloud.secrets())
-          .filter(s => s.serviceType === "anthropic" && s.displayName !== SBX_CLAUDE_SECRET).map(s => s.displayName || "unnamed");
-        if (others.length > 0) {
-          warnings.push(`the Docker cloud account holds a Claude sign-in that isn't sbx's (${others.join(", ")}), and ${name} may have taken it on arrival (not measured). If it did, ds9 agent refuses to run there, and its T3 threads may use it`);
-        }
-      } catch { /* no warning */ }
-    }
+    // It takes the account's sbx sign-ins for every agent, and not DS9's old ds9-claude or any other sign-in that isn't
+    // sbx's (docs/spikes.md, "Codex as a second agent", 6, and "Codex 2: the agent across a move"), so there is no
+    // warning for those.
 
     // 12. Sessions.
     const { missing } = await after("putting its session transcripts back", () => parts.settle(arrival, before, packed));
@@ -262,6 +253,14 @@ export function makeMover(deps: {
       let stopped = "It was stopped";
       try { await there.stop(name); } catch (e) { stopped = `It could not be stopped (${trim(reason(e))})`; }
       throw fail(`${name} was restricted and arrived open ${at(to)}. ${stopped}, and the copy ${at(from)} was not removed. ${again}`, { leftBehind: both });
+    }
+
+    // The arrival runs the source's agent when sbx carried it: the cloud's record of it, both ways. A cloud sandbox an
+    // older DS9 made recorded none, and sbx gives its arrival "shell", which ds9 agent and T3 threads refuse.
+    const was = agentOf(box.info);
+    if (was !== undefined && agentOf(info) !== was) {
+      const said = info.agent ?? info.agentNamed ?? "";
+      warnings.push(`sbx records the agent of ${name} ${at(to)} as ${JSON.stringify(said)}, not ${was}: it came from a cloud sandbox an older DS9 made, which kept no agent a move carries. Its files are all there, but ds9 agent and T3 threads refuse it. To run ${was} on them, make a new sandbox`);
     }
 
     // 14. Layers.

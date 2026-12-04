@@ -27,6 +27,7 @@ let parts: Partial<MoveParts>;
 let backedUpFor: unknown[];
 let settled: [string, string[], boolean][];
 let runs: MoveReport["interrupted"];
+let arrivesWith: Pick<BoxInfo, "agent" | "agentNamed">; // the agent sbx records for the arrival
 
 // Every call to a backend method, by side and name.
 function recorded(b: FakeBackend): Backend {
@@ -50,7 +51,7 @@ function fakeMove(argv: string[]): { code: number; stdout: string; stderr: strin
   if (moveAnswer !== undefined) return { stdout: "", ...moveAnswer };
   const to = argv[4] as Where;
   const [near, far] = to === "cloud" ? [local, cloud] : [cloud, local];
-  far.boxes.push({ name: argv[2]!, where: to, id: argv[2]!, status: arrivesStatus, createdAt: ARRIVED, ...(arrivesAs === undefined ? {} : { network: arrivesAs }) });
+  far.boxes.push({ name: argv[2]!, where: to, id: argv[2]!, status: arrivesStatus, createdAt: ARRIVED, ...arrivesWith, ...(arrivesAs === undefined ? {} : { network: arrivesAs }) });
   for (const b of near.boxes) if (b.name === argv[2]) b.status = "stopped";
   return { code: 0, stdout: "", stderr: "" };
 }
@@ -69,6 +70,7 @@ beforeEach(() => {
   fresh();
   arrivesAs = "restricted";
   arrivesStatus = "running";
+  arrivesWith = {};
   moveAnswer = undefined;
   backedUpFor = [];
   settled = [];
@@ -456,15 +458,20 @@ test("the runs the move stopped are reported with their session ids", async () =
   const out = '{"type":"system","subtype":"init","session_id":"s-1"}\n';
   const page = `${out.length}\n${Buffer.from(out).toString("base64")}`;
   const ok = (stdout: string) => ({ exitCode: 0, stdout, stderr: "" });
+  const codexMeta = JSON.stringify({ id: "r2", kind: "agent", agent: "codex", argv: ["codex", "exec"], cwd: "/home/agent/workspace", startedAt: "2026-11-28T10:00:00Z" });
+  const codexOut = '{"type":"thread.started","thread_id":"t-2"}\n';
+  const codexPage = `${codexOut.length}\n${Buffer.from(codexOut).toString("base64")}`;
   local.execAnswers = [
-    ok([meta("p1", "process"), meta("p2", "process"), meta("r1", "agent")].join("\n") + "\n"),
+    ok([meta("p1", "process"), meta("p2", "process"), meta("r1", "agent"), codexMeta].join("\n") + "\n"),
     ok(meta("p1", "process")), ok("exited 0\n"),       // p1 has ended
     ok(meta("p2", "process")), ok("running\n"),        // p2 runs
     ok(meta("r1", "agent")), ok("running\n"), ok(page), // r1 runs, in session s-1
+    ok(codexMeta), ok("running\n"), ok(codexPage),     // r2 runs Codex, in session t-2
   ];
   const { move } = setUp("local");
   const { report } = await move({ to: "cloud" });
-  assert.deepEqual(report.interrupted, [{ run: "p2", kind: "process" }, { run: "r1", kind: "agent", sessionId: "s-1" }]);
+  assert.deepEqual(report.interrupted, [{ run: "p2", kind: "process" }, { run: "r1", kind: "agent", agent: "claude", sessionId: "s-1" },
+    { run: "r2", kind: "agent", agent: "codex", sessionId: "t-2" }]);
   assert.deepEqual(report.warnings, []);
 
   // Runs that can't be read are a warning, and the move goes on.
@@ -524,40 +531,33 @@ test("secrets that can't be read add no warning and never fail the move", async 
   assert.deepEqual(local.boxes, []);
   assert.equal(cloud.calls.some(c => c[0] === "stop"), false);
 });
-// The account's Claude sign-ins other than sbx's own login, DS9's old ds9-claude among them: a sandbox moved to the
-// cloud may take one (not measured), and then ds9 agent refuses to run there and its T3 threads may use it. sbx's own
-// is fine: ds9 agent and T3 threads use it.
-const OTHER_SIGN_IN = (names: string) => `the Docker cloud account holds a Claude sign-in that isn't sbx's (${names}), and ds9-a may have taken it on arrival (not measured). If it did, ds9 agent refuses to run there, and its T3 threads may use it`;
-test("a move to the cloud warns when the account holds a Claude sign-in that isn't sbx's, DS9's old one among them", async () => {
+// A sandbox that arrives in the cloud takes the account's sbx sign-ins, and not DS9's old ds9-claude or another sign-in
+// that isn't sbx's (docs/spikes.md, "Codex as a second agent", 6, and "Codex 2"): the move says nothing of them.
+test("a move to the cloud doesn't warn about the account's Claude sign-ins that aren't sbx's", async () => {
   cloud.secretNames = async () => ["github"];
-  cloud.secrets = async () => [{ displayName: "github", serviceType: "github" }, { displayName: "ds9-claude", serviceType: "anthropic" }, { displayName: "docker-sbx:anthropic", serviceType: "anthropic" }, { displayName: "my-claude", serviceType: "anthropic" }];
-  let moved = await setUp("local").move({ to: "cloud" });
-  assert.deepEqual(moved.report.warnings, [OTHER_SIGN_IN("ds9-claude, my-claude")]);
-  assert.equal(moved.info.where, "cloud");
+  cloud.secrets = async () => [{ displayName: "github", serviceType: "github" }, { displayName: "ds9-claude", serviceType: "anthropic" }, { displayName: "docker-sbx:anthropic", serviceType: "anthropic" }];
+  const moved = await setUp("local").move({ to: "cloud" });
+  assert.deepEqual(moved.report.warnings, []);
+  assert.equal(order.includes("cloud.secrets"), false);
+});
+// The arrival is the source's agent: sbx carries the agent the cloud recorded. A cloud sandbox an older DS9 made recorded
+// none, and comes back to the laptop as "shell", which DS9 can't run an agent in: the move stands, and says so.
+test("a move whose arrival has no agent DS9 knows warns, and stands", async () => {
+  arrivesWith = { agentNamed: "shell" };
+  const { info, report } = await setUp("cloud").move({ to: "local" });
+  assert.equal(info.agentNamed, "shell");
+  assert.deepEqual(report.warnings, [
+    `sbx records the agent of ds9-a on the laptop as "shell", not claude: it came from a cloud sandbox an older DS9 made, which kept no agent a move carries. Its files are all there, but ds9 agent and T3 threads refuse it. To run claude on them, make a new sandbox`,
+  ]);
+  assert.ok(order.includes("cloud.remove"));
 
   fresh();
-  cloud.secretNames = async () => ["github"];
-  cloud.secrets = async () => [{ displayName: "ds9-claude", serviceType: "anthropic" }];
-  moved = await setUp("local").move({ to: "cloud" });
-  assert.deepEqual(moved.report.warnings, [OTHER_SIGN_IN("ds9-claude")]);
-
-  for (const answer of [
-    async () => [{ displayName: "docker-sbx:anthropic", serviceType: "anthropic" }],
-    async () => { throw new Error("401 unauthorized"); },
-  ]) {
-    fresh();
-    cloud.secretNames = async () => ["github"];
-    cloud.secrets = answer;
-    moved = await setUp("local").move({ to: "cloud" });
-    assert.deepEqual(moved.report.warnings, []);
-    assert.equal(moved.info.where, "cloud");
-  }
-
-  fresh();
-  const asked: string[] = [];
-  cloud.secrets = async () => { asked.push("cloud"); return []; };
-  await setUp("cloud").move({ to: "local" });
-  assert.deepEqual(asked, []);
+  arrivesWith = { agent: "codex" };
+  const codex = setUp("cloud");
+  codex.box.info.agent = "codex";
+  const same = await codex.move({ to: "local" });
+  assert.deepEqual(same.report.warnings, []);
+  assert.equal(same.info.agent, "codex");
 });
 test("a cloud that can't name its secrets gives no warning, and a move to the laptop never asks", async () => {
   assert.equal(cloud.secretNames, undefined);

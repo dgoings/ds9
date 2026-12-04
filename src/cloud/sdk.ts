@@ -78,12 +78,15 @@ export function bundledKit(name: string): KitInput {
 }
 export const claudeKit = (): KitInput => bundledKit("claude");
 
-// A create from an image or an imageRef; a kit goes through kits.launch instead.
+// What a create sends. A bundled kit ("claude", "codex") goes inline as kits.launch sends it, but with the agent, which
+// launch refuses: the cloud then records the sandbox's agent, and sbx carries that record across a move, so the sandbox
+// comes back to the laptop as its agent and not "shell" (docs/spikes.md, "Codex 2: the agent across a move").
 // A cloud template ("images/tmpl_…") gets the agent's bundled kit inline (withKit, else claude's), since an image alone
 // has no kit applied and no credential handling for the agent (docs/spikes.md, S3). It gets no size either: the API
 // refuses cpus with a template, which carries its own shape (plan 2026-12-02-ds9-cloud-kits, Task 1 L4).
 export function createInput(input: CloudCreate): ClientCreateOptions {
-  const opts = launchOptions(input);
+  const opts = { ...launchOptions(input), ...(input.agent === undefined ? {} : { agent: input.agent }) };
+  if (input.kit !== undefined) return { ...opts, kits: [bundledKit(input.kit)] };
   if (input.image !== undefined) {
     const { resources: _resources, ...rest } = opts;
     return { ...rest, image: input.image, kits: [bundledKit(input.withKit ?? "claude")] };
@@ -214,9 +217,7 @@ export function sdkApiOn(client: Sandboxes): CloudApi {
     async create(input: CloudCreate): Promise<CloudSandbox> {
       let sandbox: Sandbox;
       try {
-        sandbox = input.kit !== undefined
-          ? await client.kits.launch(input.kit, launchOptions(input))
-          : await client.create(createInput(input));
+        sandbox = await client.create(createInput(input));
       } catch (e) { throw asTemplateGone(e); }
       kept.set(sandbox.name, sandbox);
       return summary(sandbox);
@@ -246,6 +247,8 @@ export function sdkApiOn(client: Sandboxes): CloudApi {
         if (s.core?.createdAt) row.createdAt = isoTime(s.core.createdAt);
         const labels = s.core?.labels;
         if (labels !== undefined && labels !== null && Object.keys(labels).length > 0) row.labels = { ...labels };
+        const agent = s.core?.agent;
+        if (typeof agent === "string" && agent !== "") row.agent = agent;
         if (s.effectiveFeatures?.timeouts?.expiresAt) row.expiresAt = isoTime(s.effectiveFeatures.timeouts.expiresAt);
         out.push(row);
       }

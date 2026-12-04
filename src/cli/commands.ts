@@ -730,7 +730,7 @@ async function threadSignIn(ds9: Ds9, b: Box): Promise<string[]> {
   if (agent === undefined) return [`T3 threads in ${b.info.name} may not run: ${unknownAgent(b.info)}`];
   try {
     const problem = await ds9.signIns.problem(agent, b.info.where, b.info);
-    return problem === undefined ? [] : [threadsWarning(b.info.name, problem)];
+    return problem === undefined ? [] : [threadsWarning(b.info.name, agent, problem)];
   } catch (e) {
     return [`couldn't check the ${AGENT[agent].title} sign-in of the T3 threads in ${b.info.name}: ${e instanceof Error ? e.message : String(e)}`];
   }

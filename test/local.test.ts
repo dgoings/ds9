@@ -297,10 +297,13 @@ test("start does not start a sandbox whose tailnet it could not close", async ()
 });
 
 // sbx keeps the agent in the sandbox's spec (`sbx ls --json`'s agent; docs/spikes.md, "Codex as a second agent", 2).
-test("list reads each sandbox's agent from sbx: none, or shell from a move, as claude, and another it doesn't know as unknown", async () => {
+// "shell" is what sbx says of a sandbox that came back from a cloud sandbox with no agent of its own: DS9 can't tell
+// which agent it runs, and refuses it as it refuses any other. A cloud sandbox DS9 makes records its agent, and comes back
+// as that agent (docs/spikes.md, "Codex 2: the agent across a move").
+test("list reads each sandbox's agent from sbx: none as claude, and shell or another it doesn't know as unknown", async () => {
   setup([[["sbx", "ls"], { stdout: '[{"name":"ds9-a","id":"1","status":"stopped","agent":"codex"},{"name":"ds9-b","id":"2","status":"stopped","agent":"claude"},{"name":"ds9-c","id":"3","status":"stopped","agent":"shell"},{"name":"ds9-d","id":"4","status":"stopped"},{"name":"ds9-e","id":"5","status":"stopped","agent":"gemini"}]' }]]);
   assert.deepEqual((await backend.list()).map(b => [b.name, b.agent, b.agentNamed]),
-    [["ds9-a", "codex", undefined], ["ds9-b", "claude", undefined], ["ds9-c", "claude", undefined], ["ds9-d", "claude", undefined], ["ds9-e", undefined, "gemini"]]);
+    [["ds9-a", "codex", undefined], ["ds9-b", "claude", undefined], ["ds9-c", undefined, "shell"], ["ds9-d", "claude", undefined], ["ds9-e", undefined, "gemini"]]);
 });
 test("create gives the agent sbx recorded for the sandbox, read back after the create", async () => {
   const runner = new FakeRunner([[["sbx", "ls", "--json"], { stdout: '[{"name":"ds9-a","id":"1","status":"running","agent":"codex"}]' }]]);
