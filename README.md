@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/assets/ds9-logo.png" alt="DS9 logo: a pixel-art space station" width="320">
+</p>
+
 # DS9
 
 DS9 runs coding agents in Docker sandboxes (`sbx`), on the laptop or in
@@ -13,8 +17,19 @@ watch it from there or from a phone. An hourly sweep stops and removes what is i
 
 ## Install
 
-Node 26, `sbx`, `gh`, and a Docker account that can use Docker Sandboxes.
-The whole setup, step by step, is in [docs/setup.md](docs/setup.md).
+On a Mac with Homebrew:
+
+```fish
+brew install dgoings/tap/ds9
+brew install docker/tap/sbx
+ds9 setup
+```
+
+`ds9 setup` signs you in and checks your accounts. You need a Docker account
+that can use Docker Sandboxes. The whole setup, step by step, is in
+[docs/setup.md](docs/setup.md).
+
+To run from a checkout instead, you need Node 26, `sbx` and `gh`:
 
 ```fish
 git clone https://github.com/dgoings/ds9.git ~/source/ds9
@@ -23,6 +38,8 @@ npm install
 fish_add_path ~/source/ds9/bin
 ds9 ls
 ```
+
+Then `ds9 setup` checks what DS9 needs and walks you through what is missing.
 
 ## Examples
 
@@ -72,3 +89,11 @@ Every command, flag and output: [docs/usage.md](docs/usage.md).
 Tests: `npm test`. In a fresh sandbox: `npm run test:sandbox`, or
 `npm run test:sandbox -- --cloud` to run it in the cloud. Against
 the real services: `npm run test:live`, on the laptop, since it needs `sbx`.
+
+## License
+
+DS9 is [Fair Source](https://fsl.software), under the Functional Source
+License, version 1.1, MIT future license (`FSL-1.1-MIT`; see `LICENSE`).
+Use it for anything except a product or service that competes with DS9,
+including at work and on client projects. Each release becomes MIT two
+years after it comes out.

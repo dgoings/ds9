@@ -1,7 +1,7 @@
 import { ClientKits, pat, Sandboxes, type ClientCreateOptions, type KitLaunchOptions, type Sandbox } from "@docker/sandboxes";
 import { isSandboxGone, SandboxGone, TemplateGone } from "../errors.ts";
 import type { ExecResult } from "../types.ts";
-import type { CloudApi, CloudCreate, CloudSandbox, CloudSecret, OAuthSecretInput } from "./api.ts";
+import type { Attached, AttachedSecret, CloudApi, CloudCreate, CloudSandbox, CloudSecret, OAuthSecretInput } from "./api.ts";
 
 const MIB = 1024 * 1024;
 const RETRY = /precondition|conflict|hibernat|stopping/i;
@@ -101,6 +101,37 @@ export function secretRow(s: { name: string; displayName?: unknown; serviceType?
   const at = stamp(s.updatedAt);
   if (at !== undefined) row.updatedAt = at;
   return row;
+}
+
+// A sandbox's attached secrets, from its effectiveFeatures.storedSecrets.secrets: { secret: "secrets/…", serviceType,
+// type } each, and the credential services its kits name, from kitLock.kits[].surface.credentialServices. The SDK's types
+// leave both out. A sandbox made with no secret has no storedSecrets, and its claude kit names no service (measured on
+// 2026-12-03, docs/spikes.md, "The secrets a cloud sandbox has attached"). A shape it can't read throws rather than
+// read as nothing attached; a row with no usable id is kept without one.
+export function attachedOf(resource: unknown): Attached {
+  const r = resource as { effectiveFeatures?: unknown; kitLock?: { kits?: unknown } } | null | undefined;
+  const features = r?.effectiveFeatures;
+  if (features === null || typeof features !== "object") throw new Error("the sandbox has no effective features to read its attached secrets from");
+  const stored = (features as { storedSecrets?: unknown }).storedSecrets;
+  let rows: unknown[] = [];
+  if (stored !== undefined) {
+    const list = (stored as { secrets?: unknown } | null)?.secrets;
+    if (!Array.isArray(list)) throw new Error("the sandbox's attached secrets are in a shape DS9 can't read");
+    rows = list;
+  }
+  const secrets = rows.map((row): AttachedSecret => {
+    const x = (row ?? {}) as { secret?: unknown; serviceType?: unknown };
+    return {
+      ...(typeof x.secret === "string" && x.secret !== "" ? { id: x.secret } : {}),
+      ...(typeof x.serviceType === "string" && x.serviceType !== "" ? { serviceType: x.serviceType } : {}),
+    };
+  });
+  const kits = Array.isArray(r?.kitLock?.kits) ? r.kitLock.kits as { surface?: { credentialServices?: unknown } }[] : [];
+  const kitServices = [...new Set(kits.flatMap(k => {
+    const s = k?.surface?.credentialServices;
+    return Array.isArray(s) ? s.filter((x): x is string => typeof x === "string") : [];
+  }))];
+  return { secrets, kitServices };
 }
 
 // The API reports the effective mode as "denyAll" even for an open sandbox: the account's Open default shows up
@@ -330,6 +361,11 @@ export function sdkApiOn(client: Sandboxes): CloudApi {
       const out: CloudSecret[] = [];
       for await (const s of client.secrets.all()) out.push(secretRow(s));
       return out;
+    },
+
+    // Got afresh: a kept object may predate a change to the sandbox.
+    async attachedSecrets(id) {
+      return attachedOf((await fresh(id)).resource);
     },
 
     saveSecret: (input, id) => saveSecretWith(client.secrets, input, id),

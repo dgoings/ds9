@@ -8,6 +8,12 @@ export interface CloudCreate {
 }
 // serviceType: what the secret is for, such as "github". updatedAt: when its material last changed, as the API says it.
 export interface CloudSecret { id: string; displayName: string; serviceType?: string; updatedAt?: string }
+// A secret attached to a sandbox. id is the secret's ("secrets/…"), as CloudSecret's, and missing when the sandbox gave
+// none DS9 can use; serviceType as the sandbox reports it.
+export interface AttachedSecret { id?: string; serviceType?: string }
+// What a sandbox has attached, and the credential services its kits name (the claude kit names "anthropic" only when a
+// Claude sign-in is attached).
+export interface Attached { secrets: AttachedSecret[]; kitServices: string[] }
 // A stored secret of the OAuth kind, as the API takes it (docs/spikes.md, S2 part B3).
 export interface OAuthSecretInput {
   displayName: string; serviceType: string;
@@ -30,6 +36,7 @@ export interface CloudApi {
   networkMode(id: string): Promise<string>; // "allowAll" or "denyAll"
   policyLog(id: string): Promise<{ resource: string; decision: string; count: number; reason?: string }[]>;
   secrets(): Promise<CloudSecret[]>;
+  attachedSecrets(id: string): Promise<Attached>; // the account's secrets this sandbox has attached. Rejects when it can't tell
   saveSecret(input: OAuthSecretInput, id?: string): Promise<CloudSecret>; // id: the secret to update in place; else a new one
   removeSecret(id: string): Promise<void>;
   sandboxPolicy(id: string): Promise<{ policyId: string; hosts: string[] } | undefined>;

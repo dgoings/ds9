@@ -922,6 +922,8 @@ test("with no Claude token on the laptop the create goes on, and warns that thre
   assert.equal(warnings.length, 1);
   assert.match(warnings[0]!, /T3 threads in ds9-a can't sign in to Claude/);
   assert.match(warnings[0]!, /ds9 stop ds9-a/);
+  // A brew install has no docs/, so the warning links the doc on GitHub.
+  assert.ok(warnings[0]!.includes("https://github.com/dgoings/ds9/blob/main/docs/usage.md#the-claude-token"), warnings[0]);
   assert.deepEqual(starts, []);
   assert.equal(argvs().some(a => a.join(" ") === HAS.join(" ")), false);
 });
@@ -1058,6 +1060,7 @@ test("upkeep warns, and restarts nothing, when a thread runs, the threads can't 
   w = warned();
   await layer.upkeep!(box, { now: NOW, dryRun: false, warn: w.warn });
   assert.match(w.all[0]!, /can't read the Claude token on this laptop/);
+  assert.ok(w.all[0]!.includes("https://github.com/dgoings/ds9/blob/main/docs/usage.md#the-claude-token"), w.all[0]);
   assert.deepEqual(argvs(), [HAS]);
   assert.deepEqual(starts, []);
   assert.equal(JSON.stringify(w.all).includes(TOKEN), false);
@@ -1098,8 +1101,58 @@ test("in the cloud the T3 server never gets the token, and the token is not even
 test("the T3 layer asks a cloud create for the stored Claude sign-in, and says what to do without it", () => {
   const [s] = setup().layer.secrets!;
   assert.equal(s!.name, "ds9-claude");
+  // A Claude sign-in: a create attaches sbx's cloud one in its place when the account has it.
+  assert.equal(s!.claude, true);
   assert.match(s!.missing, /can't sign in to Claude/);
+  assert.match(s!.missing, /sbx --cloud secret set anthropic --oauth/);
   assert.match(s!.missing, /ds9 claude store/);
+});
+
+// sbx's stored Claude sign-in on the laptop reaches every laptop sandbox through Docker's proxy, in place of a token.
+// So with it, a laptop T3 server is never given the token, and nothing warns that threads can't sign in.
+const SBX_SIGNED_IN: [string[], Partial<RunResult>] = [["sbx", "secret", "ls", "--service", "anthropic", "-q"], { stdout: "anthropic\n" }];
+test("with sbx's stored Claude sign-in a laptop create gives the server no token, reads none, and doesn't warn", async () => {
+  let read = 0;
+  const { layer } = setup([SBX_SIGNED_IN, [["curl"], { stdout: "200" }], ...LINK], undefined, async () => { read++; return undefined; });
+  respond();
+  assert.deepEqual(await layer.created!(box), []);
+  assert.equal(read, 0);
+  assert.deepEqual(starts, []);
+  assert.equal(argvs().some(a => a.join(" ") === HAS.join(" ")), false);
+});
+test("with sbx's stored Claude sign-in, start and giveServerToken leave the server to its kit, and checkServerToken says nothing", async () => {
+  const { layer } = setup([SBX_SIGNED_IN], undefined, async () => TOKEN);
+  backend.execAnswers = [ok(), ok()];
+  assert.deepEqual(await layer.started!(box), []);
+  assert.equal(argvs().some(a => a.join(" ") === HAS.join(" ")), false);
+  assert.equal(JSON.stringify(starts).includes(TOKEN), false);
+
+  starts.length = 0; backend.calls.length = 0;
+  let read = 0;
+  backend.execAnswers = [ok()];
+  assert.deepEqual(await giveServerToken(box, { claudeToken: async () => { read++; return TOKEN; }, sbxSignIn: async () => true, sleep: async () => {} }), []);
+  assert.equal(read, 0);
+  assert.equal(argvs().some(a => a.join(" ") === HAS.join(" ")), false);
+  assert.equal(JSON.stringify(starts).includes(TOKEN), false);
+
+  backend.calls.length = 0;
+  backend.execAnswers = [exit(1)];
+  assert.deepEqual(await checkServerToken(box, { sbxSignIn: async () => true }), []);
+  assert.deepEqual(execs(), []);
+  // A check that can't tell is no sign-in: the token is given, and a server without it warns, as before.
+  backend.execAnswers = [exit(1)];
+  assert.match((await checkServerToken(box, { sbxSignIn: async () => { throw new Error("down"); } }))[0]!, /runs without the Claude token/);
+  backend.calls.length = 0;
+  backend.execAnswers = [exit(1), ok(), ...CONFIRMED];
+  assert.deepEqual(await giveServerToken(box, { claudeToken: async () => TOKEN, sbxSignIn: async () => undefined, sleep: async () => {} }), []);
+  assert.deepEqual(starts, [withToken]);
+});
+test("upkeep with sbx's stored Claude sign-in leaves a token-less laptop server alone, and runs nothing in the sandbox", async () => {
+  const { layer } = setup([SBX_SIGNED_IN, ...linked({ stdout: "" })], undefined, async () => undefined);
+  const w = warned();
+  assert.deepEqual(await layer.upkeep!(box, { now: NOW, dryRun: false, warn: w.warn }), []);
+  assert.deepEqual(w.all, []);
+  assert.deepEqual(execs(), []);
 });
 
 // The port scripts on real processes. They read /proc, so they run where it is: in a sandbox, on Linux.

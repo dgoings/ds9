@@ -103,6 +103,10 @@ export class CloudBackend implements Backend {
     return [...new Set(known.flatMap(s => [s.displayName, s.serviceType]).filter((n): n is string => n !== undefined && n !== ""))];
   }
 
+  async secrets(): Promise<{ displayName: string; serviceType?: string }[]> {
+    return (await call("secrets", "listing secrets", () => this.api.secrets())).map(s => ({ displayName: s.displayName, ...(s.serviceType === undefined ? {} : { serviceType: s.serviceType }) }));
+  }
+
   private async mode(id: string): Promise<Network | undefined> {
     try {
       const m = await this.api.networkMode(id);

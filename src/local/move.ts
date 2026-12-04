@@ -7,6 +7,7 @@ import { Ds9Error } from "../errors.ts";
 import type { Runner } from "../proc.ts";
 import type { Backend, BoxInfo, Rules, Where } from "../types.ts";
 import { isService } from "../runs.ts";
+import { CLAUDE_SECRET, SBX_CLAUDE_SECRET } from "../signin.ts";
 import { parseDuration } from "../units.ts";
 import { CARRY, pack, settle, transcripts } from "./carry.ts";
 import { movedTemplates, removeTemplate, sandboxOf } from "./templates.ts";
@@ -209,6 +210,18 @@ export function makeMover(deps: {
         const names = await deps.cloud.secretNames();
         if (!names.includes("github") && !names.includes("docker-sbx:github")) {
           warnings.push(`the Docker cloud account has no GitHub secret, so ${name} can't push from the cloud. Store one for the next move: gh auth token | sbx --cloud secret set github`);
+        }
+      } catch { /* no warning */ }
+    }
+    // A Claude sign-in that is neither sbx's nor DS9's may be attached too (not measured). Then ds9 agent refuses to run
+    // there, and its T3 threads may run on it. sbx's own is fine: ds9 agent and T3 threads use it (docs/usage.md,
+    // "sbx's own Claude login").
+    if (to === "cloud" && deps.cloud.secrets !== undefined) {
+      try {
+        const others = (await deps.cloud.secrets())
+          .filter(s => s.serviceType === "anthropic" && s.displayName !== CLAUDE_SECRET && s.displayName !== SBX_CLAUDE_SECRET).map(s => s.displayName || "unnamed");
+        if (others.length > 0) {
+          warnings.push(`the Docker cloud account holds a Claude sign-in that is neither sbx's nor DS9's (${others.join(", ")}), and ${name} may have taken it on arrival (not measured). If it did, ds9 agent refuses to run there, and its T3 threads may use it`);
         }
       } catch { /* no warning */ }
     }

@@ -1,0 +1,683 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DS9: Claude Code agents in Docker sandboxes</title>
+<meta name="description" content="DS9 runs Claude Code agents in Docker sandboxes, on your laptop or in Docker's cloud. Set it up with Homebrew and ds9 setup.">
+<link rel="icon" type="image/png" href="assets/ds9-logo.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:ital,wght@0,400;0,700;1,400&family=JetBrains+Mono:wght@400;600&family=Pixelify+Sans:wght@500;700&display=swap" rel="stylesheet">
+<style>
+  /* Tokens. The palette comes from the logo: slate hull, navy outline, amber windows. */
+  :root {
+    --bg: #eef1f8;
+    --surface: #ffffff;
+    --surface-2: #e2e7f3;
+    --ink: #1a2142;
+    --muted: #4b587e;
+    --line: #c3cce2;
+    --hull: #7f90bd;
+    --hull-deep: #3c4a78;
+    --lamp: #f2b01e;
+    --lamp-ink: #8a5a00;
+    --cloud: #2b7d93;
+    --cloud-soft: #d5ecf2;
+    --code-bg: #1a2142;
+    --code-ink: #e8ecf7;
+    --focus: #2b62d9;
+
+    --f-body: "Atkinson Hyperlegible", system-ui, sans-serif;
+    --f-pixel: "Pixelify Sans", "Atkinson Hyperlegible", system-ui, sans-serif;
+    --f-code: "JetBrains Mono", ui-monospace, Menlo, monospace;
+
+    --measure: 66ch;
+    --wide: 1080px;
+    --gutter: clamp(16px, 4vw, 40px);
+    color-scheme: light dark;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #11162c;
+      --surface: #1a2140;
+      --surface-2: #232b4f;
+      --ink: #e4e9f6;
+      --muted: #a2adcd;
+      --line: #313c66;
+      --hull: #8d9dc8;
+      --hull-deep: #5d6c9d;
+      --lamp: #f5b72e;
+      --lamp-ink: #f5b72e;
+      --cloud: #6cc3d9;
+      --cloud-soft: #183447;
+      --code-bg: #0b0f22;
+      --code-ink: #e4e9f6;
+      --focus: #8fb0ff;
+    }
+  }
+
+  *, *::before, *::after { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; scroll-behavior: smooth; }
+  @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: var(--f-body);
+    font-size: 1.0625rem;
+    line-height: 1.6;
+  }
+  img, svg { display: block; max-width: 100%; }
+  a { color: inherit; text-decoration-thickness: 1px; text-underline-offset: 3px; }
+  a:hover { text-decoration-thickness: 2px; }
+  :focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; border-radius: 4px; }
+  code { font-family: var(--f-code); font-size: 0.88em; background: var(--surface-2); padding: 0.1em 0.35em; border-radius: 4px; white-space: nowrap; }
+  .wrap { max-width: var(--wide); margin: 0 auto; padding: 0 var(--gutter); }
+
+  /* Top bar */
+  .bar { border-bottom: 1px solid var(--line); }
+  .bar .wrap { display: flex; align-items: center; gap: 1.25rem; min-height: 60px; flex-wrap: wrap; }
+  .bar .mark { display: flex; align-items: center; gap: 0.5rem; font-weight: 700; font-size: 1.2rem; letter-spacing: 0.04em; text-decoration: none; }
+  .bar .mark img { width: 34px; height: 34px; }
+  .bar nav { margin-left: auto; display: flex; gap: 1.1rem; font-size: 0.98rem; }
+  .bar nav a { text-decoration: none; color: var(--muted); }
+  .bar nav a:hover { color: var(--ink); text-decoration: underline; }
+
+  /* Hero */
+  .hero { padding: clamp(40px, 7vw, 88px) 0 clamp(40px, 6vw, 72px); }
+  .hero .wrap { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr); gap: clamp(24px, 5vw, 64px); align-items: center; }
+  .hero h1 {
+    font-family: var(--f-pixel);
+    font-weight: 700;
+    font-size: clamp(4.5rem, 14vw, 9.5rem);
+    line-height: 0.9;
+    letter-spacing: 0.02em;
+    margin: 0 0 1.25rem;
+  }
+  .hero h1 .lamp { color: var(--lamp-ink); }
+  .lede { font-size: clamp(1.25rem, 2.4vw, 1.6rem); line-height: 1.35; margin: 0 0 1.75rem; max-width: 32ch; }
+  .hero .station { justify-self: center; width: min(100%, 420px); image-rendering: pixelated; }
+  .promises { margin: 0 0 2rem; padding: 0; max-width: 52ch; }
+  .promises div { display: grid; grid-template-columns: 14px 1fr; column-gap: 0.85rem; padding: 0.55rem 0; }
+  .promises div::before { content: ""; width: 10px; height: 10px; margin-top: 0.5rem; background: var(--lamp); box-shadow: 0 0 0 2px var(--ink); grid-row: span 2; }
+  .promises dt { font-weight: 700; }
+  .promises dd { margin: 0; color: var(--muted); }
+  .actions { display: flex; flex-wrap: wrap; gap: 0.75rem; }
+  .btn {
+    display: inline-block; text-decoration: none; font-weight: 700;
+    padding: 0.7rem 1.15rem; border-radius: 8px; border: 2px solid var(--ink);
+  }
+  .btn.primary { background: var(--ink); color: var(--bg); }
+  .btn.primary:hover { background: var(--hull-deep); border-color: var(--hull-deep); }
+  .btn.plain:hover { background: var(--surface-2); }
+
+  /* Sections */
+  section { padding: clamp(48px, 7vw, 88px) 0; border-top: 1px solid var(--line); }
+  h2 {
+    font-family: var(--f-pixel); font-weight: 700;
+    font-size: clamp(2rem, 4.4vw, 2.9rem); line-height: 1.05; margin: 0 0 1rem;
+  }
+  h3 { font-size: 1.4rem; line-height: 1.25; margin: 0 0 0.6rem; }
+  .intro { max-width: var(--measure); margin: 0 0 2.5rem; }
+  .intro p { margin: 0 0 1rem; }
+
+  /* Workflows */
+  .flow { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: clamp(20px, 4vw, 56px); align-items: center; padding: clamp(28px, 4vw, 44px) 0; }
+  .flow + .flow { border-top: 1px dashed var(--line); }
+  .flow figure { margin: 0; background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: clamp(10px, 2vw, 20px); }
+  .flow .tag { display: inline-block; font-size: 0.85rem; color: var(--muted); margin-bottom: 0.4rem; }
+  .flow ol { margin: 0.75rem 0 0; padding-left: 1.35rem; }
+  .flow li { margin: 0 0 0.6rem; padding-left: 0.2rem; }
+  .flow li::marker { font-weight: 700; color: var(--hull-deep); }
+
+  /* Diagram styling. The SVGs use these classes so both themes stay legible. */
+  .d text { font-family: var(--f-body); fill: var(--ink); font-size: 18px; }
+  .d .small { font-size: 16px; fill: var(--muted); }
+  .d .mono { font-family: var(--f-code); font-size: 15px; }
+  .d .cmd { font-family: var(--f-code); font-size: 14px; fill: var(--muted); }
+  .d .frame { fill: var(--surface-2); stroke: var(--ink); stroke-width: 2.5; }
+  .d .bay { fill: var(--surface); stroke: var(--hull-deep); stroke-width: 2.5; stroke-dasharray: 0; }
+  .d .bay-head { fill: var(--hull-deep); }
+  .d .bay-title { fill: #fff; font-weight: 700; font-size: 16px; }
+  .d .textline { fill: var(--hull); }
+  .d .arrow { fill: none; stroke: var(--muted); stroke-width: 2.5; }
+  .d .arrow.dash { stroke-dasharray: 7 6; }
+  .d .arrowhead { fill: var(--muted); }
+  .d .lamp { fill: var(--lamp); stroke: var(--ink); stroke-width: 2; }
+  .d .packet { fill: var(--lamp); stroke: var(--ink); stroke-width: 2; }
+  .d .cloudshape { fill: var(--cloud-soft); stroke: var(--cloud); stroke-width: 2.5; }
+  .d .cloudlabel { fill: var(--cloud); font-weight: 700; }
+  .d .net { fill: none; stroke: var(--cloud); stroke-width: 2; stroke-dasharray: 3 7; stroke-linecap: round; }
+  .d .screen { fill: var(--surface); stroke: var(--ink); stroke-width: 2.5; }
+  .d .bubble-them { fill: var(--surface-2); stroke: var(--hull-deep); stroke-width: 1.5; }
+  .d .bubble-you { fill: var(--hull-deep); }
+  .d .bubble-you-text { fill: #fff; font-weight: 700; font-size: 15px; }
+  .d .zz { font-family: var(--f-pixel); fill: var(--muted); font-size: 20px; }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .d .blink { animation: blink 1.6s steps(2, jump-none) infinite; }
+    @keyframes blink { 50% { opacity: 0.25; } }
+
+    /* Workflow 1: a task goes out, the agent works, the result comes back. */
+    .d1 .out { animation: d1-out 7s ease-in-out infinite; }
+    .d1 .back { animation: d1-back 7s ease-in-out infinite; }
+    .d1 .typing { animation: d1-type 7s linear infinite; transform-origin: 0 0; transform-box: fill-box; }
+    @keyframes d1-out { 0% { transform: translateX(0); opacity: 0; } 4% { opacity: 1; } 22% { transform: translateX(130px); opacity: 1; } 26%, 100% { transform: translateX(130px); opacity: 0; } }
+    @keyframes d1-back { 0%, 70% { transform: translateX(0); opacity: 0; } 74% { opacity: 1; } 92% { transform: translateX(-124px); opacity: 1; } 96%, 100% { transform: translateX(-124px); opacity: 0; } }
+    @keyframes d1-type { 0%, 20% { transform: scaleX(0.1); } 80%, 100% { transform: scaleX(1); } }
+
+    /* Workflow 2: the sandbox moves from the laptop to the cloud, then the lid closes. */
+    .d2 .box { animation: d2-move 9s ease-in-out infinite; }
+    .d2 .asleep { animation: d2-asleep 9s linear infinite; }
+    @keyframes d2-move {
+      0%, 18% { transform: translate(-292px, 0); opacity: 1; }
+      40%, 90% { transform: translate(0, 0); opacity: 1; }
+      95% { transform: translate(0, 0); opacity: 0; }
+      96% { transform: translate(-292px, 0); opacity: 0; }
+      100% { transform: translate(-292px, 0); opacity: 1; }
+    }
+    @keyframes d2-asleep { 0%, 46% { opacity: 0; } 50%, 92% { opacity: 1; } 96%, 100% { opacity: 0; } }
+
+    /* Workflow 3: the agent asks on the phone, you answer. */
+    .d3 .m1 { animation: d3-m1 9s ease-out infinite; }
+    .d3 .m2 { animation: d3-m2 9s ease-out infinite; }
+    .d3 .m3 { animation: d3-m3 9s ease-out infinite; }
+    .d3 .pulse { animation: d3-pulse 9s linear infinite; }
+    @keyframes d3-m1 { 0%, 8% { opacity: 0; } 14%, 92% { opacity: 1; } 98%, 100% { opacity: 0; } }
+    @keyframes d3-m2 { 0%, 26% { opacity: 0; } 32%, 92% { opacity: 1; } 98%, 100% { opacity: 0; } }
+    @keyframes d3-m3 { 0%, 52% { opacity: 0; } 58%, 92% { opacity: 1; } 98%, 100% { opacity: 0; } }
+    @keyframes d3-pulse { 0%, 56% { opacity: 0; } 60% { opacity: 1; } 74%, 100% { opacity: 0; } }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .d3 .pulse { display: none; }
+    .d1 .out, .d1 .back { opacity: 0; }
+  }
+
+  /* Needs */
+  .needs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: clamp(20px, 4vw, 56px); max-width: 900px; }
+  .needs h3 { font-size: 1.1rem; margin-bottom: 0.4rem; }
+  .needs ul { margin: 0; padding-left: 1.2rem; }
+  .needs li { margin-bottom: 0.4rem; }
+  .needs .opt h3 { color: var(--muted); }
+  .why { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: clamp(16px, 3vw, 28px) clamp(20px, 4vw, 56px); max-width: 960px; margin-top: 1.5rem; }
+  .why > div { border-top: 2px solid var(--line); padding-top: 0.9rem; }
+  .why h3 { font-size: 1.05rem; margin: 0 0 0.35rem; }
+  .why p { margin: 0; }
+  .why .opt h3 { color: var(--muted); }
+  .why-sum { margin-top: 2rem; max-width: 760px; font-size: 1.05rem; }
+  @media (max-width: 720px) { .why { grid-template-columns: minmax(0, 1fr); } }
+
+  /* Setup steps */
+  .steps { list-style: none; margin: 0; padding: 0; counter-reset: step; max-width: 820px; }
+  .steps > li {
+    counter-increment: step;
+    display: grid; grid-template-columns: 3.2rem minmax(0, 1fr); column-gap: 1rem;
+    padding: 1.6rem 0; border-top: 1px solid var(--line);
+  }
+  .steps > li:first-child { border-top: 0; padding-top: 0.25rem; }
+  .steps > li::before {
+    content: counter(step);
+    font-weight: 700; font-size: 1.4rem; line-height: 1;
+    width: 2.6rem; height: 2.6rem; display: grid; place-items: center;
+    background: var(--ink); color: var(--lamp); border-radius: 6px;
+  }
+  .steps > li.optional::before { background: var(--surface-2); color: var(--hull-deep); border: 2px dashed var(--hull-deep); }
+  .steps h3 { font-size: 1.25rem; margin: 0.15rem 0 0.5rem; }
+  .steps p { margin: 0 0 0.8rem; max-width: var(--measure); }
+  .steps ul { margin: 0 0 0.8rem; padding-left: 1.2rem; max-width: var(--measure); }
+  .steps ul li { margin-bottom: 0.35rem; }
+  .note { color: var(--muted); font-size: 0.97rem; }
+
+  .cmdline {
+    display: flex; align-items: stretch; margin: 0 0 0.8rem;
+    background: var(--code-bg); color: var(--code-ink); border-radius: 8px; overflow: hidden;
+    max-width: 100%;
+  }
+  .cmdline pre {
+    margin: 0; padding: 0.8rem 1rem; flex: 1 1 auto; min-width: 0;
+    font-family: var(--f-code); font-size: 0.92rem; line-height: 1.5;
+    white-space: pre-wrap; overflow-wrap: anywhere;
+  }
+  .cmdline pre::before { content: "$ "; color: var(--lamp); }
+  .cmdline pre.multi::before { content: none; }
+  .copy {
+    flex: 0 0 auto; border: 0; border-left: 1px solid rgba(255,255,255,0.14);
+    background: transparent; color: var(--code-ink); font: 700 0.85rem var(--f-body);
+    padding: 0 1rem; cursor: pointer; min-width: 5.2rem;
+  }
+  .copy:hover { background: rgba(255,255,255,0.08); }
+  .copy:focus-visible { outline-offset: -3px; }
+  .copy.done { color: var(--lamp); }
+
+  footer { border-top: 1px solid var(--line); padding: 2.5rem 0 3rem; color: var(--muted); }
+  footer .wrap { display: flex; flex-wrap: wrap; gap: 1rem 2rem; align-items: center; }
+  footer img { width: 40px; height: 40px; }
+  footer p { margin: 0; }
+
+  @media (max-width: 820px) {
+    .hero .wrap { grid-template-columns: 1fr; }
+    .hero .station { order: -1; width: min(70%, 300px); justify-self: start; }
+    .flow { grid-template-columns: 1fr; }
+    .needs { grid-template-columns: 1fr; }
+  }
+  @media (max-width: 480px) {
+    body { font-size: 1rem; }
+    .bar nav { gap: 0.9rem; font-size: 0.92rem; }
+    .steps > li { grid-template-columns: 1fr; row-gap: 0.6rem; }
+    .copy { min-width: 4.4rem; padding: 0 0.75rem; }
+    .flow figure { margin: 0 calc(-1 * var(--gutter) + 4px); padding: 6px; border-radius: 10px; }
+  }
+</style>
+</head>
+<body>
+
+<header class="bar">
+  <div class="wrap">
+    <a class="mark" href="#top" aria-label="DS9, top of page"><img src="assets/ds9-logo.png" alt="" width="34" height="34">DS9</a>
+    <nav aria-label="Page">
+      <a href="#how">How it works</a>
+      <a href="#setup">Set up</a>
+      <a href="#why">Why DS9</a>
+      <a href="https://github.com/dgoings/ds9">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main id="top">
+  <div class="hero">
+    <div class="wrap">
+      <div>
+        <h1>DS9</h1>
+        <p class="lede">Run Claude Code agents in Docker sandboxes, on your laptop or in Docker's cloud.</p>
+        <dl class="promises">
+          <div>
+            <dt>It can't touch your machine.</dt>
+            <dd>Each agent works in its own sandbox, with a clone of the repo and a network you can limit.</dd>
+          </div>
+          <div>
+            <dt>It keeps going when you close the lid.</dt>
+            <dd>Start a sandbox in the cloud, or move one there before you leave. Move it back later.</dd>
+          </div>
+          <div>
+            <dt>The work is saved before a sandbox goes.</dt>
+            <dd>Removing a sandbox first commits what's left and pushes it to a branch.</dd>
+          </div>
+        </dl>
+        <div class="actions">
+          <a class="btn primary" href="#setup">Set it up</a>
+          <a class="btn plain" href="https://github.com/dgoings/ds9">See the code on GitHub</a>
+        </div>
+      </div>
+      <img class="station" src="assets/ds9-logo.png" alt="The DS9 logo: a pixel-art space station with amber lit windows" width="420" height="420">
+    </div>
+  </div>
+
+  <section id="how" aria-labelledby="how-title">
+    <div class="wrap">
+      <h2 id="how-title">How it works</h2>
+      <div class="intro">
+        <p>DS9 is a command line, <code>ds9</code>, and a skill for Claude Code. You can type the commands yourself. Mostly Claude does: the skill tells it when a task belongs in a sandbox, and how to run one.</p>
+        <p>A sandbox is a small virtual machine from Docker Sandboxes. It gets a clone of a repo or a copy of a folder. A headless Claude agent runs in it, and you read the result later.</p>
+      </div>
+
+      <!-- Workflow 1 -->
+      <div class="flow">
+        <figure>
+          <svg class="d d1" viewBox="0 0 600 300" role="img" aria-labelledby="d1-title d1-desc">
+            <title id="d1-title">Claude Code hands a task to a sandbox</title>
+            <desc id="d1-desc">On the left, Claude Code on your laptop. An arrow labeled ds9 agent carries the task to a Docker sandbox on the right, where an agent works on a clone of the repo. A second arrow brings the result back while you keep working.</desc>
+            <defs>
+              <marker id="ah1" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                <path class="arrowhead" d="M0 0 L10 5 L0 10 z"/>
+              </marker>
+            </defs>
+            <!-- Claude Code window -->
+            <rect class="frame" x="16" y="48" width="200" height="196" rx="10"/>
+            <text x="32" y="80" font-weight="700">Claude Code</text>
+            <rect class="textline" x="32" y="100" width="150" height="9" rx="4"/>
+            <rect class="textline" x="32" y="120" width="120" height="9" rx="4"/>
+            <rect class="textline" x="32" y="148" width="160" height="9" rx="4" opacity="0.6"/>
+            <rect class="textline typing" x="32" y="168" width="140" height="9" rx="4" opacity="0.6"/>
+            <rect class="textline typing" x="32" y="188" width="100" height="9" rx="4" opacity="0.6"/>
+            <text class="small" x="32" y="230">you keep working</text>
+
+            <!-- Arrows -->
+            <path class="arrow" d="M224 104 H372" marker-end="url(#ah1)"/>
+            <text class="cmd" x="298" y="92" text-anchor="middle">ds9 agent</text>
+            <path class="arrow dash" d="M372 196 H224" marker-end="url(#ah1)"/>
+            <text class="cmd" x="298" y="222" text-anchor="middle">result</text>
+            <circle class="packet out" cx="236" cy="104" r="7"/>
+            <circle class="packet back" cx="360" cy="196" r="7"/>
+
+            <!-- Sandbox bay -->
+            <rect class="bay" x="384" y="36" width="200" height="220" rx="10"/>
+            <path class="bay-head" d="M384 46 a10 10 0 0 1 10 -10 h180 a10 10 0 0 1 10 10 v24 h-200 z"/>
+            <text class="bay-title" x="398" y="60">Docker sandbox</text>
+            <rect class="lamp blink" x="404" y="96" width="16" height="16"/>
+            <text x="432" y="110">Claude agent</text>
+            <text class="small" x="404" y="150">clone of the repo</text>
+            <text class="small" x="404" y="176">its own network</text>
+            <text class="small" x="404" y="202">branch, push, PR</text>
+            <text class="small" x="404" y="238" font-style="italic">laptop or cloud</text>
+          </svg>
+        </figure>
+        <div>
+          <span class="tag">With the skill</span>
+          <h3>Hand a task to a sandbox from Claude Code</h3>
+          <ol>
+            <li>Ask Claude Code for something that shouldn't run on your laptop, or that should go on after you leave.</li>
+            <li>The skill makes a sandbox with a clone of the repo (<code>ds9 create</code>) and starts an agent in it (<code>ds9 agent --detach</code>).</li>
+            <li>You keep working. The agent commits on a branch, pushes it and opens a pull request.</li>
+            <li>When you ask, Claude reads the run and tells you the result.</li>
+          </ol>
+        </div>
+      </div>
+
+      <!-- Workflow 2 -->
+      <div class="flow">
+        <figure>
+          <svg class="d d2" viewBox="0 0 600 300" role="img" aria-labelledby="d2-title d2-desc">
+            <title id="d2-title">A sandbox moves from the laptop to the cloud</title>
+            <desc id="d2-desc">On the left, a laptop. A sandbox moves out of it, along an arrow labeled ds9 move --to cloud, into Docker's cloud on the right. The laptop goes to sleep and the agent keeps running in the cloud. A dashed arrow labeled --to local shows the way back.</desc>
+            <defs>
+              <marker id="ah2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                <path class="arrowhead" d="M0 0 L10 5 L0 10 z"/>
+              </marker>
+            </defs>
+            <!-- Laptop -->
+            <rect class="screen" x="22" y="70" width="200" height="132" rx="8"/>
+            <path class="frame" d="M6 214 h232 l-14 16 h-204 z"/>
+            <g class="asleep">
+              <rect x="30" y="78" width="184" height="116" rx="4" fill="var(--hull-deep)" opacity="0.55"/>
+              <text class="zz" x="122" y="144" text-anchor="middle">lid closed</text>
+            </g>
+            <text x="122" y="258" text-anchor="middle" font-weight="700">Your laptop</text>
+
+            <!-- Cloud -->
+            <path class="cloudshape" d="M350 220 C 312 220 300 182 326 164 C 310 132 340 102 372 112 C 384 72 444 64 468 96 C 494 70 552 84 552 126 C 588 134 594 200 556 220 Z"/>
+            <text class="cloudlabel" x="452" y="258" text-anchor="middle">Docker's cloud</text>
+
+            <!-- Arrows -->
+            <path class="arrow" d="M232 92 C 280 60, 330 60, 360 78" marker-end="url(#ah2)"/>
+            <text class="cmd" x="290" y="46" text-anchor="middle">ds9 move --to cloud</text>
+            <path class="arrow dash" d="M360 236 C 330 262, 280 262, 246 238" marker-end="url(#ah2)"/>
+            <text class="cmd" x="300" y="290" text-anchor="middle">--to local</text>
+
+            <!-- The sandbox; it sits in the cloud at rest -->
+            <g class="box">
+              <rect class="bay" x="370" y="112" width="140" height="74" rx="8"/>
+              <path class="bay-head" d="M370 120 a8 8 0 0 1 8 -8 h124 a8 8 0 0 1 8 8 v14 h-140 z"/>
+              <text class="bay-title" x="380" y="129" style="font-size:14px">sandbox</text>
+              <rect class="lamp blink" x="382" y="148" width="14" height="14"/>
+              <text x="404" y="161" style="font-size:16px">agent</text>
+              <text class="small" x="382" y="180" style="font-size:13px">files and sessions</text>
+            </g>
+          </svg>
+        </figure>
+        <div>
+          <span class="tag">Laptop and cloud</span>
+          <h3>Move a sandbox to the cloud before the lid closes</h3>
+          <ol>
+            <li>A sandbox on the laptop stops when the laptop sleeps. Before you close it, run <code>ds9 move &lt;box&gt; --to cloud</code>, or ask Claude to.</li>
+            <li>The move backs up the work, then takes the files, the Claude sessions and the network rules with it.</li>
+            <li>The agent resumes its session in the cloud and keeps going with the laptop closed.</li>
+            <li>Later, <code>ds9 move &lt;box&gt; --to local</code> brings it back. A cloud sandbox has a time limit, 8 hours unless you set <code>--ttl</code>.</li>
+          </ol>
+        </div>
+      </div>
+
+      <!-- Workflow 3 -->
+      <div class="flow">
+        <figure>
+          <svg class="d d3" viewBox="0 0 600 300" role="img" aria-labelledby="d3-title d3-desc">
+            <title id="d3-title">Watch and answer a sandbox thread from a phone</title>
+            <desc id="d3-desc">A sandbox runs T3 Code with a thread in it. A dotted line marked your tailnet joins it to a phone. On the phone, the agent asks whether to open the pull request, and you answer yes.</desc>
+            <!-- Tailnet -->
+            <rect class="net" x="6" y="18" width="588" height="268" rx="22"/>
+            <text class="cloudlabel" x="24" y="44" style="font-size:15px">your tailnet</text>
+
+            <!-- Sandbox -->
+            <rect class="bay" x="28" y="64" width="212" height="196" rx="10"/>
+            <path class="bay-head" d="M28 74 a10 10 0 0 1 10 -10 h192 a10 10 0 0 1 10 10 v24 h-212 z"/>
+            <text class="bay-title" x="42" y="88"><tspan class="mono">--t3</tspan> sandbox</text>
+            <text class="small" x="44" y="128">T3 Code server</text>
+            <rect x="44" y="142" width="180" height="96" rx="8" fill="var(--surface-2)" stroke="var(--line)"/>
+            <rect class="lamp blink" x="56" y="156" width="14" height="14"/>
+            <text x="78" y="169" style="font-size:16px">thread</text>
+            <rect class="textline" x="56" y="186" width="140" height="8" rx="4"/>
+            <rect class="textline" x="56" y="204" width="112" height="8" rx="4"/>
+            <rect class="textline" x="56" y="222" width="128" height="8" rx="4" opacity="0.6"/>
+
+            <!-- Link -->
+            <path class="arrow dash" d="M248 162 H372"/>
+            <text class="cmd" x="310" y="150" text-anchor="middle">ds9 pair</text>
+            <circle class="lamp pulse" cx="310" cy="162" r="6"/>
+
+            <!-- Phone -->
+            <rect class="frame" x="380" y="36" width="160" height="240" rx="22"/>
+            <rect class="screen" x="392" y="58" width="136" height="196" rx="8"/>
+            <rect x="440" y="44" width="40" height="6" rx="3" fill="var(--ink)"/>
+            <text x="404" y="82" style="font-size:16px" font-weight="700">T3 Code</text>
+            <g class="m1">
+              <rect class="bubble-them" x="402" y="94" width="104" height="34" rx="8"/>
+              <rect class="textline" x="410" y="103" width="84" height="6" rx="3"/>
+              <rect class="textline" x="410" y="115" width="60" height="6" rx="3"/>
+            </g>
+            <g class="m2">
+              <rect class="bubble-them" x="400" y="138" width="120" height="34" rx="8"/>
+              <text x="460" y="160" style="font-size:16px" text-anchor="middle">Open the PR?</text>
+            </g>
+            <g class="m3">
+              <rect class="bubble-you" x="460" y="184" width="58" height="30" rx="8"/>
+              <text class="bubble-you-text" x="489" y="204" text-anchor="middle">Yes</text>
+            </g>
+          </svg>
+        </figure>
+        <div>
+          <span class="tag">With the tailnet and T3 layers</span>
+          <h3>Watch a thread from your phone</h3>
+          <ol>
+            <li><code>ds9 create --t3</code> makes a sandbox that runs T3 Code and joins your tailnet. It shows up in T3 Code on your laptop.</li>
+            <li>From a T3 thread, the skill starts the work as a thread in the sandbox. You see each step live and can write in it.</li>
+            <li><code>ds9 pair &lt;box&gt;</code> prints a QR code. Scan it with the T3 app on your phone to open the sandbox's threads.</li>
+            <li>When the agent asks something, answer from the phone. A cloud sandbox keeps going with the laptop closed.</li>
+          </ol>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="needs" aria-labelledby="needs-title">
+    <div class="wrap">
+      <h2 id="needs-title">What you need</h2>
+      <div class="needs">
+        <div>
+          <h3>For DS9</h3>
+          <ul>
+            <li>A Mac. DS9 keeps its tokens in the macOS keychain.</li>
+            <li>A Docker account that can use Docker Sandboxes.</li>
+            <li>A Claude subscription, for Claude Code and its token.</li>
+            <li>A GitHub account, with the <code>gh</code> command line signed in, so agents can push.</li>
+          </ul>
+        </div>
+        <div class="opt">
+          <h3>For the tailnet and T3 layers (optional)</h3>
+          <ul>
+            <li>A Tailscale tailnet where you are an admin. DS9 needs to edit its policy and make an OAuth client.</li>
+            <li>T3 Code on your laptop, and the T3 app on your phone if you want to watch from it.</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="setup" aria-labelledby="setup-title">
+    <div class="wrap">
+      <h2 id="setup-title">Set it up</h2>
+      <div class="intro">
+        <p>Run each command in a terminal on your Mac. The full reference, with every step done by hand, is <a href="https://github.com/dgoings/ds9/blob/main/docs/setup.md">docs/setup.md</a>.</p>
+      </div>
+
+      <ol class="steps">
+        <li>
+          <div>
+            <h3>Install Docker Sandboxes</h3>
+            <p>DS9 drives Docker's <code>sbx</code> command line. It comes from Docker's own Homebrew tap.</p>
+            <div class="cmdline"><pre>brew install docker/tap/sbx</pre><button class="copy" type="button">Copy</button></div>
+          </div>
+        </li>
+        <li>
+          <div>
+            <h3>Sign in to Docker</h3>
+            <p>This opens a browser to sign in to your Docker account.</p>
+            <div class="cmdline"><pre>sbx login</pre><button class="copy" type="button">Copy</button></div>
+          </div>
+        </li>
+        <li>
+          <div>
+            <h3>Install DS9</h3>
+            <div class="cmdline"><pre>brew install dgoings/tap/ds9</pre><button class="copy" type="button">Copy</button></div>
+          </div>
+        </li>
+        <li>
+          <div>
+            <h3>Run setup</h3>
+            <div class="cmdline"><pre>ds9 setup</pre><button class="copy" type="button">Copy</button></div>
+            <p>It checks each part and asks only for what is missing:</p>
+            <ul>
+              <li><strong>Your GitHub token for sandboxes.</strong> With <code>gh</code> signed in, setup asks, then gives <code>sbx</code> your GitHub token for the laptop and the cloud, so agents can clone and push.</li>
+              <li><strong>Your Docker username and a personal access token</strong> that can use Docker Sandboxes. Make the token in your Docker account settings. Cloud sandboxes need it.</li>
+              <li><strong>A Claude token.</strong> Setup tells you to run <code>claude setup-token</code> in another terminal, then paste what it prints. Agents in sandboxes use it, or <code>sbx</code>'s stored Claude sign-in when there is one.</li>
+              <li><strong>The skill.</strong> It installs <code>ds9-subagents</code> into <code>~/.claude/skills</code>, so Claude Code knows when and how to use a sandbox.</li>
+            </ul>
+            <p>Tokens go into your keychain. They are read without echo and never printed. Run <code>ds9 setup</code> again at any time: it says what is in place and what is missing, and changes nothing that is already there. <code>ds9 setup --check</code> only reports.</p>
+            <p>Then turn on the hourly cleanup. It renews cloud sandboxes with an agent still running, stops idle ones on the laptop, and removes old ones after a backup:</p>
+            <div class="cmdline"><pre>ds9 sweep install</pre><button class="copy" type="button">Copy</button></div>
+          </div>
+        </li>
+        <li>
+          <div>
+            <h3>Try it</h3>
+            <p>A command in a throwaway sandbox:</p>
+            <div class="cmdline"><pre>ds9 run -- uname -a</pre><button class="copy" type="button">Copy</button></div>
+            <p>A sandbox with a clone of one of your repos, and an agent in it. <code>create</code> prints the sandbox's name; use it as <code>&lt;box&gt;</code>.</p>
+            <div class="cmdline"><pre>ds9 create --repo &lt;owner/name&gt;</pre><button class="copy" type="button">Copy</button></div>
+            <div class="cmdline"><pre>ds9 agent &lt;box&gt; "Say what this repo does"</pre><button class="copy" type="button">Copy</button></div>
+            <div class="cmdline"><pre>ds9 rm &lt;box&gt;</pre><button class="copy" type="button">Copy</button></div>
+            <p>Then, in Claude Code, ask for a task in a sandbox, for example: <em>"Run the full test suite in a ds9 sandbox in the cloud and tell me what fails."</em> Open a new session first, so it sees the skill.</p>
+            <p class="note">The first <code>create</code> takes a few minutes while it builds. Every command is in <a href="https://github.com/dgoings/ds9/blob/main/docs/usage.md">docs/usage.md</a>.</p>
+          </div>
+        </li>
+        <li class="optional">
+          <div>
+            <h3>Optional: the tailnet</h3>
+            <p>Puts sandboxes on your Tailscale tailnet, so your devices can reach them.</p>
+            <div class="cmdline"><pre>ds9 setup --tailnet</pre><button class="copy" type="button">Copy</button></div>
+            <p>It asks for a Tailscale OAuth client ID and secret, and prints the tailnet policy to paste into your admin console. Sandboxes join as <code>tag:sbx</code>, and the policy keeps them from reaching your own devices.</p>
+          </div>
+        </li>
+        <li class="optional">
+          <div>
+            <h3>Optional: T3 Code</h3>
+            <p>Lets you watch sandbox threads in T3 Code, on the laptop or a phone. Needs the tailnet step first.</p>
+            <div class="cmdline"><pre>ds9 setup --t3</pre><button class="copy" type="button">Copy</button></div>
+            <p>It checks the T3 Code app and its command line, and that <strong>Settings, Labs, Linked environments</strong> is on. Then:</p>
+            <div class="cmdline"><pre>ds9 create --t3 --repo &lt;owner/name&gt;</pre><button class="copy" type="button">Copy</button></div>
+            <div class="cmdline"><pre>ds9 pair &lt;box&gt;</pre><button class="copy" type="button">Copy</button></div>
+            <p class="note">On an iPhone or iPad, use <code>ds9 pair &lt;box&gt; --https</code>.</p>
+          </div>
+        </li>
+      </ol>
+    </div>
+  </section>
+
+  <section id="why" aria-labelledby="why-title">
+    <div class="wrap">
+      <h2 id="why-title">Why not just <code>sbx</code>?</h2>
+      <div class="intro">
+        <p>You can tell an agent to use Docker's <code>sbx</code> by itself. <code>sbx</code> makes a sandbox and runs things in it, and DS9 uses it for that. What DS9 adds is everything around the agent's work, so you can hand a task off and stop watching it.</p>
+      </div>
+      <div class="why">
+        <div>
+          <h3>The work isn't lost</h3>
+          <p><code>sbx rm</code> deletes a sandbox and everything in it. Before <code>ds9 rm</code>, a move, or a cleanup removes anything, DS9 commits what the agent left unsaved and pushes the branch.</p>
+        </div>
+        <div>
+          <h3>You can close the laptop</h3>
+          <p><code>ds9 move</code> sends a running sandbox to Docker's cloud with its files and Claude sessions, and brings it back later. Network rules don't travel with a plain <code>sbx move</code>. DS9 puts them back, and restarts the tailnet and T3 if the sandbox uses them.</p>
+        </div>
+        <div>
+          <h3>Cloud runs don't hit the time limit</h3>
+          <p>A cloud sandbox stops at its time limit, and so does the agent in it. DS9 extends the limit when an agent run starts. With the hourly cleanup on, it also extends it while the run is still going, as long as your laptop is awake.</p>
+        </div>
+        <div>
+          <h3>Old sandboxes don't pile up</h3>
+          <p>The hourly cleanup (<code>ds9 sweep install</code>) stops laptop sandboxes that have sat idle for 4 hours, and removes ones that have been stopped for 3 days, after their backup.</p>
+        </div>
+        <div>
+          <h3>Agents run on their own and report back</h3>
+          <p><code>ds9 agent</code> starts Claude in the sandbox with <code>sbx</code>'s stored Claude sign-in, or your Claude token, given to that one process and stored nowhere else. Read the result later with <code>ds9 agent status</code>, or pick the session up again.</p>
+        </div>
+        <div>
+          <h3>Claude knows the rules</h3>
+          <p>The skill tells Claude Code when a task belongs in a sandbox and how to run one. It also tells it not to skip a backup, and not to remove a sandbox you didn't name.</p>
+        </div>
+        <div>
+          <h3>Each repo can set up its own sandbox</h3>
+          <p>A <code>.ds9/sandbox.json</code> in a repo names the tools to add and the hosts a sandbox may reach. <code>ds9 net</code> shows what a sandbox reached and what it was refused.</p>
+        </div>
+        <div class="opt">
+          <h3>Watch it from anywhere (optional)</h3>
+          <p>With the tailnet layer, a sandbox joins your Tailscale network but can't reach your own devices. With T3, you watch an agent's thread and answer it from T3 Code on your laptop or phone.</p>
+        </div>
+      </div>
+      <p class="why-sum">In short: <code>sbx</code> gives you a sandbox. DS9 lets an agent work in one, keep going while you're away, and clean up without losing what it did.</p>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <img src="assets/ds9-logo.png" alt="" width="40" height="40">
+    <p>DS9 is <a href="https://fsl.software">Fair Source</a> (FSL-1.1-MIT; each release becomes MIT after two years): <a href="https://github.com/dgoings/ds9">github.com/dgoings/ds9</a>.</p>
+    <p><a href="https://github.com/dgoings/ds9/blob/main/docs/setup.md">Setup reference</a></p>
+    <p><a href="https://github.com/dgoings/ds9/blob/main/docs/usage.md">Every command</a></p>
+  </div>
+</footer>
+
+<script>
+  // Copy buttons: copy the command next to the button, then say "Copied".
+  function copyText(text) {
+    if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text);
+    return new Promise(function (resolve, reject) {
+      var ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand('copy') ? resolve() : reject(new Error('copy failed')); }
+      catch (e) { reject(e); }
+      finally { document.body.removeChild(ta); }
+    });
+  }
+  document.querySelectorAll('.cmdline').forEach(function (row) {
+    var pre = row.querySelector('pre');
+    var btn = row.querySelector('.copy');
+    btn.setAttribute('aria-label', 'Copy: ' + pre.textContent);
+    btn.addEventListener('click', function () {
+      copyText(pre.textContent).then(function () {
+        btn.textContent = 'Copied';
+        btn.classList.add('done');
+      }, function () {
+        btn.textContent = 'Select it';
+      }).then(function () {
+        setTimeout(function () { btn.textContent = 'Copy'; btn.classList.remove('done'); }, 1800);
+      });
+    });
+  });
+</script>
+</body>
+</html>

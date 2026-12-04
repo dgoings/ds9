@@ -1,9 +1,8 @@
+import { readItem } from "../keychain.ts";
 import type { Runner } from "../proc.ts";
 import type { TailscaleCredentials } from "./api.ts";
 
-const ID_ITEM = "ds9-tailscale-oauth-id";
-const SECRET_ITEM = "ds9-tailscale-oauth-secret";
-const KEYCHAIN_LIMIT_MS = 15_000;
+export const TAILSCALE_ITEMS = { id: "ds9-tailscale-oauth-id", secret: "ds9-tailscale-oauth-secret" } as const;
 
 // DS9_TAILSCALE_OAUTH_ID and DS9_TAILSCALE_OAUTH_SECRET; else, on macOS, the two keychain items; else undefined.
 export async function tailscaleCredentials(
@@ -13,14 +12,7 @@ export async function tailscaleCredentials(
   const secret = env.DS9_TAILSCALE_OAUTH_SECRET;
   if (id !== undefined && id !== "" && secret !== undefined && secret !== "") return { id, secret };
   if (platform !== "darwin") return undefined;
-  const read = async (item: string): Promise<string | undefined> => {
-    try {
-      const r = await runner(["security", "find-generic-password", "-s", item, "-w"], { timeoutMs: KEYCHAIN_LIMIT_MS });
-      const value = r.stdout.trim();
-      return r.code === 0 && value !== "" ? value : undefined;
-    } catch { return undefined; }
-  };
-  const fromId = await read(ID_ITEM);
-  const fromSecret = fromId === undefined ? undefined : await read(SECRET_ITEM);
+  const fromId = await readItem(runner, TAILSCALE_ITEMS.id);
+  const fromSecret = fromId === undefined ? undefined : await readItem(runner, TAILSCALE_ITEMS.secret);
   return fromId !== undefined && fromSecret !== undefined ? { id: fromId, secret: fromSecret } : undefined;
 }

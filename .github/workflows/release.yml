@@ -1,0 +1,184 @@
+name: Release
+
+# Pushing a tag v<version> publishes that version: it tests, builds the tarball, makes the GitHub release
+# and updates the formula in dgoings/homebrew-tap. docs/releasing.md says how to cut one.
+#
+# Two jobs, so no write token is on the runner while npm and the tests run:
+# - build (read only): checks the tag, tests, builds the tarball and hands it on as a workflow artifact.
+# - publish (contents: write, runs no npm): makes the release and pushes the formula.
+on:
+  push:
+    tags: ["v*"]
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  TAG: ${{ github.ref_name }}
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Check out the tag
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Node 26
+        uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: npm
+
+      # The formula's version comes from the URL, and ds9 version reads package.json, so the two must agree.
+      # The version must be plain digits and dots, the rule scripts/render-formula keeps, so a tag like
+      # v0.2.0-rc1 fails here, before anything is published.
+      - name: Check the tag matches package.json
+        id: version
+        run: |
+          version=$(node -p 'require("./package.json").version')
+          if [ "${TAG}" != "v${version}" ]; then
+            echo "::error title=Tag and version differ::The tag is ${TAG}, but package.json says ${version}. Tag v${version}, or bump package.json first."
+            exit 1
+          fi
+          case ${version} in
+            *[!0-9.]* | .* | *. | *..* | "")
+              echo "::error title=Version is not plain::The version ${version} is not plain digits and dots, like 1.2.3. Homebrew's formula takes only those."
+              exit 1 ;;
+          esac
+          echo "VERSION=${version}" >> "${GITHUB_ENV}"
+          echo "version=${version}" >> "${GITHUB_OUTPUT}"
+
+      - name: Install
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Test
+        run: npm test
+
+      - name: Build the tarball
+        run: |
+          tarball=$(scripts/release-tarball release)
+          echo "TARBALL=${tarball}" >> "${GITHUB_ENV}"
+
+      - name: Check the tarball runs
+        run: |
+          dir=$(mktemp -d)
+          tar -xzf "${TARBALL}" -C "${dir}"
+          test "$("${dir}/ds9-${VERSION}/bin/ds9" version)" = "ds9 ${VERSION}"
+          "${dir}/ds9-${VERSION}/bin/ds9" --help > /dev/null
+
+      - name: Hand the tarball to the publish job
+        uses: actions/upload-artifact@v7
+        with:
+          name: tarball
+          path: ${{ env.TARBALL }}
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: build
+    runs-on: macos-15
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    # Every release pushes Formula/ds9.rb to the same tap, so one publish runs at a time across all tags.
+    concurrency:
+      group: release-tap
+      cancel-in-progress: false
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      # For scripts/render-formula and its template only. Nothing here runs npm.
+      - name: Check out the tag
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Get the tarball from the build job
+        uses: actions/download-artifact@v8
+        with:
+          name: tarball
+          path: release
+
+      # A tarball already on the release is the one users may have installed, and maybe pasted into the tap by
+      # hand. A rerun keeps it and renders the formula from it, so its sha256 never changes. Only a release
+      # without it gets the new build.
+      - name: Publish the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          asset="ds9-${VERSION}.tar.gz"
+          repo="${GITHUB_REPOSITORY}"
+          if gh release view "${TAG}" --repo "${repo}" > /dev/null 2>&1; then
+            if gh release view "${TAG}" --repo "${repo}" --json assets --jq '.assets[].name' | grep -qxF "${asset}"; then
+              echo "The release ${TAG} already has ${asset}. Rendering the formula from it."
+              gh release download "${TAG}" --repo "${repo}" --pattern "${asset}" --dir published
+              echo "TARBALL=published/${asset}" >> "${GITHUB_ENV}"
+              exit 0
+            fi
+            gh release upload "${TAG}" "release/${asset}" --repo "${repo}"
+          else
+            gh release create "${TAG}" "release/${asset}" --repo "${repo}" --verify-tag --title "ds9 ${VERSION}" --generate-notes
+          fi
+          echo "TARBALL=release/${asset}" >> "${GITHUB_ENV}"
+
+      - name: Render the formula
+        run: scripts/render-formula "${VERSION}" "${TARBALL}" formula/ds9.rb
+
+      # Only this step and the tap checkout below read the secret.
+      - name: Check for the tap token
+        id: tap
+        env:
+          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          if [ -n "${TAP_TOKEN}" ]; then
+            echo "present=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "present=false" >> "${GITHUB_OUTPUT}"
+            echo "::warning title=Formula not updated::HOMEBREW_TAP_TOKEN is not set, so dgoings/homebrew-tap was not updated. The release ${TAG} is published. See docs/releasing.md."
+            {
+              echo "### Formula not updated"
+              echo "The release ${TAG} is published, but HOMEBREW_TAP_TOKEN is not set, so brew still installs the old version."
+              echo "Add the secret (docs/releasing.md) and rerun this workflow, or copy the formula below into dgoings/homebrew-tap as Formula/ds9.rb."
+              echo '```ruby'
+              cat formula/ds9.rb
+              echo '```'
+            } >> "${GITHUB_STEP_SUMMARY}"
+          fi
+
+      - name: Check out the Homebrew tap
+        if: steps.tap.outputs.present == 'true'
+        uses: actions/checkout@v7
+        with:
+          repository: dgoings/homebrew-tap
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          path: homebrew-tap
+
+      - name: Update the formula
+        if: steps.tap.outputs.present == 'true'
+        working-directory: homebrew-tap
+        run: |
+          mkdir -p Formula
+          cp ../formula/ds9.rb Formula/ds9.rb
+          git add Formula/ds9.rb
+          if git diff --cached --quiet; then
+            echo "Formula/ds9.rb is already at ${VERSION}."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "ds9 ${VERSION}"
+          git push origin HEAD

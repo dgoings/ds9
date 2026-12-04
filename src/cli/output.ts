@@ -5,6 +5,7 @@ import type { BoxInfo, NetworkEntry, SweepAction, SweepResult, Where } from "../
 
 export const USAGE = `Usage: ds9 <command> [flags]
 
+  ds9 setup [--tailnet] [--t3] [--check] [--replace-skill] [--json]
   ds9 create [--cloud] [--name N] [--base B] [--kit K]... [--repo owner/name] [--ref R] [--upload DIR]
              [--cpus N] [--memory GB] [--ttl 8h] [--on-timeout stop|delete] [--secret S]...
              [--restricted] [--allow HOST]... [--arch arm64|amd64] [--tailnet] [--t3]
@@ -38,6 +39,7 @@ export const USAGE = `Usage: ds9 <command> [flags]
   ds9 thread <box> [flags] -- "<prompt>"
   ds9 thread send <box> <thread> "<message>" [--wait] [--cloud|--local]
   ds9 thread status <box> <thread> [--cloud|--local]
+  ds9 version
 
 Every command takes --json. --cloud or --local picks the copy in the cloud or on the laptop
 when both sides have a sandbox of that name.

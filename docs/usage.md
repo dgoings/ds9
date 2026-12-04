@@ -71,16 +71,22 @@ What waits for a later plan, and what to know until then:
 
 ## Installing
 
-DS9 needs Node 26 or newer. With nvm:
-
-```fish
-nvm install 26
+```sh
+brew install docker/tap/sbx
+brew install dgoings/tap/ds9
+ds9 setup
 ```
 
-`bin/ds9` runs the source directly and finds an nvm Node 26 when the default
-Node is older. Put it on your `PATH` or symlink it:
+`ds9 setup` checks what DS9 needs and walks you through what is missing (see
+`ds9 setup` under Commands). The whole setup, and each step by hand, is in
+[setup.md](setup.md).
+
+From a checkout, DS9 needs Node 26 or newer. `bin/ds9` runs the source
+directly and finds an nvm Node 26 when the default Node is older. Put it on
+your `PATH` or symlink it:
 
 ```fish
+npm install
 ln -s (pwd)/bin/ds9 ~/.local/bin/ds9
 ds9 ls
 ```
@@ -96,6 +102,8 @@ username and a personal access token. DS9 looks for them in this order:
 1. the environment variables `DS9_DOCKER_USERNAME` and `DS9_DOCKER_TOKEN`;
 2. on macOS, the keychain items `ds9-docker-username` and `ds9-docker-pat`.
 
+`ds9 setup` asks for both and stores them. By hand:
+
 ```fish
 security add-generic-password -s ds9-docker-username -a $USER -w <username>
 security add-generic-password -s ds9-docker-pat -a $USER -w
@@ -109,87 +117,158 @@ Docker account as the token.
 
 ## The Claude token
 
-`ds9 agent` needs a Claude token from `claude setup-token`. DS9 looks for it
-in this order:
+A sandbox signs in to Claude in one of two ways. DS9 uses the first one
+there is:
+
+1. **A Claude sign-in `sbx` stores.** This is Docker's own way. Docker's
+   proxy adds the sign-in to each request to Claude, so the sandbox never
+   holds a token.
+   - On the laptop: the one `sbx secret ls --service anthropic -q` lists.
+     It reaches every laptop sandbox.
+   - In the cloud: the one `sbx --cloud secret set anthropic --oauth`
+     stores. The Docker account names it `docker-sbx:anthropic`. It reaches
+     only a sandbox it is attached to, and DS9 attaches it at each cloud
+     create (see "`sbx`'s own Claude login").
+2. **DS9's Claude token**, from `claude setup-token`. This is the fallback.
+
+Where `sbx` has a sign-in, DS9 passes no token, and needs none.
+
+DS9 looks for the token in this order:
 
 1. the environment variable `CLAUDE_CODE_OAUTH_TOKEN`;
 2. on macOS, the keychain item `ds9-claude-token`, read with a 15 second
    limit.
 
+`ds9 setup` asks for it and stores it. With an `sbx` sign-in on both sides,
+setup says the token is not needed. With one on one side only, it notes that
+the other side still needs the token. By hand:
+
 ```fish
 security add-generic-password -s ds9-claude-token -a $USER -w
 ```
 
-With neither, `ds9 agent <box> "<prompt>"` fails, exit 1:
+With no token, and no `sbx` sign-in for the sandbox, `ds9 agent <box>
+"<prompt>"` fails, exit 1. On the laptop:
 
 ```
-ds9 agent: no Claude token. Run `claude setup-token`, then set CLAUDE_CODE_OAUTH_TOKEN or store it in the keychain item ds9-claude-token
+ds9 agent: no Claude token, and sbx has no stored Claude sign-in on this laptop. Run `claude setup-token`, then set CLAUDE_CODE_OAUTH_TOKEN or store it in the keychain item ds9-claude-token
 ```
+
+In the cloud the middle reads `, and <box> has no Claude sign-in from sbx
+attached`.
 
 `agent status` and `agent attach` need no token. The token reaches one
 process, the Claude CLI in the sandbox, as `CLAUDE_CODE_OAUTH_TOKEN` in its
 environment. It is never in a file, a command line, a message or `--json`
 output. The same token works on the laptop and in the cloud.
 
-**A stored sign-in DS9 didn't store is refused.** Docker's proxy sends a
-Claude sign-in stored with Docker in place of your token. So before a run,
-DS9 looks for one.
-
-On the laptop, DS9 runs `sbx secret ls --service anthropic -q`. DS9 never
-stores a sign-in there, so if that prints a name it stops:
+**Which sign-in a run uses.** A run with `sbx`'s sign-in says so on stderr:
 
 ```
-ds9 agent: sbx has a stored Claude sign-in, and it would be sent in place of your token. Remove it: sbx secret rm anthropic
+ds9: this run uses sbx's stored Claude sign-in
 ```
 
-Run that `sbx secret rm anthropic` yourself if you want the token used; DS9
-never changes `sbx`'s secrets.
+With `--json`, `"signIn"` is `"sbx"` or `"token"`.
 
-In the cloud, DS9 lists the Docker account's secrets. A run goes on when
-there is no Claude sign-in, or only the one `ds9 claude store` stored from
-the token you have now (see "Claude in T3 threads"): that one is your token.
-It stops when the sign-in was stored from another token, when this laptop
-has no record of storing it, when the sign-in changed after this laptop
-stored it (see "Two laptops, one account"), or when another Claude sign-in
-is there, and says what to run. An account whose secrets can't be listed is
-not checked: the run goes on, and warns `couldn't check for a stored Claude
-sign-in in the Docker cloud account (<why>)`. This holds for every cloud
-sandbox, with the sign-in attached or not.
+**DS9 checks before each run.** Docker's proxy sends a Claude sign-in that
+reaches the sandbox in place of any token. So DS9 looks first.
+
+On the laptop, DS9 runs `sbx secret ls --service anthropic -q`. If that
+prints a name, the run uses that sign-in, and DS9 passes no token. If `sbx`
+can't list them, the run goes on with your token, and warns:
+
+```
+ds9: warning: DS9 couldn't check sbx for a stored Claude sign-in (<why>), so this run passes your token. If sbx has one, it is used in its place
+```
+
+In the cloud, a sign-in reaches only a sandbox it is attached to. One that
+is only stored in the Docker account does not. So DS9 reads the secrets
+attached to the sandbox:
+
+- `docker-sbx:anthropic` attached: the run uses it, with no token.
+- No Claude sign-in attached: the run goes on with your token. A sandbox
+  made while the account had no `sbx` sign-in, without `--t3`, and without a
+  `--secret` for Claude has none. If `ds9-claude` in the account is from
+  another token, or changed after this laptop stored it, the run warns:
+  cloud T3 threads use that sign-in, not your token.
+- `ds9-claude` attached (a `--t3` sandbox made while the account had no
+  `sbx` sign-in): the run goes on when `ds9 claude store` stored it from the
+  token you have now (see "Claude in T3 threads"), since then it is your
+  token. It stops when it was stored from another token, when this laptop
+  has no record of storing it, or when it changed after this laptop stored
+  it (see "Two laptops, one account"), and says what to run.
+- A sign-in that is neither `sbx`'s nor DS9's attached: the run stops. A
+  secret can't be taken off a sandbox, so use another one:
+
+```
+ds9 agent: ds9-x has a Claude sign-in DS9 didn't store attached (my-claude), and it would be sent in place of your token. Run ds9 agent in a cloud sandbox made without it
+```
+
+- A Claude sign-in the account no longer lists, such as `ds9-claude` from
+  before a `ds9 claude rm` and a new store: the run stops too, and names it
+  by id.
+- A secret DS9 can't tell apart from a Claude sign-in: the run stops. That
+  is one with no service type that the account doesn't list, or one the
+  sandbox reports with no id.
+
+When the sandbox's secrets can't be read, the run goes on with your token,
+and warns `couldn't check which Claude sign-in <box> has attached (<why>)`.
+When the sandbox's record has no place for them at all, that counts as can't
+be read, not as none attached. When a Claude sign-in is attached but the
+account's secrets can't be listed to name it, the run goes on too, with a
+warning that says so. When the sandbox's claude kit says a Claude sign-in is
+attached but DS9 found none, the run goes on and warns. With no token, each
+of these stops the run instead: DS9 can't tell that `sbx`'s sign-in is
+there. When the sandbox DS9 looked up is gone by the time it reads its
+secrets, the run stops and says to run it again: one made again under that
+name may have another sign-in.
 
 ## Claude in T3 threads
 
-A T3 thread runs Claude in the sandbox, as T3's server starts it. The two
-sides give it the sign-in in different ways.
+A T3 thread runs Claude in the sandbox, as T3's server starts it. It uses
+the same sign-ins as `ds9 agent`: `sbx`'s first, then DS9's token.
 
-**In the cloud, a stored sign-in.** `ds9 claude store` stores your token in
-the Docker cloud account, as a Claude sign-in named `ds9-claude`. A cloud
-sandbox made with `--t3` after that has it attached. Docker's proxy adds it
-to each request to Claude, so the sandbox never holds the token, and threads
-work with the laptop off. It stays across `ds9 stop` and `ds9 start`. A
-sandbox moved to the cloud takes the account's secrets (see "The GitHub
-secret"), so it should get this one too; that was not measured.
+**`sbx`'s sign-in, on either side.** In the cloud, a sandbox made while the
+account has `docker-sbx:anthropic` has it attached, `--t3` or not. DS9 then
+attaches no `ds9-claude`. On the laptop, `sbx`'s stored sign-in reaches every
+sandbox. So DS9 gives the T3 server no token, and nothing warns that threads
+can't sign in. A laptop server DS9 started with the token before `sbx` had a
+sign-in keeps that token until `ds9 stop` and `ds9 start`. The threads use
+`sbx`'s sign-in all the same: Docker's proxy sends it in place of the token.
+The rest of this section is the fallback, for a side where `sbx` has no
+sign-in.
 
-With no sign-in stored, `ds9 create --cloud --t3` still works, and warns:
+**In the cloud without it, a sign-in DS9 stores.** `ds9 claude store` stores
+your token in the Docker cloud account, as a Claude sign-in named
+`ds9-claude`. A cloud sandbox made with `--t3` after that has it attached,
+unless the account has `sbx`'s. Docker's proxy adds it to each request to
+Claude, so the sandbox never holds the token, and threads work with the
+laptop off. It stays across `ds9 stop` and `ds9 start`. A sandbox moved to
+the cloud takes the account's secrets (see "The GitHub secret"), so it
+should get this one too; that was not measured.
+
+With neither stored, `ds9 create --cloud --t3` still works, and warns:
 
 ```
-ds9: warning: T3 threads in this sandbox can't sign in to Claude: the Docker cloud account has no Claude sign-in stored by DS9. Run ds9 claude store; cloud sandboxes made after that can sign in
+ds9: warning: T3 threads in this sandbox can't sign in to Claude: the Docker cloud account has no Claude sign-in from sbx or DS9. Sign sbx in to Claude in the cloud (sbx --cloud secret set anthropic --oauth), or run ds9 claude store; cloud sandboxes made after that can sign in
 ```
 
-There is no fallback: DS9 never puts the token in a cloud sandbox for T3.
-A sandbox made before the store has no sign-in. Make it again.
+DS9 never puts the token in a cloud sandbox for T3. A sandbox made before
+the sign-in was stored has none. Make it again.
 
-**On the laptop, the token in the T3 server's environment.** `sbx` on the
-laptop can't store this kind of sign-in. So when DS9 starts the T3 server of
-a laptop sandbox, it gives the server the token, in memory, as
-`CLAUDE_CODE_OAUTH_TOKEN`, and the threads inherit it. That happens at
-`ds9 create --t3`, at `ds9 start`, and on arrival after a move to the
-laptop, and at `ds9 link`. The kit starts the server without the token, so
-DS9 stops that one first. A server that holds a token is left alone. DS9
-finds the server by the port it listens on, 3773, not by its name. After it
-starts the server, it waits up to 30 seconds for the port to answer and
-checks that the process on it has the token. If another server took the
-port first, DS9 stops it and starts its own again, up to 3 times. If none of
-those answers or keeps the port, the command warns and says what to run.
+**On the laptop without it, the token in the T3 server's environment.**
+When `sbx` has no stored sign-in, DS9 gives the T3 server of a laptop
+sandbox the token, in memory, as `CLAUDE_CODE_OAUTH_TOKEN`, and the threads
+inherit it. That happens at `ds9 create --t3`, at `ds9 start`, on arrival
+after a move to the laptop, and at `ds9 link`. The kit starts the server
+without the token, so DS9 stops that one first. A server that holds a token
+is left alone. DS9 finds the server by the port it listens on, 3773, not by
+its name. After it starts the server, it waits up to 30 seconds for the port
+to answer and checks that the process on it has the token. If another server
+took the port first, DS9 stops it and starts its own again, up to 3 times.
+If none of those answers or keeps the port, the command warns and says what
+to run. When DS9 can't list `sbx`'s sign-ins, it gives the token as if there
+were none.
 
 The token is never in a file or a command line. It lives in two processes
 while the server runs. One is the server in the sandbox, so a thread can
@@ -197,18 +276,21 @@ read it. The other is the `sbx exec` on the laptop that keeps the server
 going: its environment holds the token, and any process of your user on the
 laptop can read it (`ps eww`). The server is one of DS9's runs, kept going
 by that process: if the laptop sleeps, the sandbox stops (see "Runs").
-With no token on the laptop, the create warns that threads can't sign in;
-store one, then `ds9 stop <box>` and `ds9 start <box>`.
+With no token on the laptop and no `sbx` sign-in, the create warns that
+threads can't sign in; store one, then `ds9 stop <box>` and
+`ds9 start <box>`.
 
 **A restart DS9 didn't do loses the token.** The laptop slept or restarted,
 Docker or `sbx` restarted, or a command other than `ds9 start` started the
 sandbox: then the kit starts the server again, without the token, and
-threads can't sign in. Nothing in T3 says so. DS9 finds it in these places:
+threads can't sign in. Nothing in T3 says so. With `sbx`'s sign-in on the
+laptop this doesn't matter, and DS9 says nothing. Otherwise DS9 finds it in
+these places:
 
 - `ds9 start` and `ds9 link` give the server the token again.
-- `ds9 pair` warns: `T3 threads in <box> can't sign in to Claude: its T3
-  server runs without the Claude token, as after a restart DS9 didn't do.
-  Run ds9 stop <box>, then ds9 start <box>`.
+- `ds9 pair` and `ds9 thread` warn: `T3 threads in <box> can't sign in to
+  Claude: its T3 server runs without the Claude token, as after a restart
+  DS9 didn't do. Run ds9 stop <box>, then ds9 start <box>`.
 - The hourly sweep (see "upkeep" under `ds9 sweep`) restarts the server
   with the token when it can read the token and no T3 thread is running.
   When a thread runs, or the threads or the token can't be read, it warns
@@ -220,24 +302,52 @@ server stops a thread that is running.
 **The token's year.** DS9 doesn't know when the token was made. The stored
 sign-in says it lasts 300 days from the day DS9 stored it. When you renew
 the token with `claude setup-token`, run `ds9 claude store` again. Until
-you do, `ds9 agent` in the cloud refuses to run, and says so. A running
+you do, `ds9 agent` refuses to run in a cloud sandbox that has `ds9-claude`
+attached, and says so. A running
 laptop T3 server keeps the old token: `ds9 start` leaves a server that has a
 token alone. So after the new store, run `ds9 stop <box>` and
-`ds9 start <box>` for each laptop T3 sandbox.
+`ds9 start <box>` for each laptop T3 sandbox. `sbx`'s cloud sign-in has a
+refresh token, and Docker's cloud renews it.
 
-**Teammates.** Each person stores their own token, in their own Docker
-account, from their own laptop: `ds9 claude store`. The record of the store
-is kept on that laptop. Nobody shares a sign-in, and a sandbox only ever has
-the sign-in of the account that made it.
+**Teammates.** Each person signs in with their own account: `sbx`'s
+sign-ins, or their own token stored from their own laptop with
+`ds9 claude store`. The record of the store is kept on that laptop. Nobody
+shares a sign-in, and a sandbox only ever has the sign-in of the account
+that made it.
 
 **Two laptops, one account.** The stored sign-in belongs to the account, and
 the record to the laptop. A store from a second laptop replaces the first
 laptop's token in `ds9-claude`. The record keeps the time the Docker API
 gave the sign-in at this laptop's store, so the first laptop notices:
-`ds9 agent` in the cloud refuses, and `ds9 claude status` says the sign-in
+`ds9 agent` in the cloud refuses in a sandbox that has `ds9-claude` attached
+and warns in any other, and `ds9 claude status` says the sign-in
 changed after this laptop stored it. Store again from the laptop whose token
 cloud threads should use. A record from before DS9 kept that time has only
 the hash, so it can't tell: run `ds9 claude store` once to add it.
+
+**`sbx`'s own Claude login.** `sbx --cloud secret set anthropic --oauth`
+stores a Claude sign-in of `sbx`'s own in the account, as
+`docker-sbx:anthropic`. It is a real OAuth sign-in, with a refresh token.
+Measured on 2026-12-03, with the `sbx` CLI 0.54.1 (docs/spikes.md, "The
+secrets a cloud sandbox has attached" and "sbx's own Claude login"):
+
+- Of sandboxes made by a create, it reaches only one made with it attached.
+  With it attached, `claude -p` in the sandbox works with no token.
+- DS9 attaches it at each cloud create when the account has it, `--t3` or
+  not, and then attaches no `ds9-claude`. A create that names a Claude
+  sign-in with `--secret` (`ds9-claude`, `anthropic` or
+  `docker-sbx:anthropic`) gets only that one. When DS9 can't list the
+  account's secrets, it attaches none, and warns that no Claude sign-in
+  was attached.
+- The cloud refuses a sandbox with both it and `ds9-claude` attached
+  (`failedPrecondition`). Both can be stored in the account at once. A
+  create that names both with `--secret` is refused before anything is
+  made.
+- `ds9 agent` uses it in a sandbox that has it attached.
+- A sandbox moved to the cloud takes the account's secrets, so it may take
+  this one (not measured). That is fine. `ds9 move --to cloud` warns only
+  about a Claude sign-in that is neither `sbx`'s nor DS9's.
+- DS9 never changes or removes it.
 
 ### `ds9 claude store`, `ds9 claude status`, `ds9 claude rm`
 
@@ -245,35 +355,62 @@ the hash, so it can't tell: run `ds9 claude store` once to add it.
 ds9 claude store
 ```
 
-Reads the token as `ds9 agent` does (see "The Claude token") and stores it in
-the Docker cloud account as `ds9-claude`, an `anthropic` secret of the OAuth
-kind: the token as its first access token, a refresh token that is only a
-placeholder, Claude Code's public client id, and an expiry 300 days out. The
-token travels in the API request only. It is never on a command line, in a
-file or in the output. A second store updates `ds9-claude` in place, under
-the same id. Whether cloud sandboxes that already have it attached then use
-the new token was not measured; a sandbox made after the store does.
+Not needed while the Docker account has `sbx`'s cloud sign-in: cloud
+sandboxes use that one. Reads the token as `ds9 agent` does (see "The Claude
+token") and stores it in the Docker cloud account as `ds9-claude`, an
+`anthropic` secret of the OAuth kind: the token as its first access token, a
+refresh token that is only a placeholder, Claude Code's public client id,
+and an expiry 300 days out. The token travels in the API request only. It is
+never on a command line, in a file or in the output. A second store updates
+`ds9-claude` in place, under the same id. Whether cloud sandboxes that
+already have it attached then use the new token was not measured; a sandbox
+made after the store does.
 
 ```
 Stored the Claude sign-in ds9-claude in the Docker cloud account. It lasts until 2027-09-29: store the token again when you renew it.
-Cloud T3 sandboxes made from now on use it. On the laptop, T3 threads get the token in the T3 server's environment.
+Cloud T3 sandboxes made from now on use it.
+On the laptop, T3 threads get the token in the T3 server's environment, unless sbx has a stored Claude sign-in there.
 ```
 
-With `--json`: `{"secret":"ds9-claude","replaced":false,"storedAt":"…","expiresAt":"…","laptop":"environment"}`.
+When the account has `sbx`'s cloud sign-in, the second line is
+`Cloud sandboxes DS9 makes use sbx's Claude sign-in (docker-sbx:anthropic)
+while the account has it: ds9-claude is the fallback.`
+
+With `--json`: `{"secret":"ds9-claude","replaced":false,"storedAt":"…","expiresAt":"…","laptop":"environment","others":[],"sbx":false}`.
 
 The store also writes `claude-signin.json` in DS9's folder (`DS9_HOME`, else
 `~/.ds9`), readable by you only: a salted hash of the token and the dates,
 never the token. That is how `ds9 agent` knows the stored sign-in is your
-token. If the account already has a Claude sign-in DS9 didn't store, the
-store refuses, names it, and says how to remove it. It needs the Docker
-token (see "The Docker token").
+token. It needs the Docker token (see "The Docker token").
 
-`ds9 claude status` says what is stored in the cloud account, the date of
-the store, whether your token now matches it, whether the cloud's sign-in is
-still the one this laptop stored (`"fromHere"` in `--json`), and whether
-`sbx` on the laptop holds a sign-in. `ds9 claude rm` removes `ds9-claude`
-and the record, and nothing else. Without the cloud set up it fails and
-keeps the record.
+If the account also has a Claude sign-in that is neither DS9's nor `sbx`'s,
+the store goes on and names it (`"others"` in `--json`):
+
+```
+Not stored by DS9 or sbx: my-claude. DS9 never attaches one at create, but a sandbox moved to the cloud may take it (not measured). ds9 agent won't run in a sandbox that has it attached.
+```
+
+At create DS9 attaches one Claude sign-in, never two, and the cloud refuses
+a sandbox with both. So the other sign-in can't take the place of yours in a
+sandbox DS9 makes. A sandbox moved to the cloud is the exception: it may
+take the other one (not measured), and the move warns.
+
+`ds9 claude status` says what is stored in the cloud account, whether
+`sbx`'s cloud sign-in is there (`"sbx"` in `--json`), the date of the store,
+whether your token now matches it, and whether the cloud's sign-in is still
+the one this laptop stored (`"fromHere"` in `--json`). It names a Claude
+sign-in that is neither DS9's nor `sbx`'s with the same line as the store
+(`"others"` in `--json`). For the laptop it says what sandboxes there use,
+and names `sbx`'s stored sign-ins, never their values:
+
+```
+Laptop: sandboxes use sbx's stored Claude sign-in (anthropic). DS9 passes them no token.
+```
+
+With `--json`, `"laptop"` is `{"way":"sbx"|"environment","sbxSignIn":…,"names":[…]}`,
+with `"error"` when `sbx` can't list them. `ds9 claude rm` removes
+`ds9-claude` and the record, and nothing else. Without the cloud set up it
+fails and keeps the record.
 
 ## Sandbox work as a T3 thread
 
@@ -340,25 +477,30 @@ with it.
 ## The GitHub secret
 
 A cloud sandbox is signed in to GitHub by a secret stored in the Docker
-cloud account. One command stores it:
+cloud account. A laptop sandbox is signed in by the `github` secret that
+`sbx` keeps on the laptop. The two are separate. `ds9 setup` stores each
+from `gh` when it is missing. By hand:
 
 ```fish
+gh auth token | sbx secret set github
 gh auth token | sbx --cloud secret set github
 ```
 
-You run it once. DS9 never stores this secret and never reads its value.
-(The one secret DS9 stores is the Claude sign-in, with `ds9 claude store`.)
-The secret shows in the account as `docker-sbx:github`. The token is the one
+You do it once. DS9 never reads the secret's value, and setup never
+replaces one that is there. (The only other secret DS9 stores in the Docker
+account is its Claude sign-in, with `ds9 claude store`.) The cloud secret shows in the
+account as `docker-sbx:github`. The token is the one
 `gh` holds, so it reaches every repo you can reach.
 
 A sandbox moved to the cloud takes the secret by itself. A sandbox made in
 the cloud takes it only with `ds9 create --cloud --secret github`. With no
 GitHub secret in the account, no cloud sandbox can push.
 
-**Do not store a Claude sign-in this way.** Do not run `sbx secret set
-anthropic` or `sbx --cloud secret set anthropic`. A stored Claude sign-in is
-sent in place of the token, and `ds9 agent` refuses one DS9 didn't store (see
-"The Claude token"). Use `ds9 claude store` (see "Claude in T3 threads").
+**A Claude sign-in for `sbx`.** `sbx --cloud secret set anthropic --oauth`
+signs `sbx` in to Claude in the cloud, in the browser. DS9 then uses that
+sign-in for cloud sandboxes, and needs no token there (see "The Claude
+token"). Don't store a Claude token with `sbx secret set anthropic`: use the
+keychain item or `ds9 claude store` for the token.
 
 ## The Tailscale client
 
@@ -370,7 +512,8 @@ DS9 looks for it in this order, and only when a sandbox needs it:
 2. on macOS, the keychain items `ds9-tailscale-oauth-id` and
    `ds9-tailscale-oauth-secret`, each read with a 15 second limit.
 
-Make them as [setup.md](setup.md) says in "The Tailscale OAuth client": the
+`ds9 setup --tailnet` asks for both and stores them. Make them as
+[setup.md](setup.md) says in "The Tailscale OAuth client": the
 scopes Devices Core (write) and Auth Keys (write), each with the tag
 `tag:sbx`. The tailnet policy needs what "The tailnet policy" there adds:
 `tag:sbx` in `tagOwners`, a grant that lets your devices reach `tag:sbx`
@@ -408,6 +551,65 @@ gives its flag. `create` and `run` are on the laptop unless you give
 `--cloud`. `ds9 move`, `ds9 ls` and `ds9 sweep` take neither: a move finds
 the sandbox on the other side from `--to`, and the other two look at both
 sides.
+
+`ds9 version` (or `ds9 --version`) prints `ds9 <version>`, the version in
+`package.json`; with `--json`, `{"version":"<version>"}`. `ds9 --help` prints
+the usage on stdout and exits 0.
+
+### `ds9 setup`
+
+```fish
+ds9 setup [--tailnet] [--t3] [--check] [--replace-skill] [--json]
+```
+
+Checks what DS9 needs on this laptop, in order, and in a terminal walks you
+through what is missing. Each step checks first. A missing one says what to
+do in a line or two, then asks for a value or waits while you do it (press
+Enter to check again), and checks again. If it is still missing, setup goes
+on to the next step. Ctrl-C at any prompt stops setup, with exit code 130. What is in place is left alone, so it is
+safe to run again.
+
+The steps: macOS; Node 26; `sbx`; the Docker CLI with `buildx`; the Git
+identity; `gh`, signed in; `sbx` signed in; the GitHub token for sandboxes;
+the Docker username and token; the Claude token, which `sbx`'s stored Claude
+sign-ins can stand in for (see "The Claude token"); the `ds9-subagents` skill. `--tailnet` adds `tailscale`
+signed in, the tailnet policy and the Tailscale OAuth client. `--t3` adds
+those, the T3 CLI, the T3 app answering, and a note on the Labs setting.
+
+- **`sbx login`, `claude setup-token`, `gh auth login`:** setup says to run
+  them, in another terminal. It never runs them.
+- **The GitHub token for sandboxes** is the `github` secret `sbx` keeps, on
+  the laptop and in the cloud (see "The GitHub secret"). Setup reads only the
+  names `sbx [--cloud] secret ls --service github -q` lists. When one is
+  missing and `gh` is signed in, it asks, then pipes `gh auth token` into
+  `sbx secret set github` or `sbx --cloud secret set github`. The token goes
+  through stdin only. A secret that is there is never replaced.
+- **Secrets** are read without echo and stored in the keychain items DS9
+  reads, through `security` on stdin, so never on a command line. They are
+  never printed. A keychain item that is already there is replaced only on a
+  yes, and the replace keeps the item's account. Setup checks that an item
+  is there, not what is in it. An environment variable that takes an item's
+  place counts as in place.
+- **The skill** is copied from the install into
+  `~/.claude/skills/ds9-subagents`, with a file `.ds9-install.json` that
+  records what it copied. A copy that still matches that record is updated
+  without asking. A symlink, or a copy changed since, is a note: setup leaves
+  it and asks nothing. `--replace-skill` puts the install's copy in its
+  place; a symlink's target is never touched. An install with no skill to
+  copy reports the step missing.
+- **The tailnet policy** can't be checked from the laptop. While the OAuth
+  client is missing, setup prints the policy from [setup.md](setup.md) and
+  waits while you apply it.
+
+With `--check`, with `--json`, or with no terminal to ask in, setup only
+reports: it asks nothing and changes nothing. It ends with what is in place,
+what is missing, and the next command to try. It exits 1 while something is
+missing and 0 when nothing is; a note (something DS9 can't check, or a skill
+you kept) doesn't count as missing.
+
+Unlike other commands, setup prints as it goes. `--json` prints one line at
+the end: `{"ok", "steps": [{"id", "title", "state", "detail", "fix"}], "next"}`,
+where `state` is `ok`, `missing` or `note`.
 
 ### `ds9 create`
 
@@ -709,7 +911,10 @@ ds9 agent ds9-demo --resume 4f1c2a9e-... "Now open a pull request"
 ```
 
 Runs the Claude CLI headless in an existing sandbox, as a run (see "Runs"),
-and follows it. It needs the Claude token (see "The Claude token"). The
+and follows it. It signs in to Claude with `sbx`'s stored sign-in when the
+sandbox has one, and with the Claude token otherwise (see "The Claude
+token"). It refuses to run where a Claude sign-in that is neither `sbx`'s nor
+DS9's would be sent in place of the token (see there). The
 prompt is one argument. A prompt that starts with `-` goes after `--`, the
 only argument there, since otherwise it reads as a flag:
 
@@ -758,10 +963,13 @@ when the run ended in an error, and then `ds9 agent: <error>` is the last
 line. With `--json` nothing is printed until the end, then one line:
 
 ```json
-{"run":"20261128t101500z-ab12","box":"ds9-demo","where":"local","state":"exited","exitCode":0,"sessionId":"4f1c2a9e-...","result":"Done.","isError":false,"blocked":[]}
+{"run":"20261128t101500z-ab12","box":"ds9-demo","where":"local","signIn":"sbx","state":"exited","exitCode":0,"sessionId":"4f1c2a9e-...","result":"Done.","isError":false,"blocked":[]}
 ```
 
-`error` and `warnings` appear when there are any.
+`signIn` is the Claude sign-in the run uses: `"sbx"` or `"token"`. A run
+with `sbx`'s also says so on stderr when it starts:
+`ds9: this run uses sbx's stored Claude sign-in`. `error` and `warnings`
+appear when there are any.
 
 **Ctrl-C while following** stops the following, not the run. It exits 130
 with `ds9: detached. <run> is still running in <box>: ds9 agent attach <box> <run> --local` (or `--cloud`).
@@ -773,7 +981,7 @@ With `--json` that line is the error object, with step `interrupted`.
 Started 20261128t101500z-ab12 in ds9-cloud. Follow it: ds9 agent attach ds9-cloud 20261128t101500z-ab12 --cloud
 ```
 
-and with `--json`, `{"run":"...","box":"ds9-cloud","where":"cloud"}`. It
+and with `--json`, `{"run":"...","box":"ds9-cloud","where":"cloud","signIn":"token"}`. It
 prints no session id: read it with `agent status`. Warnings from the start
 (a refused renewal, say) go to stderr as `ds9: warning: <text>`, and into the
 JSON as `warnings`.
@@ -1014,7 +1222,8 @@ rounded down, and a sandbox exactly at a limit counts.
   expires within 7 days (see `ds9 create --t3`). For a linked laptop T3
   sandbox, it also gives a T3 server that lost the Claude token the token
   again (see "A restart DS9 didn't do loses the token"): `restarted the T3
-  server of <box> with the Claude token`. An `sbx exec` in a sandbox counts
+  server of <box> with the Claude token`. With `sbx`'s stored Claude sign-in
+  on the laptop it leaves the server alone: its threads use that sign-in. An `sbx exec` in a sandbox counts
   as use (measured: it sets `sbx`'s last use, and starts a stopped
   sandbox), so an hourly check inside would keep a sandbox from ever going
   idle. So it first looks on the laptop for the `sbx exec` that holds a
@@ -1080,7 +1289,10 @@ ds9 sweep uninstall
 `~/Library/LaunchAgents/com.ds9.sweep.plist` and loads it. It prints
 `Installed and loaded <plist>. It runs ds9 sweep every hour. The log is
 ~/.ds9/log/sweep.log`. The job runs this checkout's `bin/ds9 sweep` every
-hour, not at load, so leave the checkout where it is. A loaded job of that
+hour, not at load, so leave the checkout where it is. A `ds9` installed with
+Homebrew writes `<prefix>/opt/ds9/bin/ds9` (such as
+`/opt/homebrew/opt/ds9/bin/ds9`) instead of its versioned Cellar folder, so the
+job keeps working after `brew upgrade`. A loaded job of that
 label, an older one included, is unloaded and loaded again: `install`
 replaces it.
 
@@ -1260,7 +1472,8 @@ itself. Once the sandbox is on the tailnet, the create:
    keeps the project id in `/home/agent/.ds9/t3.json`.
 
 Only step 3 needs steps 1 and 2. Beside them, on the laptop, the T3 server is
-started again with the Claude token (see "Claude in T3 threads"); once the
+started again with the Claude token, unless `sbx` has a stored Claude sign-in
+(see "Claude in T3 threads"); once the
 server answers, the pairing code is made and then the project added (step
 4); and the laptop's links are listed. The link's id is read
 from what `t3 environment link` prints; when it can't be, the links are
@@ -1352,9 +1565,10 @@ DS9 writes T3's settings file and starts the T3 server as a service run,
 beside the start of `tailscaled` and the workspace steps, before the tailnet
 login. Nothing runs yet in a new sandbox, so neither start checks first.
 The first build of that kit set
-takes about 90 seconds (see "Kits in the cloud"). The create attaches the
-Claude sign-in `ds9 claude store` stored, or warns that there is none (see
-"Claude in T3 threads").
+takes about 90 seconds (see "Kits in the cloud"). The create attaches
+`sbx`'s cloud Claude sign-in when the account has it, else the one
+`ds9 claude store` stored, or warns that there is neither (see "Claude in T3
+threads").
 
 **The link.** T3 Code holds it. DS9 keeps no record of it, and finds a
 sandbox's link in `t3 environment list --json` by its host,
@@ -1404,8 +1618,9 @@ ds9 link ds9-hello-world-k3x9q --cloud
 
 Links a T3 sandbox to the laptop's T3 Code again. That is also how a link
 is renewed: a new link expires 30 days on. On the laptop it first gives a T3
-server that lost the Claude token the token again (see "A restart DS9 didn't
-do loses the token"); a problem there is a warning (`"warnings"` in
+server that lost the Claude token the token again, unless `sbx` has a stored
+Claude sign-in (see "A restart DS9 didn't do loses the token"); a problem
+there is a warning (`"warnings"` in
 `--json`). The sandbox must be running, and made with `--t3`:
 
 ```
@@ -1485,7 +1700,8 @@ where `qr` is the QR as text.
 
 The sandbox must be running, and made with `--t3`, as for `ds9 link`. On the
 laptop, a T3 server without the Claude token is a warning (`"warnings"` in
-`--json`); `ds9 pair` changes nothing in the server.
+`--json`), unless `sbx` has a stored Claude sign-in; `ds9 pair` changes
+nothing in the server.
 
 ### `ds9 thread <box> "<prompt>"`
 
@@ -1543,8 +1759,9 @@ A stopped sandbox is refused with `<box> is stopped. Start it first: ds9
 start <box>`: an exec would start a laptop sandbox, but not its T3 server.
 A sandbox without T3 is refused with `<box> has no T3 server. Make one with
 ds9 create --t3`. On the laptop, a start or a send warns when the sandbox's
-T3 server runs without the Claude token, as `ds9 pair` does: the thread
-then can't sign in (see "Claude in T3 threads"). A sandbox without a checkout has no project, and T3
+T3 server runs without the Claude token and `sbx` has no stored Claude
+sign-in, as `ds9 pair` does: the thread then can't sign in (see "Claude in
+T3 threads"). A sandbox without a checkout has no project, and T3
 refuses the start with its own message. A thread started this way runs in
 full access. The laptop's T3 server doesn't list it; read it with
 `ds9 thread status`, or open its link.
@@ -1967,14 +2184,17 @@ console.log(await later.status());
 const next = await box.agent({ prompt: "Now open a pull request", token, resume: s.sessionId });
 ```
 
-`box.agent` takes `prompt` and `token` (both required), and `model`,
-`effort`, `resume`, `permissionMode`, `cwd`, `label` and `ttl`. With no
-`model` the Claude CLI picks. `ttl` is for a cloud sandbox only. It is
-refused before anything runs on the grounds `ds9 agent` names (an empty
-`effort` or `resume` is not refused here, only by the command), and on the
-laptop when `sbx` has a stored Claude sign-in. `run.warnings` holds what went
-wrong at the start without stopping it, such as a refused renewal.
-`run.proc` is the run's long-process handle.
+`box.agent` takes `prompt` (required), `token`, and `model`, `effort`,
+`resume`, `permissionMode`, `cwd`, `label` and `ttl`. With no `model` the
+Claude CLI picks. `ttl` is for a cloud sandbox only. `token` may be left out
+where `sbx` has a Claude sign-in for the sandbox; where it has none, a run
+without one is refused with `NoClaudeToken` (a `Ds9Error`, exported from
+`ds9`). A run with `sbx`'s sign-in gets no token, even when one is given
+(see "The Claude token"). `run.signIn` says which one it uses: `"sbx"` or
+`"token"`. A run is refused before anything runs on the grounds `ds9 agent`
+names (an empty `effort` or `resume` is not refused here, only by the
+command). `run.warnings` holds what went wrong at the start without stopping
+it, such as a refused renewal. `run.proc` is the run's long-process handle.
 
 `status()` reads the run's output: `sessionId` is the last one a line gave,
 `result` and `isError` come from the CLI's `result` line, and `model` from
@@ -2041,9 +2261,13 @@ const box = await ds9.create({ where: "local", repo: "octocat/Hello-World", laye
 it, the layer gives a laptop T3 server the token (see "Claude in T3
 threads"); without it, a laptop T3 server runs as the kit starts it. The
 library's `link` and `pair` don't touch the token: `ds9/t3` exports what
-`ds9 link` and `ds9 pair` run for it. `giveServerToken(box, { claudeToken })`
-gives a laptop server without the token the token, and `checkServerToken(box)`
-only says so. Both resolve to warnings and never throw. A layer's `upkeep`
+`ds9 link` and `ds9 pair` run for it. `giveServerToken(box, { claudeToken, sbxSignIn })`
+gives a laptop server without the token the token, and `checkServerToken(box, { sbxSignIn })`
+only says so. With `sbxSignIn` (whether `sbx` stores a Claude sign-in on the
+laptop) answering true, `giveServerToken` gives no token and only makes sure
+the server runs, and `checkServerToken` says nothing: the threads use that
+sign-in.
+The layer asks `sbx` itself. Both resolve to warnings and never throw. A layer's `upkeep`
 gets `warn(text)` in its options for what it finds and leaves. The entry
 `createDs9` returns has `claude`, with `store(token)`, `status(token)` and
 `remove()`, what `ds9 claude` runs.

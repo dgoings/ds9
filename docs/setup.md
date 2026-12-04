@@ -1,22 +1,91 @@
-# Setting up ds9
+# Setting up DS9
 
-This sets up a laptop to run `ds9` from nothing. Every snippet is for fish.
-Do the steps in order. Each ends with a check.
+DS9 runs on macOS. You need:
 
-You need a Docker account that can use Docker Sandboxes, a GitHub account,
-a Claude subscription, and a Tailscale tailnet where you are an admin (to
-edit the policy and make an OAuth client). Steps 7 to 9 are only for
-`--tailnet` and `--t3`. Without them the rest works.
+- a Docker account that can use Docker Sandboxes. For cloud sandboxes, the
+  account needs Cloud Sandboxes turned on;
+- a GitHub account;
+- a Claude subscription;
+- for `--tailnet` and `--t3`: a Tailscale tailnet where you are an admin, so
+  you can edit its policy and make an OAuth client;
+- for `--t3`: the T3 Code app.
 
-## 1. What the laptop needs installed
+## Quick start
+
+```sh
+brew install docker/tap/sbx
+brew install dgoings/tap/ds9
+ds9 setup
+```
+
+`ds9 setup` checks each thing DS9 needs, in order. When one is missing, it
+says what to do in a line or two, asks for a value or waits while you do it,
+and checks again. While it waits, press Enter to check again. Ctrl-C stops
+setup. It is safe to run again: what is in place is left alone.
+
+It checks:
+
+- macOS, Node 26 or newer, `sbx`, the Docker CLI with `buildx`, your Git
+  identity, and `gh`, signed in;
+- that `sbx` is signed in. Run `sbx login` yourself when it asks. DS9 never
+  runs it;
+- the GitHub token for sandboxes. Sandboxes push with the `github` secret
+  that `sbx` keeps, on the laptop and in the cloud. When one is missing and
+  `gh` is signed in, setup asks, then stores the token `gh` holds there. A
+  secret that is already there is left alone;
+- the Docker username and access token, for cloud sandboxes. It says where
+  to make the token, then asks for both and stores them in the keychain;
+- the Claude token. Run `claude setup-token` in another terminal and paste
+  the token when it asks. Where `sbx` has a stored Claude sign-in, the token
+  is not needed on that side, and setup says so (see step 5);
+- the `ds9-subagents` skill. It copies it into `~/.claude/skills`. A copy it
+  made before is updated. A symlink or a copy you changed is left alone, as a
+  note. `ds9 setup --replace-skill` puts this install's copy in its place.
+
+It ends with what is in place, what is missing, and the next command to try.
+
+Then, for sandboxes on your tailnet and in T3 Code:
+
+```sh
+ds9 setup --tailnet
+ds9 setup --t3
+```
+
+`--tailnet` checks that `tailscale` is signed in, prints the tailnet policy
+to apply, and asks for the Tailscale OAuth client. `--t3` does the same, and
+checks that the T3 Code app is installed and answers.
+
+Secrets are read without echo and stored in the keychain. DS9 never prints
+them. Replacing a keychain item that is already there asks first. Setup
+checks that each item is there, not what is in it, so an empty item counts
+as in place.
+
+`ds9 setup --check` only reports, and changes nothing. So does a run with no
+terminal to ask in, as from an agent. `--json` prints the report as one line
+of JSON. Each of these exits 1 while something is missing, and 0 when
+nothing is.
+
+The hourly sweep is yours to turn on: see step 12.
+
+Then try a first run: step 13.
+
+## Reference: each step by hand
+
+The rest of this page is what `ds9 setup` does, step by step, with the
+commands to do it yourself. Every snippet is for fish. Each step ends with a
+check.
+
+### 1. What the laptop needs installed
 
 - **macOS.** The keychain and the hourly job are macOS only.
-- **Node 26 or newer.** With nvm: `nvm install 26`. `bin/ds9` finds an nvm
-  Node 26 by itself when the default Node is older.
-- **`sbx`** (Docker Sandboxes), and the Docker CLI with `buildx`. Kits are
-  built on the laptop with a builder named `ds9-builder`, which `ds9 create`
-  makes when it is missing.
-- **`gh`**, the GitHub CLI.
+- **Node 26 or newer.** The DS9 formula depends on Homebrew's `node`, which
+  is new enough. With nvm: `nvm install 26`. From a checkout, `bin/ds9` finds
+  an nvm Node 26 by itself when the default Node is older.
+- **`sbx`** (Docker Sandboxes) 0.55 or newer: `brew install docker/tap/sbx`,
+  or `brew upgrade --cask docker/tap/sbx` for an older one. And the Docker
+  CLI with `buildx`. Kits are built on the laptop with a builder named
+  `ds9-builder`, which `ds9 create` makes when it is missing.
+- **`gh`**, the GitHub CLI: `brew install gh`.
 - **`git`**, with your global identity set. A new sandbox gets this identity
   when it has none, so commits work there:
 
@@ -41,36 +110,27 @@ tailscale version
 
 `node --version` prints `v26` or newer, and `git config` prints an address.
 
-## 2. The repo, and `bin/ds9` on PATH
+### 2. Install DS9
 
-Clone ds9 somewhere it can stay. The hourly job in step 12 runs from this
-checkout, so don't move it afterwards.
+```fish
+brew install dgoings/tap/ds9
+```
+
+Or run it from a checkout. Clone it somewhere it can stay, since the hourly
+job in step 12 runs from the install that set it up:
 
 ```fish
 git clone https://github.com/dgoings/ds9.git ~/source/ds9
 cd ~/source/ds9
 npm install
-```
-
-`npm install` fetches the one dependency, `@docker/sandboxes`. Then put
-`bin/ds9` on PATH. Either add the folder:
-
-```fish
 fish_add_path ~/source/ds9/bin
 ```
 
-or link it into a folder that is already on PATH:
-
-```fish
-mkdir -p ~/.local/bin
-ln -s ~/source/ds9/bin/ds9 ~/.local/bin/ds9
-fish_add_path ~/.local/bin
-```
-
-`bin/ds9` follows symlinks to find its repo, so both work. An agent thread
-has the PATH of the app it runs in, which may not include a folder you added
-in fish. If a thread can't find `ds9`, give it the full path:
-`~/source/ds9/bin/ds9`.
+`npm install` fetches the one dependency, `@docker/sandboxes`. `bin/ds9`
+follows symlinks to find its checkout, so a link to it from a folder on PATH
+works too. An agent thread has the PATH of the app it runs in, which may not
+include a folder you added in fish. If a thread can't find `ds9`, give it the
+full path.
 
 Check, from any folder:
 
@@ -80,7 +140,7 @@ ds9
 
 It prints the usage, which starts `Usage: ds9 <command> [flags]`, and exits 2.
 
-## 3. Sign in to sbx and GitHub
+### 3. Sign in to sbx and GitHub
 
 ```fish
 sbx login
@@ -92,7 +152,8 @@ For `gh`, choose GitHub.com and HTTPS. The token needs the `repo` scope, and
 file with `gh`.
 
 Sandboxes on the laptop push with the GitHub token that `sbx` keeps on the
-laptop. Store it once:
+laptop, in its `github` secret. `ds9 setup` stores it from `gh` when it is
+missing. By hand:
 
 ```fish
 gh auth token | sbx secret set github
@@ -108,11 +169,14 @@ ds9 ls
 
 `ds9 ls` prints `No sandboxes.` or a table.
 
-## 4. The Docker token
+### 4. The Docker token
 
-Cloud sandboxes need a Docker username and a personal access token. Make the
-token in your Docker account settings. DS9 reads them from two keychain
-items, `ds9-docker-username` and `ds9-docker-pat`:
+Cloud sandboxes need a Docker username and a personal access token. Make a
+personal access token that can use Docker Sandboxes, at
+<https://app.docker.com/settings/personal-access-tokens>. `ds9 setup` asks
+for both. By
+hand, store them in the two keychain items DS9 reads, `ds9-docker-username`
+and `ds9-docker-pat`:
 
 ```fish
 security add-generic-password -s ds9-docker-username -a $USER -w <username>
@@ -136,10 +200,10 @@ ds9 sweep --dry-run
 
 It must not print `the cloud isn't set up`.
 
-## 5. The Claude token
+### 5. The Claude token
 
 `ds9 agent` runs Claude with a long-lived token. Make one, and store it in
-the keychain item `ds9-claude-token`:
+the keychain item `ds9-claude-token`. `ds9 setup` asks for it. By hand:
 
 ```fish
 claude setup-token
@@ -150,13 +214,27 @@ Paste the token at the prompt. `CLAUDE_CODE_OAUTH_TOKEN` takes the place of
 the item when it is set. The token reaches one process in the sandbox, in
 its environment, and is never put in a file or on a command line.
 
-Check: step 13 runs `ds9 agent`. With no token it fails with
-`no Claude token`, and says how to add one.
+A Claude sign-in `sbx` stores stands in for the token on its side. This is
+Docker's own way. In the cloud, sign `sbx` in once, in the browser:
 
-## 6. The GitHub secret in the cloud account
+```fish
+sbx --cloud secret set anthropic --oauth
+```
+
+DS9 then attaches that sign-in to each cloud sandbox it makes, and passes no
+token there. On the laptop, sign in once with `/login` in Claude in any `sbx`
+sandbox; `sbx` keeps that sign-in on the Mac. DS9 uses the sign-in `sbx
+secret ls --service anthropic` lists, when there is one. Where `sbx` has a
+sign-in, the token is not needed: `ds9 setup` says so.
+
+Check: step 13 runs `ds9 agent`. With no token, and no stored Claude sign-in
+in `sbx` on that side, it fails with `no Claude token`, and says how to add
+one.
+
+### 6. The GitHub secret in the cloud account
 
 A cloud sandbox pushes with a GitHub secret stored in the Docker cloud
-account. One command stores it:
+account. `ds9 setup` stores it from `gh` when it is missing. By hand:
 
 ```fish
 gh auth token | sbx --cloud secret set github
@@ -165,10 +243,9 @@ gh auth token | sbx --cloud secret set github
 A sandbox moved to the cloud takes it by itself. A sandbox made in the cloud
 takes it with `ds9 create --cloud --secret github`.
 
-**Do not store a Claude sign-in in `sbx`.** Do not run
-`sbx secret set anthropic` or `sbx --cloud secret set anthropic`. `sbx`
-would send that sign-in in place of your token. If one is stored on the
-laptop, `ds9 agent` stops and names the command that removes it.
+**A Claude sign-in in `sbx`** is sent in place of any token. DS9 uses it
+when it is there (see step 5). Don't store a Claude token in `sbx` with
+`sbx secret set anthropic`: keep the token in the keychain.
 
 Check:
 
@@ -178,7 +255,7 @@ sbx --cloud secret ls
 
 The list has a secret for `github`.
 
-## 7. The tailnet policy: `tag:sbx`
+### 7. The tailnet policy: `tag:sbx`
 
 A sandbox made with `--tailnet` or `--t3` joins your tailnet as a node
 tagged `tag:sbx`. In the Tailscale admin console, go to **Access controls**
@@ -223,7 +300,8 @@ Keep the `ssh` part your policy already has. The visual editor shows
 `grants` under **General** and `ssh` under **SSH**; the JSON editor shows
 them together.
 
-`tagOwners` has to be in place before step 8, because the OAuth client can
+`ds9 setup --tailnet` prints this policy while the OAuth client is still to
+make. `tagOwners` has to be in place before step 8, because the OAuth client can
 only be given tags that exist.
 
 What this allows and what it doesn't:
@@ -281,7 +359,7 @@ DS9: start `tailscaled` in `kits/tailnet` with
 Check: the policy saves in the admin console. Its tests run on save, and a
 failing test refuses it.
 
-## 8. The Tailscale OAuth client
+### 8. The Tailscale OAuth client
 
 DS9 uses an OAuth client to delete a sandbox's old node before it logs in
 again, so the node keeps its name; to make a one-use login key for each
@@ -297,7 +375,8 @@ sandbox only ever sees the one-use key.
    - **Keys, Auth Keys: Write**, to make the login keys.
 4. Generate it. Copy the **client ID** and the **client secret**. The secret
    is shown once.
-5. Store both in the keychain items `ds9-tailscale-oauth-id` and
+5. `ds9 setup --tailnet` asks for both and stores them. By hand, store
+   them in the keychain items `ds9-tailscale-oauth-id` and
    `ds9-tailscale-oauth-secret`. Each command prompts for the value:
 
    ```fish
@@ -321,12 +400,14 @@ The create prints the sandbox's name. With no client it fails with a
 message that names the keychain items. The removal also deletes the
 node from the tailnet.
 
-## 9. T3 Code on the laptop
+### 9. T3 Code on the laptop
 
 Install the T3 Code app. Its CLI must be at `~/.t3/bin/t3`, or set
 `DS9_T3_CLI` to its path. In the app, turn on **Settings, Labs, Linked
 environments**. T3 refuses linked environments unless the setting is on at
 both ends. A sandbox's T3 server has it on already: its kit turns it on.
+`ds9 setup --t3` checks the CLI and that the app answers. It can't see the
+Labs setting.
 
 Check, with the app running:
 
@@ -338,20 +419,25 @@ If you set `DS9_T3_CLI`, run that path in place of `~/.t3/bin/t3`.
 
 It prints a JSON list, empty when nothing is linked yet.
 
-## 10. The `ds9-subagents` skill
+### 10. The `ds9-subagents` skill
 
-The skill teaches an agent thread when and how to use a sandbox. Link it
-into Claude's skills folder:
+The skill teaches an agent thread when and how to use a sandbox. `ds9 setup`
+copies it from the install into `~/.claude/skills/ds9-subagents`, and
+updates that copy when DS9 has a newer one. From a checkout, you can link it
+instead, so it follows the checkout:
 
 ```fish
 mkdir -p ~/.claude/skills
 ln -s ~/source/ds9/skills/ds9-subagents ~/.claude/skills/ds9-subagents
 ```
 
+`ds9 setup` leaves a link like this alone, and notes it. To use the
+install's copy in its place, run `ds9 setup --replace-skill`.
+
 Check: `ls ~/.claude/skills/ds9-subagents/SKILL.md` finds the file. New
 threads see the skill. A thread that is already open may need a restart.
 
-## 11. Settings
+### 11. Settings
 
 There is no settings file. These environment variables change what DS9
 does, and every one is optional:
@@ -367,10 +453,10 @@ does, and every one is optional:
 
 Check: `env | grep '^DS9_'` shows only the ones you meant to set.
 
-## 12. The hourly sweep
+### 12. The hourly sweep
 
-This step is for the person who owns the laptop (Dylan, on his). An agent
-never runs `ds9 sweep install`.
+This step is for the person who owns the laptop. An agent never runs
+`ds9 sweep install`.
 
 The sweep stops idle laptop sandboxes, removes finished ones after a
 backup, renews a cloud sandbox's time limit while a run is going, and renews
@@ -391,14 +477,11 @@ ds9 sweep install
 ```
 
 It writes `~/Library/LaunchAgents/com.ds9.sweep.plist` and loads the job,
-label `com.ds9.sweep`. The job runs `bin/ds9 sweep` from this checkout every
-hour, with the `PATH` of the shell that installed it and `DS9_HOME` when it
-is set. It reads the Docker token from the keychain. The log is
-`~/.ds9/log/sweep.log`. Run `ds9 sweep install` again after you move the
-checkout or install a new `sbx` or Node.
-
-The Python CLI's hourly job had the same label and the same file. If it is
-still installed, `ds9 sweep install` unloads it and replaces it.
+label `com.ds9.sweep`. The job runs `ds9 sweep` from the install that set it
+up, every hour, with the `PATH` of the shell that installed it and
+`DS9_HOME` when it is set. It reads the Docker token from the keychain. The
+log is `~/.ds9/log/sweep.log`. Run `ds9 sweep install` again after you move
+a checkout or install a new `sbx` or Node.
 
 To see what the sweep would do now, and to remove the job:
 
@@ -413,9 +496,9 @@ Check:
 launchctl print gui/(id -u)/com.ds9.sweep
 ```
 
-It prints the job, with `bin/ds9` and `sweep` under its arguments.
+It prints the job, with `sweep` under its arguments.
 
-## 13. A first run
+### 13. A first run
 
 A command in a throwaway sandbox:
 
@@ -454,6 +537,8 @@ The first build of the kit set takes about 90 seconds. A repeat takes about
 
 ## If something fails
 
+- **Start with `ds9 setup --check`.** It says what is missing and the
+  command that fixes it.
 - **A create fails partway.** It removes what it made. The error says what
   failed, and `Left behind:` names anything it could not remove.
 - **A keychain item is missing.** The Claude and Tailscale errors name the
