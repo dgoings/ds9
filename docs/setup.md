@@ -29,6 +29,9 @@ It checks:
   identity, and `gh`, signed in;
 - that `sbx` is signed in. Run `sbx login` yourself when it asks. DS9 never
   runs it;
+- `sbx`'s network policy for the laptop. `sbx` needs it set once, before any
+  sandbox. DS9 opens or restricts each sandbox on top of it. When it isn't
+  set, setup asks, then runs `sbx policy init balanced`;
 - the GitHub token for sandboxes. Sandboxes push with the `github` secret
   that `sbx` keeps, on the laptop and in the cloud. When one is missing and
   `gh` is signed in, setup asks, then stores the token `gh` holds there. A
@@ -158,15 +161,30 @@ missing. By hand:
 gh auth token | sbx secret set github
 ```
 
+`sbx` needs its network policy for the laptop set once, before any sandbox.
+Without it, `sbx create` fails with `global network policy has not been
+initialized`. DS9 opens or restricts each sandbox on top of this policy, and
+is built and tested with `balanced`. `ds9 setup` sets it when it isn't set.
+By hand:
+
+```fish
+sbx policy init balanced
+```
+
+`sbx policy init --help` explains the three choices. To start over later:
+`sbx policy reset`.
+
 Check:
 
 ```fish
 sbx ls
+sbx policy ls
 gh auth status
 ds9 ls
 ```
 
-`ds9 ls` prints `No sandboxes.` or a table.
+`sbx policy ls` lists `local-policy`. `ds9 ls` prints `No sandboxes.` or a
+table.
 
 ### 4. The Docker token
 

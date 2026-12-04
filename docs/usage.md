@@ -450,7 +450,7 @@ on to the next step. Ctrl-C at any prompt stops setup, with exit code 130. What 
 safe to run again.
 
 The steps: macOS; Node 26; `sbx`; the Docker CLI with `buildx`; the Git
-identity; `gh`, signed in; `sbx` signed in; the GitHub token for sandboxes;
+identity; `gh`, signed in; `sbx` signed in; `sbx`'s network policy; the GitHub token for sandboxes;
 the Docker username and token; `sbx`'s Claude sign-in on the laptop and in
 the cloud (see "The Claude sign-in"); the `ds9-subagents` skill. `--tailnet` adds `tailscale`
 signed in, the tailnet policy and the Tailscale OAuth client. `--t3` adds
@@ -458,6 +458,11 @@ those, the T3 CLI, the T3 app answering, and a note on the Labs setting.
 
 - **`sbx login`, `gh auth login`:** setup says to run them, in another
   terminal. It never runs them.
+- **`sbx`'s network policy** for the laptop is set once, before any
+  sandbox: `sbx create` fails until it is. DS9 opens or restricts each
+  sandbox on top of it. Setup reads `sbx policy ls --format json`. When the
+  policy isn't set, it asks, then runs `sbx policy init balanced`. A listing
+  it can't read is a note. `--check` only reports, and names the command.
 - **The Claude sign-in** is `sbx`'s, on each side. Setup reads only the
   names `sbx [--cloud] secret ls --service anthropic -q` lists. When a side
   has none, it asks, then runs `ds9 claude login` for it (`--cloud` for the
@@ -514,7 +519,9 @@ Flags: `--cloud`, `--name`, `--base` (default `claude`), `--kit`, `--repo`,
 letters or digits>`. A cloud sandbox always has a time limit: `8h` unless you
 say, and `stop` when it runs out. `--repo` and `--upload` are exclusive, and
 `--ref` needs `--repo`. A failed create removes the sandbox it made, and so
-does Ctrl-C (see "Ctrl-C" under `ds9 run`).
+does Ctrl-C (see "Ctrl-C" under `ds9 run`). On the laptop, `sbx create`
+fails until `sbx`'s network policy is set. Then the error keeps `sbx`'s words
+and says to run `ds9 setup`, or `sbx policy init balanced`.
 
 `--upload DIR` and `--repo` each read a project file, `.ds9/sandbox.json`:
 the folder's own, or the repo's. See "The project file".
