@@ -524,9 +524,6 @@
             <h3>Sign in to Docker</h3>
             <p>This opens a browser to sign in to your Docker account.</p>
             <div class="cmdline"><pre>sbx login</pre><button class="copy" type="button">Copy</button></div>
-            <p>Then give <code>sbx</code> your GitHub token, once for the laptop and once for the cloud, so agents can push:</p>
-            <div class="cmdline"><pre>gh auth token | sbx secret set github</pre><button class="copy" type="button">Copy</button></div>
-            <div class="cmdline"><pre>gh auth token | sbx --cloud secret set github</pre><button class="copy" type="button">Copy</button></div>
           </div>
         </li>
         <li>
@@ -541,11 +538,12 @@
             <div class="cmdline"><pre>ds9 setup</pre><button class="copy" type="button">Copy</button></div>
             <p>It checks each part and asks only for what is missing:</p>
             <ul>
-              <li><strong>Your Docker username and a personal access token.</strong> Make the token in your Docker account settings. Cloud sandboxes need it.</li>
+              <li><strong>Your GitHub token for sandboxes.</strong> With <code>gh</code> signed in, setup asks, then gives <code>sbx</code> your GitHub token for the laptop and the cloud, so agents can clone and push.</li>
+              <li><strong>Your Docker username and a personal access token</strong> that can use Docker Sandboxes. Make the token in your Docker account settings. Cloud sandboxes need it.</li>
               <li><strong>A Claude token.</strong> Setup tells you to run <code>claude setup-token</code> in another terminal, then paste what it prints. Agents in sandboxes use it.</li>
               <li><strong>The skill.</strong> It installs <code>ds9-subagents</code> into <code>~/.claude/skills</code>, so Claude Code knows when and how to use a sandbox.</li>
             </ul>
-            <p>Tokens go into your keychain. They are read without echo and never printed. Run <code>ds9 setup</code> again at any time: it says what is in place and what is missing.</p>
+            <p>Tokens go into your keychain. They are read without echo and never printed. Run <code>ds9 setup</code> again at any time: it says what is in place and what is missing, and changes nothing that is already there. <code>ds9 setup --check</code> only reports.</p>
           </div>
         </li>
         <li>
