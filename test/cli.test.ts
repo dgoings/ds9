@@ -16,6 +16,7 @@ import { FakeBackend, FakeCloudApi, FakeRunner } from "./fakes.ts";
 import { createDs9 } from "../src/index.ts";
 import { USAGE } from "../src/cli/output.ts";
 import { encode, render } from "../src/t3/qr.ts";
+import { SIGN_IN_DAYS } from "../src/signin.ts";
 
 // The agent run a fake box hands out. `lines` are what messages() yields; with `hang`, it then waits for the signal.
 class FakeAgentRun {
@@ -1470,7 +1471,10 @@ test("claude store says where the sign-in went, in words", async () => {
   const c = claudeIo();
   assert.equal(await main(["claude", "store"], c.io), 0);
   assert.match(c.out(), /Stored the Claude sign-in ds9-claude in the Docker cloud account/);
-  assert.match(c.out(), /2027-09-29/);
+  // The sign-in lasts SIGN_IN_DAYS from when it was stored, by the real clock.
+  const before = new Date(Date.now() - 60_000), after = new Date(Date.now() + 60_000);
+  const lasts = (at: Date): string => new Date(at.getTime() + SIGN_IN_DAYS * 24 * 3600 * 1000).toISOString().slice(0, 10);
+  assert.match(c.out(), new RegExp(`It lasts until (${lasts(before)}|${lasts(after)}):`));
   assert.match(c.out(), /laptop/);
   assert.equal(c.leaks(), false);
   rmSync(c.home, { recursive: true, force: true });

@@ -1,0 +1,31 @@
+#!/bin/sh
+# Render the Homebrew formula for a release tarball.
+# Usage: scripts/render-formula <version> <tarball> <out-file> [owner/repo]
+# The URL is the tarball's download from the GitHub release v<version> of owner/repo (default dgoings/ds9).
+set -eu
+
+if [ "$#" -lt 3 ] || [ "$#" -gt 4 ]; then
+    echo "usage: scripts/render-formula <version> <tarball> <out-file> [owner/repo]" >&2
+    exit 2
+fi
+version=$1
+tarball=$2
+out=$3
+repo=${4:-dgoings/ds9}
+
+case $version in
+    *[!0-9.]* | .* | *. | *..* | "") echo "render-formula: version must look like 1.2.3, not '$version'" >&2; exit 2 ;;
+esac
+if [ ! -f "$tarball" ]; then
+    echo "render-formula: no tarball at $tarball" >&2
+    exit 2
+fi
+
+root=$(cd "$(dirname "$0")/.." && pwd -P)
+sha=$(shasum -a 256 "$tarball" | awk '{ print $1 }')
+url="https://github.com/$repo/releases/download/v$version/ds9-$version.tar.gz"
+
+mkdir -p "$(dirname "$out")"
+sed -e "s|@URL@|$url|" -e "s|@SHA256@|$sha|" "$root/packaging/ds9.rb.tmpl" > "$out.tmp"
+mv "$out.tmp" "$out"
+echo "$out"
