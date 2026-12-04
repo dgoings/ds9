@@ -45,9 +45,11 @@ What waits for a later plan, and what to know until then:
   "Claude in T3 threads".
 
 - **Allowing a host in the cloud needs `sbx` signed in to the token's Docker
-  account,** or `--restart`. With `sbx`, the rule takes effect at once. With
-  `--restart` the sandbox is stopped and started again (about a minute), which
-  interrupts what is running.
+  account,** or `--restart`. With `--restart` the sandbox is stopped and
+  started again (about a minute), which interrupts what is running. Without
+  it, how long the allow takes depends on the account (see "The network"):
+  at once where `sbx` still manages the cloud rules, and 0.5 to 5 minutes
+  under Docker governance, which `sbx` 0.55 moves every account to.
 - **The cloud's network log can be two minutes old.** A short cloud command
   rarely reports the hosts it was refused; run `ds9 net <box> --cloud` a few
   minutes later.
@@ -889,10 +891,25 @@ ds9 net save ds9-demo
 ```
 
 `ds9 net <box>` lists the hosts the sandbox reached and the hosts it was
-refused, with counts. `net allow` adds hosts to a running sandbox; in the
-cloud it uses `sbx` when that is signed in, and `--restart` takes the restart
-route instead (see "What waits for the next plan"). `net save` writes the hosts
-the sandbox reached into the project file found from the current folder (or
+refused, with counts. `net allow` adds hosts to a running sandbox. On the
+laptop it is `sbx policy allow`, in force at once. In the cloud it needs
+`sbx` signed in, unless you pass `--restart`:
+
+- Under Docker governance (every account `sbx` 0.55 has touched; see "The
+  network"), `sbx` refuses to change a cloud sandbox's rules. DS9 then adds
+  the hosts to the sandbox's own policy in the Docker account and waits
+  until the cloud puts them in force. Nothing is restarted, so a running
+  agent keeps running. That took 0.5 to 5 minutes when measured. After 8
+  minutes DS9 stops waiting and says so: the hosts are saved and will come
+  in force; `--restart` applies them at once. It prints one line when the
+  wait starts. Ctrl-C stops the wait, not the change.
+- On an account `sbx` still manages, `sbx --cloud policy allow` does it, in
+  force at once.
+- `--restart` edits the sandbox's own policy, then stops and starts the
+  sandbox (about a minute). The hosts are in force when it returns. It
+  stops what runs in the sandbox.
+
+`net save` writes the hosts the sandbox reached into the project file found from the current folder (or
 `--dir`), as `--upload` finds it, or into a new `.ds9/sandbox.json` there when
 there is none.
 
@@ -1114,9 +1131,23 @@ sandbox.` From the cloud it first says that a cloud sandbox can push only
 when the Docker cloud account has a GitHub secret. Then the rules are read,
 the sessions packed, `sbx move` run (with a 30 minute limit), the arrival
 found and started, the cloud account's secrets checked on a move to the
-cloud, the sessions checked, the rules put back. Last, the copy
+cloud, the sessions checked, the rules put back (see "Rules after a move"
+below). Last, the copy
 it left is removed, and so are the templates `moved-<name>-<hash>` that
 earlier moves of this sandbox left on that side.
+
+**Rules after a move.** Rules don't travel with `sbx move`: the arrival
+has only its kit's hosts, deny-all, even when it was open. DS9 puts the
+rules it read before the move back. On the laptop that is `sbx policy
+allow`. In the cloud, under Docker governance, `sbx` can't change them, so
+DS9 adds them to the sandbox's own policy in the Docker account and
+restarts the arrival once (about a minute), which puts them in force at
+once. The move already stopped every run, so the restart stops nothing of
+yours. The report says so: `ds9-demo was restarted once in the cloud to
+put its network rules back: under Docker governance a cloud sandbox's rules
+can't be changed and applied at once while it runs. Nothing had started in
+it since the move`. A sandbox that was restricted and arrives open is
+stopped, and the move fails.
 
 **A copy on the far side.** `sbx move` refuses while a sandbox of that name
 is on the far side. DS9 removes it, without a backup, only when it is
@@ -1885,6 +1916,21 @@ The usual way to a tight list is to start open, then restrict:
 DS9 never turns a file from inside a sandbox into network rules. A clone's
 project file is read from GitHub, not from the sandbox.
 
+**Cloud rules and Docker governance.** From `sbx` 0.55 the cloud network
+policy lives in Docker governance. The first cloud command `sbx` runs
+moves the account there, and Docker documents no way back. Then:
+
+- A cloud sandbox's own rules are set when it is made. DS9 makes its cloud
+  sandboxes through the API with their rules, as before.
+- `sbx` refuses every later change to one sandbox's rules. DS9 makes the
+  change in the sandbox's own policy in the Docker account instead. The
+  cloud puts it in force within 0.5 to 5 minutes, or at once on a restart.
+  `ds9 net allow` waits (see `ds9 net`); a move restarts the arrival (see
+  `ds9 move`).
+- `sbx --cloud policy` without `--sandbox` edits the account's rules. Those
+  apply to every cloud sandbox, and to laptop sandboxes too. DS9 never
+  changes them.
+
 **The tailnet is closed through Docker's proxy.** On the laptop that proxy
 would reach the tailnet as the laptop: every device, on every port. So DS9
 adds a deny to every laptop sandbox it makes, open or restricted:
@@ -2125,7 +2171,8 @@ console.log(out.stdout); // aarch64
 
 `createCloud` has no laptop to ask, so it can't read the laptop's Git identity
 (pass `git`), and `box.network.allow` without `{ restart: true }` is refused
-there, because the allow rule would need `sbx`. It also has no move, no sweep
+there, because DS9 can't tell without `sbx` whether the account is under
+Docker governance. It also has no move, no sweep
 and no tailnet layer, and it refuses input to a command (see "Runs"):
 `box.move` fails with `a move runs on a laptop with sbx`, and `ds9.sweep` with
 `a sweep runs on a laptop with sbx`.

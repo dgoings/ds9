@@ -335,7 +335,11 @@ const net: Command = {
       if (name === undefined || hosts.length === 0) throw new UsageError("give a sandbox name and at least one host");
       return async ds9 => {
         const b = await ds9.get(name, w);
-        await b.network.allow(hosts, flag(p.values, "restart") ? { restart: true } : undefined);
+        await b.network.allow(hosts, {
+          ...(flag(p.values, "restart") ? { restart: true } : {}),
+          ...(p.io.signal === undefined ? {} : { signal: p.io.signal }),
+          waiting: text => p.io.stderr(`ds9: ${text}\n`),
+        });
         out(p.io, p.values, { name, allowed: hosts }, hosts.map(h => `Allowed ${h}\n`).join(""));
         warn(p.io, p.values, b.warnings);
         return 0;

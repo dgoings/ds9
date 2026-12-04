@@ -410,8 +410,10 @@ cloudTest("cloud: allow a host on a restricted sandbox while it runs", async () 
     await box.network.allow(["example.org"]);
     assert.equal(await status(box, "https://example.org"), "200");
     assert.equal(await status(box, "https://example.com"), "200", "example.com stopped working after the allow");
-    // sbx took over this sandbox's rules with the allow, so the API refuses to say what they are (HTTP 409, failedPrecondition)
-    // and list() leaves the network blank. What matters is that a restricted sandbox is never listed as open.
+    // Under Docker governance (sbx 0.55) the allow edits the sandbox's own policy through the API and waits until it is in
+    // force, and list() reads the rules as before. On an account sbx still manages, sbx takes the rules over, the API refuses
+    // to say what they are (HTTP 409, failedPrecondition), and list() leaves the network blank. Either way, a restricted
+    // sandbox is never listed as open.
     const listed = await listedNetwork(ds9, box.info.name);
     assert.ok(listed !== "open", "list() shows a restricted sandbox as open after the allow");
   });
