@@ -110,10 +110,10 @@ export function createDs9(options: Ds9Options = {}): Ds9 {
   return { ...ds9, sweep: makeSweeper({ ds9, runner, home, closeTailnet: (names, o) => local.closeTailnet(names, o) }), claude: claudeSignIns(signIn) };
 }
 
-export { Ds9Error } from "./errors.ts";
+export { Ds9Error, NoClaudeToken } from "./errors.ts";
 export type { Ds9, CreateOptions, RunOptions, RunOutcome, GitIdentity, Layer } from "./core.ts";
 export type { Box, BoxTools, MoveOptions, MoveReport, RemoveReport } from "./box.ts";
-export type { ClaudeSignIns, SignInStatus, StoreReport } from "./signin.ts";
+export type { ClaudeSignIns, SignInCheck, SignInStatus, StoreReport } from "./signin.ts";
 export type { AgentRun, AgentOptions, AgentStatus, AgentMessage } from "./agent.ts";
 export type { Proc, ProcState, ProcInfo, OutputPage, Signal, StartOptions } from "./runs.ts";
 export type { BoxInfo, SweepAction, SweepResult, ExecOptions, ExecResult, NetworkEntry, NetworkLog, Network, Where, Project } from "./types.ts";

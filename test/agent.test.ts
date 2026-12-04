@@ -8,7 +8,7 @@ import { agentArgv, getAgent, startAgent, type AgentRun } from "../src/agent.ts"
 import { Box } from "../src/box.ts";
 import { startProc, type Target } from "../src/runs.ts";
 import { spawnDetached, spawnRunner } from "../src/proc.ts";
-import { Ds9Error } from "../src/errors.ts";
+import { Ds9Error, NoClaudeToken } from "../src/errors.ts";
 import type { BoxInfo, ExecResult, Where } from "../src/types.ts";
 import { FakeBackend } from "./fakes.ts";
 
@@ -196,8 +196,8 @@ test("a stopped cloud sandbox is refused with no renewal and no run", async () =
   assert.deepEqual(f.backend.calls, []);
 });
 test("the sign-in check is asked with the side, the token and the sandbox, and its refusal stops the run before anything runs", async () => {
-  const asked: [string, string, { name: string; id: string }][] = [];
-  const claudeSignIn = async (where: string, token: string, box: { name: string; id: string }): Promise<string | undefined> => { asked.push([where, token, box]); return "refused: a stored sign-in"; };
+  const asked: [string, string | undefined, { name: string; id: string }][] = [];
+  const claudeSignIn = async (where: string, token: string | undefined, box: { name: string; id: string }): Promise<string | undefined> => { asked.push([where, token, box]); return "refused: a stored sign-in"; };
   const f = fakeBox("local", {}, { claudeSignIn });
   await assert.rejects(f.box.agent({ prompt: "p", token: "tok-secret" }), (e: Ds9Error) => e.step === "agent" && e.message === "refused: a stored sign-in");
   assert.deepEqual(f.backend.calls, []);
@@ -221,6 +221,41 @@ test("a sign-in check that couldn't tell lets the run go on, with its warning on
   const run = await c.box.agent({ prompt: "p", token: "tok" });
   assert.ok(names(c.backend).includes("spawn"));
   assert.deepEqual(run.warnings, ["couldn't check for a stored Claude sign-in"]);
+});
+// A Claude sign-in sbx stores reaches the sandbox through Docker's proxy, so a run that uses it gets no token at all.
+test("a run the sign-in check gives sbx's sign-in gets no token, needs none, and says it uses sbx's", async () => {
+  const sbx = async (): Promise<{ use: "sbx" }> => ({ use: "sbx" });
+  for (const where of ["local", "cloud"] as const) {
+    const withToken = fakeBox(where, { expiresAt: hoursAway(9) }, { claudeSignIn: sbx });
+    const run = await withToken.box.agent({ prompt: "p", token: "tok-secret" });
+    const spawn = withToken.backend.calls.find(c => c[0] === "spawn")!;
+    assert.equal("env" in (spawn[3] as object), false, where);
+    assert.equal(JSON.stringify(withToken.backend.calls).includes("tok-secret"), false, where);
+    assert.equal(run.signIn, "sbx");
+    const without = fakeBox(where, { expiresAt: hoursAway(9) }, { claudeSignIn: sbx });
+    const bare = await without.box.agent({ prompt: "p" });
+    assert.ok(names(without.backend).includes("spawn"));
+    assert.equal(bare.signIn, "sbx");
+  }
+});
+test("a run with the token says so", async () => {
+  const f = fakeBox("local", {}, { claudeSignIn: async () => undefined });
+  assert.equal((await f.box.agent({ prompt: "p", token: "tok" })).signIn, "token");
+});
+test("a run with no token and no sbx sign-in is refused before anything runs", async () => {
+  const none = async (): Promise<undefined> => undefined;
+  for (const [where, tools] of [["local", {}], ["local", { claudeSignIn: none }], ["cloud", { claudeSignIn: none }]] as const) {
+    const f = fakeBox(where, { expiresAt: hoursAway(9) }, tools);
+    await assert.rejects(f.box.agent({ prompt: "p" }), (e: Ds9Error) => e instanceof NoClaudeToken && e.step === "agent" && e.message.startsWith("no Claude token"));
+    assert.deepEqual(f.backend.calls, [], where);
+  }
+  // The check's own reason stands.
+  const why = async (): Promise<never> => { throw new NoClaudeToken(", and sbx has no stored Claude sign-in on this laptop"); };
+  const f = fakeBox("local", {}, { claudeSignIn: why });
+  await assert.rejects(f.box.agent({ prompt: "p" }), { message: "no Claude token, and sbx has no stored Claude sign-in on this laptop" });
+});
+test("an empty token is still refused", async () => {
+  await assert.rejects(fakeBox("local").box.agent({ prompt: "p", token: "" }), /give a Claude token/);
 });
 test("the run Box.agent starts has the token in its environment only", async () => {
   const f = fakeBox("local");

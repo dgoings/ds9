@@ -548,7 +548,7 @@
             <ul>
               <li><strong>Your GitHub token for sandboxes.</strong> With <code>gh</code> signed in, setup asks, then gives <code>sbx</code> your GitHub token for the laptop and the cloud, so agents can clone and push.</li>
               <li><strong>Your Docker username and a personal access token</strong> that can use Docker Sandboxes. Make the token in your Docker account settings. Cloud sandboxes need it.</li>
-              <li><strong>A Claude token.</strong> Setup tells you to run <code>claude setup-token</code> in another terminal, then paste what it prints. Agents in sandboxes use it.</li>
+              <li><strong>A Claude token.</strong> Setup tells you to run <code>claude setup-token</code> in another terminal, then paste what it prints. Agents in sandboxes use it, or <code>sbx</code>'s stored Claude sign-in when there is one.</li>
               <li><strong>The skill.</strong> It installs <code>ds9-subagents</code> into <code>~/.claude/skills</code>, so Claude Code knows when and how to use a sandbox.</li>
             </ul>
             <p>Tokens go into your keychain. They are read without echo and never printed. Run <code>ds9 setup</code> again at any time: it says what is in place and what is missing, and changes nothing that is already there. <code>ds9 setup --check</code> only reports.</p>
@@ -617,7 +617,7 @@
         </div>
         <div>
           <h3>Agents run on their own and report back</h3>
-          <p><code>ds9 agent</code> starts Claude in the sandbox with your Claude token, given to that one process and stored nowhere else. Read the result later with <code>ds9 agent status</code>, or pick the session up again.</p>
+          <p><code>ds9 agent</code> starts Claude in the sandbox with <code>sbx</code>'s stored Claude sign-in, or your Claude token, given to that one process and stored nowhere else. Read the result later with <code>ds9 agent status</code>, or pick the session up again.</p>
         </div>
         <div>
           <h3>Claude knows the rules</h3>

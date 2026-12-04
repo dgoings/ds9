@@ -127,12 +127,11 @@ The link survives a stop, a start and a move. It expires after 30 days, and the 
 If T3 says the link has expired, start the sandbox and link it again: `ds9 start <box> [--cloud] --json`, then `ds9 link <box> [--cloud] --json`.
 `ds9 rm` unlinks a T3 sandbox from T3 Code.
 
-## The Claude token
+## The Claude sign-in
 
-`ds9 agent` finds the token by itself: from `CLAUDE_CODE_OAUTH_TOKEN`, else from the keychain item `ds9-claude-token`.
-If it says there is no Claude token, stop and tell the user to run `ds9 setup`.
-If it says sbx has a stored Claude sign-in, stop and tell the user. Never run an `sbx` command yourself.
-Never put a token in a command, a flag, a file or the task text. `--secret` is not for the Claude token.
+`ds9 agent` and T3 threads sign in to Claude by themselves. When sbx has a stored Claude sign-in for the sandbox's side, they use it, and need no token: `ds9 agent` then says `this run uses sbx's stored Claude sign-in` (`"signIn":"sbx"` in `--json`). Otherwise `ds9 agent` finds the token: from `CLAUDE_CODE_OAUTH_TOKEN`, else from the keychain item `ds9-claude-token`.
+If it says there is no Claude token, stop and tell the user to run `ds9 setup`. Never run an `sbx` command yourself.
+Never put a token in a command, a flag, a file or the task text. `--secret` is not for the Claude token: DS9 attaches sbx's cloud Claude sign-in by itself.
 
 ## The task text
 
