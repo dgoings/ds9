@@ -17,7 +17,7 @@ import { projectOf, threadsWarning } from "../t3/layer.ts";
 import { T3, t3Cli } from "../t3/t3.ts";
 import { encode, render } from "../t3/qr.ts";
 import { parseDuration } from "../units.ts";
-import { sendThread, startThread, threadModel, threadState, type ThreadRun, type ThreadStartOptions } from "../thread.ts";
+import { sendThread, startThread, THREAD_PROVIDER, threadModel, threadState, type ThreadRun, type ThreadStartOptions } from "../thread.ts";
 import { OLD_CLAUDE_SECRET, type AgentSignIns, type SignInStatus } from "../signin.ts";
 import { AGENT, AGENTS, agentChoice, agentOf, isAgent, loginCommand, unknownAgent, type Agent } from "../agents.ts";
 import { ds9Version } from "./version.ts";
@@ -178,7 +178,7 @@ const create: Command = {
       let url: string | undefined;
       // What a T3 thread names the sandbox by to start a thread there (delegate_task's target). Only in --json, which
       // is where a caller reads them. The environment id is the one the layer's link found. No project: no checkout.
-      let ids: { environmentId?: string; projectId?: string; model?: string } = {};
+      let ids: { environmentId?: string; projectId?: string; provider?: string; model?: string } = {};
       if (t3) {
         try { url = await workerUrl(p.io.runner ?? spawnRunner, name); } catch (e) {
           throw new Ds9Error("t3", `${name} was created, but its T3 address is not known: ${e instanceof Error ? e.message : String(e)}`, { leftBehind: [name] });
@@ -187,8 +187,8 @@ const create: Command = {
           const environmentId = b.t3Environment;
           if (environmentId === undefined) b.warnings.push(`the T3 environment id of ${name} is not known. Run ds9 link ${name} --json to get it`);
           const projectId = await projectOf(b);
-          const model = projectId === undefined ? undefined : await modelFor(b, b.warnings);
-          ids = { ...(environmentId === undefined ? {} : { environmentId }), ...(projectId === undefined ? {} : { projectId }), ...(model === undefined ? {} : { model }) };
+          const thread = projectId === undefined ? {} : await modelFor(b, b.warnings);
+          ids = { ...(environmentId === undefined ? {} : { environmentId }), ...(projectId === undefined ? {} : { projectId }), ...thread };
         }
       }
       out(p.io, p.values, { name, where, agent, ...(network === undefined ? {} : { network }), warnings: b.warnings, ...(url === undefined ? {} : { url }), ...ids },
@@ -301,7 +301,8 @@ const ls: Command = {
   plan: p => {
     if (p.positionals.length > 0) throw new UsageError("ls takes no arguments");
     return async ds9 => {
-      const { boxes, warnings } = await ds9.list();
+      const { boxes: listed, warnings } = await ds9.list();
+      const boxes = listed.map(({ agentKept: _kept, ...b }) => b); // the move's business, not the listing's
       out(p.io, p.values, { boxes, warnings }, boxes.length === 0 ? "No sandboxes.\n" : boxTable(boxes, (p.io.now ?? (() => new Date()))()));
       warn(p.io, p.values, warnings);
       return 0;
@@ -723,12 +724,15 @@ const serve: Command = {
 };
 
 
-// The model a thread in the sandbox runs on unless told otherwise, for a caller's delegate_task, which must name one.
-// One DS9 can't read is a warning, and left out.
-async function modelFor(b: Box, warnings: string[]): Promise<string | undefined> {
-  try { return await threadModel(b); } catch (e) {
+// The provider and model a thread in the sandbox runs on unless told otherwise, for a caller's delegate_task, which must
+// name the model. A model DS9 can't read is a warning, and left out. An agent DS9 doesn't know gives neither.
+async function modelFor(b: Box, warnings: string[]): Promise<{ provider?: string; model?: string }> {
+  const agent = agentOf(b.info);
+  if (agent === undefined) return {}; // threadSignIn already says why
+  const { provider } = THREAD_PROVIDER[agent];
+  try { return { provider, model: await threadModel(b, "Name one in delegate_task, or with ds9 thread --model") }; } catch (e) {
     warnings.push(e instanceof Error ? e.message : String(e));
-    return undefined;
+    return { provider };
   }
 }
 
@@ -761,8 +765,8 @@ const linkCommand: Command = {
       const warnings = [...b.warnings, ...await threadSignIn(ds9, b)];
       // With the environment id, what a T3 thread needs to start a thread in the sandbox. None when it has no checkout.
       const projectId = flag(p.values, "json") ? await projectOf(b) : undefined;
-      const model = projectId === undefined ? undefined : await modelFor(b, warnings);
-      out(p.io, p.values, { ...result, ...(projectId === undefined ? {} : { projectId }), ...(model === undefined ? {} : { model }), ...(warnings.length > 0 ? { warnings } : {}) },
+      const thread = projectId === undefined ? {} : await modelFor(b, warnings);
+      out(p.io, p.values, { ...result, ...(projectId === undefined ? {} : { projectId }), ...thread, ...(warnings.length > 0 ? { warnings } : {}) },
         `Linked ${result.name} to T3 as ${result.environmentId}.\n`);
       warn(p.io, p.values, warnings);
       return 0;

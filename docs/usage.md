@@ -228,6 +228,11 @@ laptop sandbox and in a cloud `--t3` sandbox. The cloud template is built on
 `sbx`'s codex base, so it has the laptop's Codex version, not the cloud
 kit's older one.
 
+`create --t3 --json` and `ds9 link --json` give the `provider` and `model`
+for a `delegate_task` into the sandbox. A `delegate_task` from a real T3
+thread into a Codex sandbox has not been run yet (2026-12-04). `ds9 thread`
+has, on the laptop and in the cloud.
+
 A thread uses the same sign-in as `ds9 agent`: `sbx`'s, for the sandbox's
 agent, on the sandbox's side. The T3 server holds no token. DS9 never
 restarts it to give it one.
@@ -816,9 +821,11 @@ ds9-clone-k3x9q   cloud  codex   running  restricted  3h
 
 AGENT is the agent the sandbox was made for (see `ds9 create`). A sandbox
 made before DS9 recorded one reads `claude`. A sandbox keeps its agent
-across a move (see `ds9 move`). A laptop sandbox that came back from a cloud
-sandbox an older DS9 made shows `shell`: that cloud sandbox kept no agent a
-move carries, so DS9 can't tell which agent it runs. A record
+across a move (see `ds9 move`). `sbx` says `shell` of a laptop sandbox that
+came back from a cloud sandbox an older DS9 made. DS9 then reads its own
+record of the agent, which the move wrote into the sandbox
+(`/home/agent/.ds9/agent`). That read starts a stopped sandbox, as any
+command in it does. One with no such record shows `shell`. A record
 that names an agent this DS9 doesn't know shows that name; in `--json` that
 row has `agentNamed` in place of `agent`, and `ds9 agent` refuses it:
 `DS9 can't tell which agent <box> runs: its record says "<name>"`. A cloud
@@ -1083,10 +1090,17 @@ sandbox DS9 makes records its agent in the cloud's own field (the API's
 ways: to the laptop, and back to the cloud for one that started on the
 laptop. A sandbox `sbx` moves to the cloud has no labels, so DS9 reads its
 agent from that field. A cloud sandbox an older DS9 made has no such field,
-and arrives on the laptop as `shell`. The move still works, and warns:
+and `sbx` gives its arrival on the laptop the agent `shell`. So before such a
+move DS9 writes the agent into the sandbox (`/home/agent/.ds9/agent`), and
+the laptop reads it from there. If it can't be written, nothing is moved.
+A registry-image base (`--base docker.io/…`) also has no such field, and
+moves the same way.
+
+An arrival whose agent still reads otherwise would be refused by `ds9 agent`
+and T3 threads. So the move stops it, keeps the source, and fails:
 
 ```
-sbx records the agent of ds9-demo on the laptop as "shell", not claude: it came from a cloud sandbox an older DS9 made, which kept no agent a move carries. Its files are all there, but ds9 agent and T3 threads refuse it. To run claude on them, make a new sandbox
+ds9: ds9-demo arrived on the laptop with "shell" as its agent, not claude, so ds9 agent and T3 threads would refuse it. The new copy was stopped, and the copy in the cloud was not removed. To try again: check with ds9 ls that the copy in the cloud is still there, then ds9 rm ds9-demo --force --local, and run the move again.
 ```
 
 Codex's sessions are in `/home/agent/.codex`, which is not a volume, so it
@@ -1110,9 +1124,10 @@ on. A sandbox on the laptop has the laptop's GitHub sign-in and `sbx`'s
 laptop sign-ins. A sandbox that arrives in the cloud takes the secrets
 stored in the Docker cloud account (see "The GitHub secret"), and `sbx`'s
 sign-ins for every agent with them: `docker-sbx:anthropic` and
-`docker-sbx:openai`. It doesn't take DS9's old `ds9-claude`, or another
-sign-in `sbx` didn't store (checked on 2026-12-04), so `ds9 agent` runs
-there.
+`docker-sbx:openai`. A Codex sandbox moved to the cloud didn't take DS9's
+old `ds9-claude`, or another sign-in `sbx` didn't store (checked on
+2026-12-04 with the account holding `ds9-claude`). A Claude sandbox's move
+was not checked for that.
 
 With a GitHub secret in the cloud account, a moved sandbox can push. So can
 the backup `ds9 rm --cloud` makes, and the backup before `ds9 move --to
@@ -1563,14 +1578,17 @@ T3: http://ds9-hello-world-k3x9q.tail1234.ts.net
 `environmentId` is the sandbox's link in the laptop's T3, and `projectId` is
 the T3 project of `/home/agent/workspace`. A T3 thread on the laptop starts a
 thread in the sandbox with them: `delegate_task` with `target:
-{environmentId, projectId, model}` (the sandbox's project has no default
-model). It needs them from DS9, because the laptop's
+{environmentId, projectId, providerInstanceId, model}`, where
+`providerInstanceId` is `provider` (the sandbox's project has no default
+model, and a thread with no provider takes the caller's). It needs them from DS9, because the laptop's
 T3 labels a cloud sandbox's link with its `sbx` id, not its name. `model` is
 the one `ds9 thread` would use there: `claude-opus-5-5` in a Claude sandbox,
 and in a Codex one the first model Codex lists in it (see "The agent in T3
-threads"). If DS9 can't read Codex's, `model` is left out with a warning:
-name one. A sandbox with no checkout has no project, so `projectId` and
-`model` are left out. If the create
+threads"). `provider` is T3's for the agent: `claudeAgent` or `codex`. If DS9
+can't read Codex's model, `model` is left out with a warning that says to
+name one in `delegate_task`, or with `ds9 thread --model`. A sandbox with no
+checkout has no project, so `projectId`, `provider` and `model` are left
+out, as they are for an agent DS9 doesn't know. If the create
 can't tell the environment id, it is left out with a warning. The ids are
 only in `--json`. To get both later, for an older sandbox or a lost
 output, run `ds9 link <box> --json`.
@@ -1691,8 +1709,8 @@ ds9 link ds9-hello-world-k3x9q --cloud
 Links a T3 sandbox to the laptop's T3 Code again. That is also how a link
 is renewed: a new link expires 30 days on. It warns when the sandbox's T3
 threads have no sign-in for its agent (`"warnings"` in `--json`; see "The
-agent in T3 threads"). With `--json` it also gives `projectId` and `model`,
-as `create --t3 --json` does. The sandbox must be running, and made with `--t3`:
+agent in T3 threads"). With `--json` it also gives `projectId`, `provider`
+and `model`, as `create --t3 --json` does. The sandbox must be running, and made with `--t3`:
 
 ```
 Linked ds9-hello-world-k3x9q to T3 as <environmentId>.

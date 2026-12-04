@@ -94,6 +94,7 @@ class FakeDs9 {
   status: BoxInfo["status"] = "running";
   // The agent the sandbox get finds was made for. Undefined: an older record, which reads claude.
   boxAgent: BoxInfo["agent"] = undefined;
+  boxAgentNamed: string | undefined = undefined; // what the record names in place of an agent DS9 knows
   runOutcome: RunOutcome = { exitCode: 0, stdout: "", stderr: "", box: "ds9-x", kept: false, blocked: [], warnings: [] };
   execResult: ExecResult = { exitCode: 0, stdout: "", stderr: "" };
   execResults: ExecResult[] = [];
@@ -164,7 +165,7 @@ class FakeDs9 {
   get = async (name: string, where?: Where): Promise<Box> => {
     if (this.fail) throw this.fail;
     this.got.push([name, where]);
-    return this.box({ name, where: where ?? "local", id: "1", status: this.status, ...(this.boxAgent === undefined ? {} : { agent: this.boxAgent }) });
+    return this.box({ name, where: where ?? "local", id: "1", status: this.status, ...(this.boxAgent === undefined ? {} : { agent: this.boxAgent }), ...(this.boxAgentNamed === undefined ? {} : { agentNamed: this.boxAgentNamed }) });
   };
   list = async () => this.listed;
   built: BuildOptions[] = [];
@@ -316,13 +317,15 @@ test("ls ages in minutes and days, says when there is nothing, and --json has bo
   assert.match(t.out, /ds9-b .* 2d\n$/);
 });
 test("ls --json gives each sandbox's agent, and one with no record reads claude in the table", async () => {
-  t.ds9.listed = { boxes: [{ name: "ds9-a", where: "local", id: "1", status: "running" }, { name: "ds9-b", where: "cloud", id: "2", status: "running", agent: "codex" }], warnings: [] };
+  t.ds9.listed = { boxes: [{ name: "ds9-a", where: "local", id: "1", status: "running" }, { name: "ds9-b", where: "cloud", id: "2", status: "running", agent: "codex", agentKept: false }], warnings: [] };
   await main(["ls"], t);
   assert.match(t.out, /^ds9-a {2}local {2}claude /m);
   assert.match(t.out, /^ds9-b {2}cloud {2}codex /m);
   t.out = "";
   await main(["ls", "--json"], t);
   assert.deepEqual(JSON.parse(t.out).boxes.map((b: BoxInfo) => b.agent), [undefined, "codex"]);
+  // Whether the cloud keeps the agent itself is the move's business, not the listing's.
+  assert.equal(JSON.parse(t.out).boxes[1].agentKept, undefined);
 });
 // ---- --agent: every command that makes a sandbox needs one, and there is no default.
 for (const argv of [["create"], ["run", "--", "true"], ["kit", "build", "--push"]])
@@ -1265,7 +1268,7 @@ test("create --t3 --json gives the T3 environment id from the layer's link, and 
   t.ds9.t3Environment = "env-1";
   t.ds9.files.set("/home/agent/.ds9/t3.json", JSON.stringify({ projectId: PROJECT }) + "\n");
   assert.equal(await main(["create", "--agent", "claude", "--cloud", "--name", "ds9-a", "--t3", "--json"], t), 0);
-  assert.deepEqual(JSON.parse(t.out), { name: "ds9-a", where: "cloud", agent: "claude", network: "open", warnings: [], url: URL_A, environmentId: "env-1", projectId: PROJECT, model: "claude-opus-5-5" });
+  assert.deepEqual(JSON.parse(t.out), { name: "ds9-a", where: "cloud", agent: "claude", network: "open", warnings: [], url: URL_A, environmentId: "env-1", projectId: PROJECT, provider: "claudeAgent", model: "claude-opus-5-5" });
   // The layer's link already found the id: no second list.
   assert.equal(runner.calls.some(c => c.argv[1] === "environment"), false);
 });
@@ -1278,10 +1281,10 @@ test("create --t3 --json of a Codex sandbox gives the model Codex lists first th
   t.ds9.execResults = [jsonOut({ models: [{ slug: "gpt-6.1-sol", priority: 5, visibility: "list" }, { slug: "gpt-6.2-sol", priority: 1, visibility: "list" }] })];
   assert.equal(await main(["create", "--agent", "codex", "--name", "ds9-a", "--t3", "--json"], t), 0);
   const o = JSON.parse(t.out);
-  assert.deepEqual([o.agent, o.projectId, o.model], ["codex", PROJECT, "gpt-6.2-sol"]);
+  assert.deepEqual([o.agent, o.projectId, o.provider, o.model], ["codex", PROJECT, "codex", "gpt-6.2-sol"]);
   assert.deepEqual(t.ds9.execed[0]![0], ["codex", "debug", "models"]);
 
-  // A catalog that can't be read leaves the model out, and says to name one.
+  // A catalog that can't be read leaves the model out, and says where to name one: create has no --model.
   t3Io();
   t.out = "";
   t.ds9.t3Environment = "env-1";
@@ -1290,7 +1293,8 @@ test("create --t3 --json of a Codex sandbox gives the model Codex lists first th
   assert.equal(await main(["create", "--agent", "codex", "--name", "ds9-a", "--t3", "--json"], t), 0);
   const p2 = JSON.parse(t.out);
   assert.equal("model" in p2, false);
-  assert.match(p2.warnings[0], /couldn't tell which model Codex runs in ds9-a/);
+  assert.equal(p2.provider, "codex");
+  assert.match(p2.warnings[0], /couldn't tell which model Codex runs in ds9-a \(.*\)\. Name one in delegate_task, or with ds9 thread --model$/);
 });
 test("create --t3 --json warns when the environment id is missing, and still gives the project id", async () => {
   t3Io();
@@ -1358,7 +1362,26 @@ test("link --json gives the project id too, so a caller can find both ids after 
   t.ds9.execResults = [OK, MINT];
   t.ds9.files.set("/home/agent/.ds9/t3.json", JSON.stringify({ projectId: PROJECT }) + "\n");
   assert.equal(await main(["link", "ds9-a", "--cloud", "--json"], t), 0, t.err + t.out);
-  assert.deepEqual(JSON.parse(t.out), { name: "ds9-a", url: URL_A, environmentId: "env-1", projectId: PROJECT, model: "claude-opus-5-5" });
+  assert.deepEqual(JSON.parse(t.out), { name: "ds9-a", url: URL_A, environmentId: "env-1", projectId: PROJECT, provider: "claudeAgent", model: "claude-opus-5-5" });
+});
+test("link --json of a Codex sandbox gives Codex's provider and the model Codex lists first there", async () => {
+  t3Io();
+  t.ds9.boxAgent = "codex";
+  t.ds9.execResults = [OK, MINT, jsonOut({ models: [{ slug: "gpt-6.2-sol", priority: 1, visibility: "list" }] })];
+  t.ds9.files.set("/home/agent/.ds9/t3.json", JSON.stringify({ projectId: PROJECT }) + "\n");
+  assert.equal(await main(["link", "ds9-a", "--cloud", "--json"], t), 0, t.err + t.out);
+  assert.deepEqual(JSON.parse(t.out), { name: "ds9-a", url: URL_A, environmentId: "env-1", projectId: PROJECT, provider: "codex", model: "gpt-6.2-sol" });
+});
+test("link --json of a sandbox whose agent DS9 doesn't know gives no model, and says why once", async () => {
+  t3Io();
+  t.ds9.boxAgentNamed = "shell";
+  t.ds9.signIns = signIns();
+  t.ds9.execResults = [OK, MINT];
+  t.ds9.files.set("/home/agent/.ds9/t3.json", JSON.stringify({ projectId: PROJECT }) + "\n");
+  assert.equal(await main(["link", "ds9-a", "--cloud", "--json"], t), 0, t.err + t.out);
+  const o = JSON.parse(t.out);
+  assert.equal("model" in o || "provider" in o, false);
+  assert.equal(o.warnings.filter((w: string) => w.includes("DS9 can't tell which agent ds9-a runs")).length, 1);
 });
 // T3 threads use sbx's sign-in: link and pair warn when the sandbox's threads have none, and change nothing.
 test("link and pair warn when the threads have no Claude sign-in, and start no server", async () => {

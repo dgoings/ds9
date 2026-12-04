@@ -66,5 +66,10 @@ test("create sends the agent's kit inline with the agent, and list reads the age
   // No agent given: none sent, as before.
   await api.create({ ...base, kit: "claude" });
   assert.equal("agent" in sent[2]!, false);
+  // A registry image goes without a kit, and so without the agent: the cloud would record one the image may not have,
+  // and a move would carry it. Only kit-inline and template creates were checked live (docs/spikes.md, "Codex 2").
+  await api.create({ ...base, imageRef: "docker.io/acme/base:1", agent: "codex" });
+  assert.equal(sent[3]!.imageRef, "docker.io/acme/base:1");
+  assert.equal("agent" in sent[3]!, false);
   assert.deepEqual((await api.list()).map(s => [s.displayName, s.agent]), [["ds9-a", "codex"], ["ds9-b", undefined]]);
 });

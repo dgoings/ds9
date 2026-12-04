@@ -540,24 +540,66 @@ test("a move to the cloud doesn't warn about the account's Claude sign-ins that 
   assert.deepEqual(moved.report.warnings, []);
   assert.equal(order.includes("cloud.secrets"), false);
 });
-// The arrival is the source's agent: sbx carries the agent the cloud recorded. A cloud sandbox an older DS9 made recorded
-// none, and comes back to the laptop as "shell", which DS9 can't run an agent in: the move stands, and says so.
-test("a move whose arrival has no agent DS9 knows warns, and stands", async () => {
+// The arrival is the source's agent: sbx carries the agent the cloud keeps for a sandbox, and DS9's own record of it,
+// written in before the move, stands in where the cloud keeps none. An arrival that reads another agent all the same
+// would be refused by ds9 agent and T3 threads, so the move stops before it removes the source.
+test("a move whose arrival reads another agent than its source stops it, and keeps the source", async () => {
   arrivesWith = { agentNamed: "shell" };
-  const { info, report } = await setUp("cloud").move({ to: "local" });
-  assert.equal(info.agentNamed, "shell");
-  assert.deepEqual(report.warnings, [
-    `sbx records the agent of ds9-a on the laptop as "shell", not claude: it came from a cloud sandbox an older DS9 made, which kept no agent a move carries. Its files are all there, but ds9 agent and T3 threads refuse it. To run claude on them, make a new sandbox`,
-  ]);
-  assert.ok(order.includes("cloud.remove"));
+  await assert.rejects(setUp("cloud").move({ to: "local" }), (e: Ds9Error) => {
+    assert.equal(e.message, `ds9-a arrived on the laptop with "shell" as its agent, not claude, so ds9 agent and T3 threads would refuse it. The new copy was stopped, and the copy in the cloud was not removed. To try again: check with ds9 ls that the copy in the cloud is still there, then ds9 rm ds9-a --force --local, and run the move again.`);
+    assert.deepEqual(e.leftBehind, both);
+    return true;
+  });
+  assert.equal(order.includes("cloud.remove"), false);
+  assert.ok(order.includes("local.stop"));
+
+  // The other way, the same: the cloud's record is sbx's, and no older DS9 is to blame.
+  fresh();
+  arrivesWith = { agent: "claude" };
+  const codex = setUp("local");
+  codex.box.info.agent = "codex";
+  await assert.rejects(codex.move({ to: "cloud" }), (e: Ds9Error) =>
+    e.message.startsWith(`ds9-a arrived in the cloud with "claude" as its agent, not codex, so ds9 agent and T3 threads would refuse it. The new copy was stopped, and the copy on the laptop was not removed.`));
+  assert.equal(order.includes("local.remove"), false);
 
   fresh();
   arrivesWith = { agent: "codex" };
-  const codex = setUp("cloud");
-  codex.box.info.agent = "codex";
-  const same = await codex.move({ to: "local" });
+  const back = setUp("cloud");
+  back.box.info.agent = "codex";
+  const same = await back.move({ to: "local" });
   assert.deepEqual(same.report.warnings, []);
   assert.equal(same.info.agent, "codex");
+});
+// A cloud sandbox an older DS9 made has no agent the cloud keeps, and sbx gives its arrival "shell". DS9 writes its own
+// record of the agent into it before the move, and the laptop's listing reads that (test/local.test.ts).
+test("a cloud sandbox the cloud keeps no agent for gets DS9's record of it before the move", async () => {
+  arrivesWith = { agent: "codex" };
+  const old = setUp("cloud");
+  old.box.info.agent = "codex";
+  old.box.info.agentKept = false;
+  const { report } = await old.move({ to: "local" });
+  assert.deepEqual(report.warnings, []);
+  const wrote = cloud.calls.find(c => c[0] === "exec")!;
+  assert.deepEqual(wrote.slice(1, 3), ["ds9-a", ["sh", "-c", 'mkdir -p "$(dirname "$1")" && printf "%s\\n" "$2" > "$1"', "sh", "/home/agent/.ds9/agent", "codex"]]);
+  assert.ok(order.indexOf("cloud.exec") < order.indexOf("sbx move"));
+
+  // One the cloud keeps an agent for gets none: sbx carries it.
+  fresh();
+  arrivesWith = { agent: "codex" };
+  const kept = setUp("cloud");
+  kept.box.info.agent = "codex";
+  await kept.move({ to: "local" });
+  assert.equal(cloud.calls.some(c => c[0] === "exec"), false);
+});
+test("a record of the agent that can't be written stops the move before anything is removed", async () => {
+  local.boxes.push({ ...info("local", "stopped", EARLIER) }); // an older copy an earlier move left on the laptop
+  cloud.execAnswers = [{ exitCode: 1, stdout: "", stderr: "Read-only file system" }];
+  const old = setUp("cloud");
+  old.box.info.agentKept = false;
+  await assert.rejects(old.move({ to: "local" }), (e: Ds9Error) =>
+    e.message === "couldn't write DS9's record of ds9-a's agent (claude) into it (Read-only file system), so nothing was moved");
+  assert.equal(order.includes("sbx move"), false);
+  assert.equal(order.some(o => o.endsWith(".remove")), false);
 });
 test("a cloud that can't name its secrets gives no warning, and a move to the laptop never asks", async () => {
   assert.equal(cloud.secretNames, undefined);

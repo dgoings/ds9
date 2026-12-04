@@ -77,9 +77,9 @@ function run(data: Row, exitCode: number, sub: string): ThreadRun {
 
 // The model Codex runs in the sandbox when given none: the first one its catalog lists (`codex debug models`, lowest
 // priority among the listed ones), which is what Codex picks (docs/spikes.md, "Codex 2: T3 threads").
-async function codexModel(box: Box): Promise<string> {
+async function codexModel(box: Box, hint: string): Promise<string> {
   const name = box.info.name;
-  const fail = (why: string): Ds9Error => new Ds9Error("thread", `DS9 couldn't tell which model Codex runs in ${name} (${why}). Give one with --model`);
+  const fail = (why: string): Ds9Error => new Ds9Error("thread", `DS9 couldn't tell which model Codex runs in ${name} (${why}). ${hint}`);
   let r: Awaited<ReturnType<Box["exec"]>>;
   try { r = await box.exec(["codex", "debug", "models"], { timeoutMs: CATALOG_MS }); } catch (e) { throw fail(e instanceof Error ? e.message : String(e)); }
   if (r.exitCode !== 0) throw fail(`codex debug models exited ${r.exitCode}: ${(r.stderr.trim() || r.stdout.trim()).slice(-300)}`);
@@ -93,11 +93,12 @@ async function codexModel(box: Box): Promise<string> {
   return slug;
 }
 
-// The model a thread in the sandbox runs on when none is given: Claude's default, or the one Codex picks there.
-export async function threadModel(box: Box): Promise<string> {
+// The model a thread in the sandbox runs on when none is given: Claude's default, or the one Codex picks there. `hint`
+// ends the error when Codex's can't be read: where the caller can name one.
+export async function threadModel(box: Box, hint = "Give one with --model"): Promise<string> {
   const agent = agentOf(box.info);
   if (agent === undefined) throw new Ds9Error("thread", unknownAgent(box.info));
-  return agent === "codex" ? codexModel(box) : THREAD_MODEL;
+  return agent === "codex" ? codexModel(box, hint) : THREAD_MODEL;
 }
 
 // Starts a thread in the sandbox's project, on the sandbox's agent, and returns its id. With wait, the reply too.

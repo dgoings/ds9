@@ -4593,11 +4593,16 @@ labels and the image were printed.
   bundled kit inline, as `kits.launch` sends it, plus `agent`) was accepted
   and ran. `core.agent` read `codex`. `ds9 agent` ran Codex in it. Moved to the laptop, `sbx ls --json` said `codex`, and
   the move template's flavor was `codex-docker`.
-- **Decision.** A cloud create sends the agent that way, beside the
-  `ds9-agent` label. The cloud listing reads the label, else `core.agent`.
-  On the laptop, `shell` is now an agent DS9 doesn't know: it can only come
-  from a cloud sandbox an older DS9 made. A move whose arrival reads another
-  agent than its source warns.
+- **Decision.** A cloud create with a kit inline sends the agent that way,
+  beside the `ds9-agent` label (not a registry-image create, which has no
+  kit, and was not tried). The cloud listing reads the label, else
+  `core.agent`. For a cloud sandbox with no `core.agent` (an older DS9's, or
+  a registry image), a move to the laptop first writes DS9's own record of
+  the agent into it, `/home/agent/.ds9/agent`; the laptop listing reads it
+  when `sbx` says `shell`, and the cloud listing does for a running one. A
+  record that can't be written stops the move before anything is removed. A
+  move whose arrival still reads another agent than its source stops the
+  arrival and keeps the source.
 - **Sign-ins on arrival.** The account holds `ds9-claude` as well as
   `docker-sbx:anthropic` and `docker-sbx:openai`. The live Codex moves check
   that the cloud arrival has no Claude sign-in `sbx` didn't store attached
@@ -4616,8 +4621,12 @@ labels and the image were printed.
 - **A cloud `--t3` Codex sandbox** (`ds9 create --agent codex --cloud --t3`,
   82 s, first build): the kit set is built on `sbx`'s codex base, so the
   template has Codex 0.174, like the laptop, not the cloud kit's 0.165. Its
-  template: `images/tmpl_001m91bqmb5exqrztqden7ccxkr`. DS9 starts the T3
-  server there itself, as for Claude, so the kit's start hook is not used.
+  template: `images/tmpl_001m91bqmb5exqrztqden7ccxkr`. In the cloud DS9
+  starts the T3 server itself, as for Claude: a sandbox from a template runs
+  no kit command. On the laptop the kit's start hook starts it, and it did
+  on the codex base. The hook passes `ANTHROPIC_API_KEY` and no OpenAI
+  variable; the laptop Codex thread ran with that list, so Codex needs none
+  there.
 - **Threads.** On the laptop and in the cloud, `--provider codex --model
   gpt-6.2-sol --option reasoningEffort=low` replied, and a `t3 thread send`
   follow-up kept the context (the word from the first turn).

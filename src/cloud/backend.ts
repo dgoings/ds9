@@ -3,7 +3,7 @@ import { mergeEntries } from "../netlog.ts";
 import { timed } from "../timing.ts";
 import type { AllowOptions, Backend, BoxInfo, CreateSpec, ExecOptions, ExecResult, Network, NetworkLog, Rules, SpawnOptions } from "../types.ts";
 import type { CloudApi, CloudCreate, CloudSandbox, CloudSecret } from "./api.ts";
-import { AGENT, isAgent } from "../agents.ts";
+import { AGENT, AGENT_RECORD, isAgent, recordedAgent, SHELL } from "../agents.ts";
 
 // The label that records a cloud sandbox's agent, beside ds9: "1" (docs/superpowers/specs/2026-12-04-ds9-codex-design.md).
 export const AGENT_LABEL = "ds9-agent";
@@ -171,6 +171,13 @@ export class CloudBackend implements Backend {
       if (named === undefined) box.agent = "claude";
       else if (isAgent(named)) box.agent = named;
       else box.agentNamed = named;
+      if (s.agent === undefined) box.agentKept = false;
+      // "shell": it went to the laptop from a cloud sandbox that kept no agent, and came back. DS9's own record of it
+      // is read in a running one; a stopped one isn't started for it.
+      if (box.agentNamed === SHELL && box.status === "running") {
+        const agent = await this.api.run(s.id, ["cat", AGENT_RECORD], { timeoutMs: 30_000 }).then(recordedAgent, () => undefined);
+        if (agent !== undefined) { box.agent = agent; delete box.agentNamed; }
+      }
       if (s.createdAt !== undefined) box.createdAt = s.createdAt;
       if (s.expiresAt !== undefined) box.expiresAt = s.expiresAt;
       if (box.status === "running") {

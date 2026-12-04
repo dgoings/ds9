@@ -173,3 +173,10 @@ test("a Codex sandbox without T3 says how to make one for Codex", async () => {
   const b = fakeBox([{ exitCode: 127, stdout: "", stderr: "sh: t3: not found" }], { agent: "codex" });
   await assert.rejects(startThread(b, { prompt: "p", model: "gpt-6.2-sol" }), /Make one with ds9 create --agent codex --t3/);
 });
+// With no --model the catalog is read first (about 840 KB, under a second): the thread start that finds no T3 needs the
+// model. The no-T3 message still comes, not one about the model.
+test("a Codex sandbox without T3, given no model, reads the catalog and then says how to make one", async () => {
+  const b = fakeBox([CATALOG, { exitCode: 127, stdout: "", stderr: "sh: t3: not found" }], { agent: "codex" });
+  await assert.rejects(startThread(b, { prompt: "p" }), /ds9-a has no T3 server\. Make one with ds9 create --agent codex --t3/);
+  assert.deepEqual(b.execed.map(([argv]) => argv.slice(0, 3)), [["codex", "debug", "models"], ["t3", "thread", "start"]]);
+});

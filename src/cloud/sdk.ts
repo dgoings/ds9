@@ -84,12 +84,14 @@ export const claudeKit = (): KitInput => bundledKit("claude");
 // A cloud template ("images/tmpl_…") gets the agent's bundled kit inline (withKit, else claude's), since an image alone
 // has no kit applied and no credential handling for the agent (docs/spikes.md, S3). It gets no size either: the API
 // refuses cpus with a template, which carries its own shape (plan 2026-12-02-ds9-cloud-kits, Task 1 L4).
+// A registry image (imageRef) goes with no kit, and so with no agent: the cloud would record one the image may not run.
 export function createInput(input: CloudCreate): ClientCreateOptions {
-  const opts = { ...launchOptions(input), ...(input.agent === undefined ? {} : { agent: input.agent }) };
-  if (input.kit !== undefined) return { ...opts, kits: [bundledKit(input.kit)] };
+  const opts = launchOptions(input);
+  const agent = input.agent === undefined ? {} : { agent: input.agent }; // only with a kit inline
+  if (input.kit !== undefined) return { ...opts, ...agent, kits: [bundledKit(input.kit)] };
   if (input.image !== undefined) {
     const { resources: _resources, ...rest } = opts;
-    return { ...rest, image: input.image, kits: [bundledKit(input.withKit ?? "claude")] };
+    return { ...rest, ...agent, image: input.image, kits: [bundledKit(input.withKit ?? "claude")] };
   }
   return { ...opts, ...(input.imageRef === undefined ? {} : { imageRef: input.imageRef }) };
 }

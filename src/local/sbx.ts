@@ -1,5 +1,5 @@
 import { Ds9Error } from "../errors.ts";
-import { isAgent } from "../agents.ts";
+import { AGENT_RECORD, isAgent, recordedAgent, SHELL } from "../agents.ts";
 import { check, spawnDetached, type Detacher, type RunResult, type Runner } from "../proc.ts";
 import { mergeEntries } from "../netlog.ts";
 import { timed } from "../timing.ts";
@@ -15,8 +15,8 @@ const MINUTE = 60_000;
 interface SbxRow { name: string; id: string; status: string; created_at?: string; last_used_at?: string; agent?: string }
 
 // What sbx's agent says. None reads claude: every laptop sandbox DS9 made before it recorded the agent ran Claude. Any
-// other is one DS9 doesn't know, "shell" too: it came back from a cloud sandbox that recorded no agent, which an older
-// DS9 made, and that may have run either agent.
+// other is one DS9 doesn't know, "shell" too: it came back from a cloud sandbox that kept no agent, which an older DS9
+// made. The listing then reads DS9's own record of it (AGENT_RECORD), which a move writes in.
 function agentFields(agent: string | undefined): Pick<BoxInfo, "agent" | "agentNamed"> {
   if (isAgent(agent)) return { agent };
   if (agent === undefined || agent === "") return { agent: "claude" };
@@ -181,8 +181,12 @@ export class SbxBackend implements Backend {
         try { rules = (JSON.parse(p.stdout) as { rules?: PolicyRule[] }).rules ?? []; } catch { rules = undefined; }
       }
     }
-    return rows.map((r): BoxInfo => {
+    return Promise.all(rows.map(async (r): Promise<BoxInfo> => {
       const box: BoxInfo = { name: r.name, where: "local", id: r.id, status: status(r.status), ...agentFields(r.agent) };
+      if (box.agentNamed === SHELL) {
+        const agent = await this.exec(r.name, ["cat", AGENT_RECORD]).then(recordedAgent, () => undefined);
+        if (agent !== undefined) { box.agent = agent; delete box.agentNamed; }
+      }
       if (r.created_at !== undefined) box.createdAt = r.created_at;
       if (r.last_used_at !== undefined) box.lastUsedAt = r.last_used_at;
       if (rules !== undefined) {
@@ -190,7 +194,7 @@ export class SbxBackend implements Backend {
         box.network = (open ? "open" : "restricted") satisfies Network;
       }
       return box;
-    });
+    }));
   }
 
   async exec(name: string, argv: string[], opts: ExecOptions = {}): Promise<ExecResult> {

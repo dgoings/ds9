@@ -656,6 +656,24 @@ test("list reads the agent of a sandbox with no label from the cloud's record of
   assert.deepEqual((await backend.list()).map(b => [b.name, b.agent, b.agentNamed]),
     [["ds9-a", "codex", undefined], ["ds9-b", "claude", undefined], ["ds9-c", undefined, "shell"], ["ds9-d", "codex", undefined]]);
 });
+// One that went to the laptop as "shell" and came back carries DS9's own record of the agent. A running one's is read;
+// a stopped one isn't started for it.
+test("list reads DS9's own record of the agent in a running sandbox the cloud records as shell", async () => {
+  api.sandboxes = [{ ...sb("ds9-c", "running"), agent: "shell" }];
+  api.runAnswer = { stdout: "codex\n" };
+  assert.deepEqual((await backend.list()).map(b => [b.name, b.agent, b.agentNamed]), [["ds9-c", "codex", undefined]]);
+  assert.deepEqual(api.calls.find(c => c[0] === "run")!.slice(1, 3), ["sandboxes/ds9-c", ["cat", "/home/agent/.ds9/agent"]]);
+  api.calls.length = 0;
+  api.sandboxes = [{ ...sb("ds9-c", "stopped"), agent: "shell" }];
+  assert.deepEqual((await backend.list()).map(b => [b.name, b.agent, b.agentNamed]), [["ds9-c", undefined, "shell"]]);
+  assert.equal(api.calls.some(c => c[0] === "run"), false);
+});
+// A cloud sandbox the cloud keeps no agent for (an older DS9 made it) is marked, so a move to the laptop carries DS9's
+// own record of it.
+test("list marks a sandbox the cloud keeps no agent for", async () => {
+  api.sandboxes = [{ ...sb("ds9-a", "running"), labels: { ds9: "1", "ds9-agent": "codex" } }, { ...sb("ds9-b", "running"), agent: "codex", labels: { ds9: "1", "ds9-agent": "codex" } }];
+  assert.deepEqual((await backend.list()).map(b => [b.name, b.agent, b.agentKept]), [["ds9-a", "codex", false], ["ds9-b", "codex", undefined]]);
+});
 test("a create from a cloud template sends the codex kit inline for a codex sandbox", () => {
   const base: CloudCreate = { displayName: "ds9-a", cpus: 2, memoryMib: 4096, timeoutMs: 1000, onTimeout: "stop", arch: "arm64", secretIds: [], labels: {}, withKit: "codex" };
   const sent = createInput({ ...base, image: "images/tmpl_x" }) as Record<string, unknown>;

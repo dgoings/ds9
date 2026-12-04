@@ -305,6 +305,15 @@ test("list reads each sandbox's agent from sbx: none as claude, and shell or ano
   assert.deepEqual((await backend.list()).map(b => [b.name, b.agent, b.agentNamed]),
     [["ds9-a", "codex", undefined], ["ds9-b", "claude", undefined], ["ds9-c", undefined, "shell"], ["ds9-d", "claude", undefined], ["ds9-e", undefined, "gemini"]]);
 });
+// One that came back as "shell" from a cloud sandbox the cloud kept no agent for carries DS9's own record of it,
+// written in before the move. The listing reads it, and only for "shell". The read starts a stopped sandbox, as any exec.
+test("list reads DS9's own record of the agent in a sandbox sbx calls shell", async () => {
+  setup([[["sbx", "ls"], { stdout: '[{"name":"ds9-c","id":"3","status":"stopped","agent":"shell"},{"name":"ds9-f","id":"6","status":"stopped","agent":"shell"},{"name":"ds9-a","id":"1","status":"stopped","agent":"codex"}]' }],
+    [["sbx", "exec", "ds9-c"], { stdout: "codex\n" }], [["sbx", "exec", "ds9-f"], { code: 1, stderr: "cat: /home/agent/.ds9/agent: No such file or directory" }]]);
+  assert.deepEqual((await backend.list()).map(b => [b.name, b.agent, b.agentNamed]),
+    [["ds9-c", "codex", undefined], ["ds9-f", undefined, "shell"], ["ds9-a", "codex", undefined]]);
+  assert.deepEqual(argvs(fake).filter(a => a.startsWith("sbx exec")), ["sbx exec ds9-c -- cat /home/agent/.ds9/agent", "sbx exec ds9-f -- cat /home/agent/.ds9/agent"]);
+});
 test("create gives the agent sbx recorded for the sandbox, read back after the create", async () => {
   const runner = new FakeRunner([[["sbx", "ls", "--json"], { stdout: '[{"name":"ds9-a","id":"1","status":"running","agent":"codex"}]' }]]);
   const box = await new SbxBackend(runner.run).create(spec({ agent: "codex", base: "codex" }));
