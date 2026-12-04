@@ -1,8 +1,9 @@
 import { Ds9Error } from "./errors.ts";
 import { getProc, listProcs, startProc, type Proc, type Target } from "./runs.ts";
 
+// token: the Claude token. Left out, the run needs a Claude sign-in sbx stores (see SignInCheck).
 export interface AgentOptions {
-  prompt: string; token: string;
+  prompt: string; token?: string;
   model?: string;
   effort?: string; resume?: string; permissionMode?: string;
   cwd?: string; label?: string;
@@ -81,6 +82,8 @@ function read(lines: string[]): Facts {
 export class AgentRun {
   readonly proc: Proc;
   readonly warnings: string[];
+  // The Claude sign-in the run uses: sbx's stored one, or the token. Known for a run this Box.agent started.
+  signIn?: "sbx" | "token";
   private target: Target;
 
   constructor(target: Target, proc: Proc, warnings: string[] = []) {
@@ -173,7 +176,7 @@ export async function startAgent(target: Target, o: AgentOptions): Promise<Agent
     kind: "agent",
     ...(o.label === undefined ? {} : { label: o.label }),
     ...(o.cwd === undefined ? {} : { cwd: o.cwd }),
-    env: { CLAUDE_CODE_OAUTH_TOKEN: o.token },
+    ...(o.token === undefined ? {} : { env: { CLAUDE_CODE_OAUTH_TOKEN: o.token } }),
   });
   return new AgentRun(target, proc);
 }

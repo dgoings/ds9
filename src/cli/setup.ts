@@ -330,6 +330,17 @@ function plan(deps: SetupDeps, opts: SetupOptions, interactive: boolean): Step[]
       check: async () => {
         if (set("CLAUDE_CODE_OAUTH_TOKEN")) return { state: "ok", detail: "from CLAUDE_CODE_OAUTH_TOKEN" };
         if (await hasItem(runner, CLAUDE_ITEM)) return { state: "ok", detail: `in the keychain (${CLAUDE_ITEM})` };
+        // A Claude sign-in sbx stores stands in for the token on its side. A listing that fails counts as none.
+        const [laptop, cloud] = sbxThere ? await Promise.all([false, true].map(async c => (await sbxClaude(runner, c)) === true)) : [false, false];
+        if (laptop && cloud) return { state: "ok", detail: "not needed: sbx has a stored Claude sign-in on the laptop and in the cloud" };
+        const getToken = "For a token, run in another terminal: claude setup-token\nThen run ds9 setup to store it.";
+        if (laptop) {
+          return {
+            state: "note", detail: "laptop sandboxes use sbx's stored Claude sign-in; cloud runs still need the token",
+            fix: `For cloud runs, sign sbx in to Claude in the cloud: sbx --cloud secret set anthropic --oauth\n${getToken}`,
+          };
+        }
+        if (cloud) return { state: "note", detail: "cloud sandboxes use sbx's Claude sign-in; laptop runs still need the token", fix: getToken };
         return {
           state: "missing", detail: `ds9 agent needs it: ${CLAUDE_ITEM} not in the keychain`,
           fix: "In another terminal, run: claude setup-token\nIt prints a token that lasts a year. "
@@ -411,7 +422,7 @@ function plan(deps: SetupDeps, opts: SetupOptions, interactive: boolean): Step[]
         id: "t3-labs", title: "T3 linked environments",
         check: async () => ({
           state: "note", detail: "DS9 can't check this setting",
-          fix: "In the T3 Code app, turn on Settings, Labs, Linked environments.\nFor T3 threads in cloud sandboxes, run ds9 claude store once the Docker and Claude tokens are in.",
+          fix: "In the T3 Code app, turn on Settings, Labs, Linked environments.\nFor T3 threads in cloud sandboxes, sbx's cloud Claude sign-in is used. Without one, run ds9 claude store once the Docker and Claude tokens are in.",
         }),
       },
     );
@@ -425,6 +436,13 @@ const setGithub = (cloud: boolean): string[] => ["sbx", ...(cloud ? ["--cloud"] 
 // Whether sbx has a secret for github, from names only; undefined when sbx can't list them. `--service github -q` lists
 // only the service's name, on the laptop and in the cloud alike (checked 2026-12-04: it prints "github"). What sbx
 // prints is read here and never shown.
+// Whether sbx stores a Claude sign-in on that side. Undefined when it can't list them.
+async function sbxClaude(runner: Runner, cloud: boolean): Promise<boolean | undefined> {
+  const r = await answers(runner, ["sbx", ...(cloud ? ["--cloud"] : []), "secret", "ls", "--service", "anthropic", "-q"]);
+  if (r === undefined || r.code !== 0) return undefined;
+  return r.stdout.split("\n").some(l => l.trim() !== "");
+}
+
 async function githubSecret(runner: Runner, cloud: boolean): Promise<boolean | undefined> {
   const r = await answers(runner, ["sbx", ...(cloud ? ["--cloud"] : []), "secret", "ls", "--service", "github", "-q"]);
   if (r === undefined || r.code !== 0) return undefined;

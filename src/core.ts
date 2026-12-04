@@ -4,7 +4,8 @@ import { generateName, validateName } from "./names.ts";
 import { allowHost, hostName, isLaptop, LAPTOP, parseDuration } from "./units.ts";
 import { newlyBlocked } from "./netlog.ts";
 import { timed } from "./timing.ts";
-import type { Backend, BoxInfo, ClaudeSignIns, CreateSpec, ExecOptions, ExecResult, Network, NetworkEntry, KitSet, KitTemplates, Project, SweepResult, Where } from "./types.ts";
+import type { Backend, BoxInfo, ClaudeSignIns, CreateSpec, ExecOptions, ExecResult, Network, NetworkEntry, KitSet, KitTemplates, Project, SignInCheck, SweepResult, Where } from "./types.ts";
+import { CLAUDE_SECRET, SBX_CLAUDE_SECRET } from "./claude.ts";
 
 export { WORKDIR };
 
@@ -32,8 +33,9 @@ export interface Layer {
   hosts?: string[];
   needs?: string[];                                             // layers chosen with this one, and set up before it
   // Stored secrets of the Docker cloud account a cloud create attaches when the account has them. `missing` is the
-  // warning when it hasn't. A sandbox made by the API gets only the secrets attached at create.
-  secrets?: { name: string; missing: string }[];
+  // warning when it hasn't. A sandbox made by the API gets only the secrets attached at create. claude: a Claude
+  // sign-in, which gives way to sbx's own when the account has it.
+  secrets?: { name: string; missing: string; claude?: boolean }[];
   // The first step of create, right after the sandbox runs and beside its workspace: for what needs neither, such as a
   // daemon. Every chosen layer's begin runs at once, whatever it needs, and the beside layers wait for them. Its strings
   // are warnings. A throw fails the create, once the begins and the workspace have ended, which removes the sandbox.
@@ -77,8 +79,8 @@ export interface Deps {
   repoProject?: (repo: string, ref?: string, opts?: { fetch?: boolean }) => Promise<{ project: Project; kits: string[] } | undefined>;
   gitIdentity?: () => Promise<GitIdentity | undefined>;
   saveAllow?: (dir: string, hosts: string[]) => Promise<{ added: string[]; project: Project }>;
-  // Why an agent run with this token must not start on that side, a warning to go on with, or undefined. See src/signin.ts.
-  claudeSignIn?: (where: Where, token: string, box: { name: string; id: string }) => Promise<string | { warning: string } | undefined>;
+  // Which Claude sign-in an agent run uses on that side, or why it must not start (SignInCheck). See src/signin.ts.
+  claudeSignIn?: (where: Where, token: string | undefined, box: { name: string; id: string }) => Promise<SignInCheck>;
   // Moves a sandbox to the other side. makeDs9 turns the arrival's info into a Box.
   move?: (box: Box, opts: MoveOptions) => Promise<{ info: BoxInfo; report: MoveReport }>;
   layers?: Record<string, Layer>;
@@ -183,17 +185,27 @@ function step<T>(signal: AbortSignal | undefined, p: Promise<T>): Promise<T> {
   });
 }
 
-// The chosen layers' secrets the cloud account has. Each one it hasn't, or all when the list can't be read, is a warning.
-async function layerSecrets(backend: Backend, chosen: [string, Layer][], warnings: string[]): Promise<string[]> {
+// The names a create may give a Claude sign-in by: DS9's, sbx's, or the service of both.
+const CLAUDE_NAMES = new Set([CLAUDE_SECRET, SBX_CLAUDE_SECRET, "anthropic"]);
+
+// The secrets a cloud create attaches beyond the ones it was given. First sbx's own Claude sign-in, when the account
+// has it and the create names no Claude sign-in: Docker's way to sign Claude in (docs/spikes.md, "sbx's own Claude
+// login"). Then the chosen layers' secrets the account has. A layer's Claude sign-in gives way to sbx's, or to one the
+// create names: the cloud refuses a sandbox with two. Each layer secret the account hasn't, or all when the list can't
+// be read, is a warning.
+async function cloudSecrets(backend: Backend, chosen: [string, Layer][], given: string[], warnings: string[]): Promise<string[]> {
   const wanted = chosen.flatMap(([, layer]) => layer.secrets ?? []);
-  if (wanted.length === 0 || backend.secretNames === undefined) return [];
+  const named = given.some(n => CLAUDE_NAMES.has(n));
+  if (backend.secretNames === undefined || (wanted.length === 0 && named)) return [];
   let names: string[];
   try { names = await timed("cloud secrets", () => backend.secretNames!()); } catch (e) {
     for (const w of wanted) warnings.push(`couldn't list the Docker account's secrets (${reason(e)}), so ${w.name} was not attached: ${w.missing}`);
     return [];
   }
-  const found: string[] = [];
+  const sbx = !named && names.includes(SBX_CLAUDE_SECRET);
+  const found = sbx ? [SBX_CLAUDE_SECRET] : [];
   for (const w of wanted) {
+    if (w.claude === true && (sbx || named)) continue;
     if (names.includes(w.name)) found.push(w.name);
     else warnings.push(w.missing);
   }
@@ -459,7 +471,8 @@ export function makeDs9(deps: Deps): Ds9 {
         }
       }
 
-      const secrets = once([...(options.secrets ?? []), ...(where === "cloud" ? await step(signal, layerSecrets(backend, chosen, warnings)) : [])]);
+      const given = options.secrets ?? [];
+      const secrets = once([...given, ...(where === "cloud" ? await step(signal, cloudSecrets(backend, chosen, given, warnings)) : [])]);
       const local = where === "local";
       const spec: CreateSpec = {
         name, base: template ?? options.base ?? "claude", kits: template === undefined ? kits : [],

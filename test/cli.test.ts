@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { interruptHandler, interruptible, main, type Io } from "../src/cli/main.ts";
 import { claudeToken, dockerCredentials } from "../src/cli/credentials.ts";
 import type { AgentMessage, AgentOptions, AgentStatus } from "../src/agent.ts";
-import { Ds9Error } from "../src/errors.ts";
+import { Ds9Error, NoClaudeToken } from "../src/errors.ts";
 import type { Box, MoveOptions, MoveReport, RemoveReport } from "../src/box.ts";
 import type { BuildOptions, CreateOptions, Ds9, RunOptions, RunOutcome } from "../src/core.ts";
 import type { BoxInfo, ExecOptions, ExecResult, NetworkEntry, SweepResult, Where } from "../src/types.ts";
@@ -23,6 +23,7 @@ class FakeAgentRun {
   id = "r1";
   lines: AgentMessage[] = [];
   warnings: string[] = [];
+  signIn: "sbx" | "token" | undefined = undefined;
   ended: AgentStatus = { run: "r1", state: "exited", exitCode: 0, sessionId: "s-1", result: "Done.", isError: false };
   hang = false;
   signals: (AbortSignal | undefined)[] = [];
@@ -72,6 +73,7 @@ class FakeDs9 {
   procs: FakeProc[] = [];
   startedProcs: [string[], { cwd?: string } | undefined][] = [];
   agents: AgentOptions[] = [];
+  agentFails: Error | undefined = undefined;
   agentRunIds: (string | undefined)[] = [];
   fakeRun = new FakeAgentRun();
   created: CreateOptions[] = [];
@@ -137,7 +139,7 @@ class FakeDs9 {
         return p;
       },
       processes: async () => self.procs.map(p => p.info),
-      agent: async (o: AgentOptions) => { self.agents.push(o); return self.fakeRun; },
+      agent: async (o: AgentOptions) => { self.agents.push(o); if (self.agentFails !== undefined) throw self.agentFails; return self.fakeRun; },
       agentRun: async (id?: string) => { self.agentRunIds.push(id); return self.fakeRun; },
       stop: async () => { self.stopped.push(info.name); self.status = "stopped"; },
       resume: async () => { self.started.push(info.name); self.status = "running"; return self.resumeWarnings; },
@@ -752,11 +754,40 @@ test("an interrupt of a cloud run says --cloud", async () => {
 test("agent joins run and create in the interrupt handler", () => {
   assert.equal(interruptible("agent"), true);
 });
-test("no token is an error that says how to get one", async () => {
+test("no token and no sbx sign-in is an error that says how to get one", async () => {
   const runner = new FakeRunner([[["security"], { code: 44 }]]);
+  t.ds9.agentFails = new NoClaudeToken(", and sbx has no stored Claude sign-in on this laptop");
   assert.equal(await main(["agent", "ds9-a", "go"], { ...t, runner: runner.run, env: {} }), 1);
-  assert.match(t.err, /^ds9 agent: no Claude token\. Run `claude setup-token`, then set CLAUDE_CODE_OAUTH_TOKEN or store it in the keychain item ds9-claude-token\n/);
-  assert.deepEqual(t.ds9.agents, []);
+  assert.equal(t.err, "ds9 agent: no Claude token, and sbx has no stored Claude sign-in on this laptop. Run `claude setup-token`, then set CLAUDE_CODE_OAUTH_TOKEN or store it in the keychain item ds9-claude-token\n");
+  // The library was asked with no token: it decides whether sbx's sign-in is there.
+  assert.deepEqual(t.ds9.agents, [{ prompt: "go" }]);
+});
+test("with no token, a run that uses sbx's stored Claude sign-in goes ahead and says so", async () => {
+  const runner = new FakeRunner([[["security"], { code: 44 }]]);
+  t.ds9.fakeRun.signIn = "sbx";
+  t.ds9.fakeRun.lines = [said("Done.")];
+  assert.equal(await main(["agent", "ds9-a", "go"], { ...t, runner: runner.run, env: {} }), 0);
+  assert.deepEqual(t.ds9.agents, [{ prompt: "go" }]);
+  assert.equal(t.err, "ds9: this run uses sbx's stored Claude sign-in\nds9: session s-1\n");
+  t.err = ""; t.out = "";
+  assert.equal(await main(["agent", "ds9-a", "go", "--json"], { ...t, runner: runner.run, env: {} }), 0);
+  assert.equal(JSON.parse(t.out).signIn, "sbx");
+  assert.equal(t.err, "");
+  t.out = "";
+  assert.equal(await main(["agent", "ds9-a", "go", "--detach", "--json"], { ...t, runner: runner.run, env: {} }), 0);
+  assert.deepEqual(JSON.parse(t.out), { run: "r1", box: "ds9-a", where: "local", signIn: "sbx" });
+  t.err = ""; t.out = "";
+  assert.equal(await main(["agent", "ds9-a", "go", "--detach"], { ...t, runner: runner.run, env: {} }), 0);
+  assert.equal(t.err, "ds9: this run uses sbx's stored Claude sign-in\n");
+});
+test("a run with the token says nothing about it in text, and names it in the JSON", async () => {
+  withToken();
+  t.ds9.fakeRun.signIn = "token";
+  assert.equal(await main(["agent", "ds9-a", "go", "--json"], t), 0);
+  assert.equal(JSON.parse(t.out).signIn, "token");
+  t.err = "";
+  assert.equal(await main(["agent", "ds9-a", "go"], t), 0);
+  assert.equal(t.err, "ds9: session s-1\n");
 });
 for (const bad of [
   ["agent"], ["agent", "ds9-a"], ["agent", "ds9-a", "go", "again", "--model", "m"], ["agent", "status"], ["agent", "status", "ds9-a", "--model", "m"],
@@ -1436,10 +1467,10 @@ test("an interrupted kit build names what the build left behind", async () => {
 // keychain, and reaches the API only: never an argument, an error, a log or the --json line.
 
 const CLAUDE_TOKEN = "sk-ant-oat01-" + "Z".repeat(90);
-function claudeIo(env: Record<string, string> = { CLAUDE_CODE_OAUTH_TOKEN: CLAUDE_TOKEN }) {
+function claudeIo(env: Record<string, string> = { CLAUDE_CODE_OAUTH_TOKEN: CLAUDE_TOKEN }, answers: ConstructorParameters<typeof FakeRunner>[0] = []) {
   const home = mkdtempSync(join(tmpdir(), "ds9-cli-claude-"));
   const api = new FakeCloudApi();
-  const runner = new FakeRunner();
+  const runner = new FakeRunner(answers);
   const ds9 = createDs9({ cloudApi: api, runner: runner.run, home });
   const state = { out: "", err: "" };
   const io: Io = { stdout: s => { state.out += s; }, stderr: s => { state.err += s; }, cwd, env, runner: runner.run, ds9, now: () => new Date("2026-12-03T15:00:00Z") };
@@ -1505,7 +1536,7 @@ test("claude status and claude rm", async () => {
   const before = c.out().length;
   assert.equal(await main(["claude", "status", "--json"], c.io), 0);
   const s = JSON.parse(c.out().slice(before));
-  assert.deepEqual(s.cloud, { names: ["ds9-claude"], ds9: true, others: [], fromHere: true });
+  assert.deepEqual(s.cloud, { names: ["ds9-claude"], ds9: true, sbx: false, others: [], fromHere: true });
   assert.equal(s.token, "matches");
   assert.equal(s.laptop.way, "environment");
   const mid = c.out().length;
@@ -1519,21 +1550,40 @@ test("claude status and claude rm", async () => {
   rmSync(c.home, { recursive: true, force: true });
 });
 
-test("claude store and status name a Claude sign-in DS9 didn't store, and say what may attach it", async () => {
-  const c = claudeIo();
+test("claude status says laptop sandboxes use sbx's stored Claude sign-in, by name, and cloud ones sbx's cloud sign-in", async () => {
+  const c = claudeIo({}, [[["security"], { code: 44 }], [["sbx", "secret", "ls"], { stdout: "anthropic\n" }]]);
+  c.io.platform = "darwin";
   c.api.secretList = [{ id: "secrets/x", displayName: "docker-sbx:anthropic", serviceType: "anthropic" }];
+  assert.equal(await main(["claude", "status"], c.io), 0);
+  assert.match(c.out(), /^Cloud: docker-sbx:anthropic\. Cloud sandboxes DS9 makes use sbx's Claude sign-in, so ds9 claude store isn't needed\.\n/m);
+  assert.match(c.out(), /^Laptop: sandboxes use sbx's stored Claude sign-in \(anthropic\)\. DS9 passes them no token\.\n/m);
+  const d = claudeIo({}, [[["security"], { code: 44 }], [["sbx", "secret", "ls"], { code: 1, stderr: "daemon not running" }]]);
+  d.io.platform = "darwin";
+  assert.equal(await main(["claude", "status", "--json"], d.io), 0);
+  assert.deepEqual(JSON.parse(d.out()).laptop, { way: "environment", sbxSignIn: false, names: [], error: "daemon not running" });
+  const e = claudeIo();
+  assert.equal(await main(["claude", "status"], e.io), 0);
+  assert.match(e.out(), /^Laptop: agent runs and T3 threads get the token\. sbx has no stored Claude sign-in\.\n/m);
+  for (const x of [c, d, e]) rmSync(x.home, { recursive: true, force: true });
+});
+
+test("claude store and status say sbx's cloud sign-in is used, and name another, with what may attach it", async () => {
+  const c = claudeIo();
+  c.api.secretList = [{ id: "secrets/x", displayName: "docker-sbx:anthropic", serviceType: "anthropic" }, { id: "secrets/o", displayName: "my-claude", serviceType: "anthropic" }];
   assert.equal(await main(["claude", "store"], c.io), 0);
   const stored = c.out();
   assert.match(stored, /Stored the Claude sign-in ds9-claude/);
-  assert.match(stored, /Not stored by DS9: docker-sbx:anthropic\. DS9 never attaches one at create, but a sandbox moved to the cloud may take it \(not measured\)\. ds9 agent won't run in a sandbox that has it attached\./);
+  assert.match(stored, /Cloud sandboxes DS9 makes use sbx's Claude sign-in \(docker-sbx:anthropic\) while the account has it: ds9-claude is the fallback\./);
+  assert.match(stored, /Not stored by DS9 or sbx: my-claude\. DS9 never attaches one at create, but a sandbox moved to the cloud may take it \(not measured\)\. ds9 agent won't run in a sandbox that has it attached\./);
   const mid = c.out().length;
   assert.equal(await main(["claude", "status"], c.io), 0);
   const status = c.out().slice(mid);
-  assert.match(status, /Cloud: docker-sbx:anthropic, ds9-claude\./);
-  assert.match(status, /Not stored by DS9: docker-sbx:anthropic\. DS9 never attaches one at create/);
+  assert.match(status, /Cloud: docker-sbx:anthropic, my-claude, ds9-claude\. Cloud sandboxes DS9 makes use sbx's Claude sign-in, so ds9 claude store isn't needed\./);
+  assert.match(status, /Not stored by DS9 or sbx: my-claude\. DS9 never attaches one at create/);
   const end = c.out().length;
   assert.equal(await main(["claude", "store", "--json"], c.io), 0);
-  assert.deepEqual(JSON.parse(c.out().slice(end)).others, ["docker-sbx:anthropic"]);
+  const json = JSON.parse(c.out().slice(end));
+  assert.deepEqual([json.others, json.sbx], [["my-claude"], true]);
   assert.equal(c.leaks(), false);
   rmSync(c.home, { recursive: true, force: true });
 });

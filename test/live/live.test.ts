@@ -129,13 +129,12 @@ async function hasGitEmail(box: Box): Promise<void> {
 const sleep = (ms: number): Promise<void> => new Promise(r => setTimeout(r, ms));
 const other = (where: Where): Where => (where === "local" ? "cloud" : "local");
 const MODEL = "claude-haiku-5-5";
-const SIGN_IN = "sbx has a stored Claude sign-in";
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
 const DS9 = join(ROOT, "bin", "ds9");
 
 interface CliOptions { token?: boolean; env?: Record<string, string | undefined>; timeoutMs?: number }
-// bin/ds9 with --json, as a child process: the one line of JSON it prints. A failure fails the test with its step and message,
-// and a stored sbx sign-in skips it. The Claude token reaches the child only in its environment.
+// bin/ds9 with --json, as a child process: the one line of JSON it prints. A failure fails the test with its step and message.
+// The Claude token reaches the child only in its environment.
 async function ds9cli<T = Record<string, unknown>>(args: string[], opts: CliOptions = {}): Promise<T> {
   const env: Record<string, string | undefined> = { ...(opts.env ?? process.env) };
   if (opts.token === true) env.CLAUDE_CODE_OAUTH_TOKEN = token!;
@@ -154,7 +153,6 @@ async function ds9cli<T = Record<string, unknown>>(args: string[], opts: CliOpti
   const failed = parsed as { ok?: unknown; error?: { step?: unknown; message?: unknown } };
   if (failed.ok === false) {
     const message = String(failed.error?.message ?? "");
-    if (message.startsWith(SIGN_IN)) throw new Skip(message);
     assert.fail(`${what} failed at step ${String(failed.error?.step)}: ${message}`);
   }
   return parsed as T;
@@ -168,12 +166,9 @@ const ended = (a: AgentJson, what: string): void => {
   assert.equal(typeof a.sessionId, "string", `${what}: no session id`);
 };
 
-// An agent run through the library. A stored sbx sign-in skips the test.
+// An agent run through the library, with the token. Where sbx stores a Claude sign-in, the run uses that instead.
 async function agent(box: Box, o: Omit<AgentOptions, "token">): Promise<AgentRun> {
-  try { return await box.agent({ ...o, token: token! }); } catch (e) {
-    if (e instanceof Ds9Error && e.message.startsWith(SIGN_IN)) throw new Skip(e.message);
-    throw e;
-  }
+  return box.agent({ ...o, token: token! });
 }
 
 // The rows of `ds9 ls --json` with this name, on either side, and the listing's warnings.
@@ -1089,10 +1084,12 @@ liveTest("laptop: a T3 thread runs Claude on the token in the T3 server's enviro
   }
 }, 30 * MINUTE);
 
-liveTest("cloud: a T3 thread runs Claude on the sign-in ds9 claude store stored, and still does after a stop and a start",
+liveTest("cloud: a T3 thread runs Claude on the attached sign-in (sbx's, else DS9's), and still does after a stop and a start",
   { cloud: true, claude: true, tailnet: true, t3: true }, async t => {
-  const status = await ds9cli<{ cloud: { ds9?: boolean }; token: string }>(["claude", "status"], { token: true });
-  if (status.cloud.ds9 !== true || status.token !== "matches") throw new Skip("no Claude sign-in stored from this token: run ds9 claude store");
+  const status = await ds9cli<{ cloud: { ds9?: boolean; sbx?: boolean }; token: string }>(["claude", "status"], { token: true });
+  if (status.cloud.sbx !== true && (status.cloud.ds9 !== true || status.token !== "matches")) {
+    throw new Skip("no Claude sign-in in the cloud: sbx --cloud secret set anthropic --oauth, or ds9 claude store");
+  }
   const name = liveName();
   let url: string | undefined;
   try {

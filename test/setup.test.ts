@@ -15,6 +15,8 @@ interface World {
   accounts: Map<string, string>;
   // sbx's github secret, on the laptop and in the cloud. `undefined`: listing it fails.
   localGithub: boolean | undefined; cloudGithub: boolean | undefined;
+  // sbx's stored Claude sign-in, on the laptop and in the cloud. `undefined`: listing it fails.
+  localClaude: boolean | undefined; cloudClaude: boolean | undefined;
   // What `sbx version` prints after "sbx version ".
   sbxVersion: string;
   // What sbx says when storing a secret fails. Undefined: it succeeds.
@@ -36,7 +38,7 @@ let printed: string;
 const fullWorld = (): World => ({
   sbx: true, signedIn: true, buildx: true, gitName: "Ann Example", gitEmail: "ann@example.com", gh: true, ghAuth: true,
   keychain: new Map([["ds9-docker-username", "ann"], ["ds9-docker-pat", DOCKER_TOKEN], ["ds9-claude-token", CLAUDE_TOKEN]]),
-  tailscale: true, tailscaleUp: true, t3Answers: true, accounts: new Map(), localGithub: true, cloudGithub: true, sbxVersion: "v0.55.0",
+  tailscale: true, tailscaleUp: true, t3Answers: true, accounts: new Map(), localGithub: true, cloudGithub: true, localClaude: false, cloudClaude: false, sbxVersion: "v0.55.0",
 });
 
 const missing = (program: string): never => { throw new Error(`could not start ${program}: spawn ${program} ENOENT`); };
@@ -52,6 +54,8 @@ const runner: Runner = async (argv, opts) => {
       if (a === "version") return ok(`sbx version ${world.sbxVersion} abc (build 1.1)\n`);
       if (a === "secret ls --service github -q") return world.localGithub === undefined ? fail(1, "cannot list secrets") : ok(world.localGithub ? "github\n" : "");
       if (a === "--cloud secret ls --service github -q") return world.cloudGithub === undefined ? fail(1, "cannot list secrets") : ok(world.cloudGithub ? "github\n" : "");
+      if (a === "secret ls --service anthropic -q") return world.localClaude === undefined ? fail(1, "cannot list secrets") : ok(world.localClaude ? "anthropic\n" : "");
+      if (a === "--cloud secret ls --service anthropic -q") return world.cloudClaude === undefined ? fail(1, "cannot list secrets") : ok(world.cloudClaude ? "anthropic\n" : "");
       if (a === "secret set github" || a === "--cloud secret set github") {
         if (world.secretSetFails !== undefined) return fail(1, world.secretSetFails);
         if (String(opts?.input ?? "") !== GH_TOKEN + "\n") return fail(1, "no token on stdin");
@@ -317,6 +321,42 @@ test("the Claude token: setup says to run claude setup-token, reads it without e
   assert.match(printed, /claude setup-token/);
   assert.equal(printed.includes(CLAUDE_TOKEN), false);
   assert.equal(ran("claude"), false);
+});
+
+// sbx's stored Claude sign-ins stand in for the token: DS9 passes no token where sbx has one.
+test("the Claude token: with sbx's sign-in on both sides no token is needed, and on one side the step is a note", async () => {
+  world.keychain.delete("ds9-claude-token");
+  world.localClaude = true; world.cloudClaude = true;
+  let report = await run(new Answers([]));
+  let step = report.steps.find(s => s.id === "claude-token")!;
+  assert.deepEqual([step.state, step.detail], ["ok", "not needed: sbx has a stored Claude sign-in on the laptop and in the cloud"]);
+  assert.equal(report.ok, true);
+
+  world.cloudClaude = false;
+  printed = "";
+  report = await run(new Answers([]));
+  step = report.steps.find(s => s.id === "claude-token")!;
+  assert.equal(step.state, "note");
+  assert.equal(step.detail, "laptop sandboxes use sbx's stored Claude sign-in; cloud runs still need the token");
+  assert.match(step.fix!, /sbx --cloud secret set anthropic --oauth/);
+  assert.match(step.fix!, /claude setup-token/);
+  assert.equal(report.ok, true);
+  assert.deepEqual(writes(), []);
+
+  world.localClaude = false; world.cloudClaude = true;
+  report = await run(new Answers([]));
+  step = report.steps.find(s => s.id === "claude-token")!;
+  assert.deepEqual([step.state, step.detail], ["note", "cloud sandboxes use sbx's Claude sign-in; laptop runs still need the token"]);
+
+  // Listings that fail count as no sign-in.
+  world.localClaude = undefined; world.cloudClaude = undefined;
+  report = await run(new Answers([""]));
+  assert.equal(report.steps.find(s => s.id === "claude-token")?.state, "missing");
+});
+test("the Claude token: with a token, sbx's sign-ins are not asked about", async () => {
+  await run(new Answers([]));
+  assert.equal(ran("sbx", "secret", "ls", "--service", "anthropic"), false);
+  assert.equal(ran("sbx", "--cloud", "secret", "ls", "--service", "anthropic"), false);
 });
 
 test("an empty answer stores nothing and leaves the step missing", async () => {
