@@ -178,6 +178,8 @@ beforeEach(() => {
   const state = { out: "", err: "" };
   t = {
     ds9: fake as unknown as FakeDs9 & Ds9, cwd, env: {}, now: () => new Date("2026-11-26T13:00:00Z"),
+    // No test reaches a real program on this laptop: a command no test answers is not found.
+    runner: async () => ({ code: 127, stdout: "", stderr: "not found" }),
     stdout: s => { state.out += s; }, stderr: s => { state.err += s; },
     get out() { return state.out; }, set out(v: string) { state.out = v; }, get err() { return state.err; }, set err(v: string) { state.err = v; },
   };
