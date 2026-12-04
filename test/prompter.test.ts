@@ -126,3 +126,21 @@ test("the terminal is left as it was found, and raw mode is only on while the se
   t.prompt.close?.();
   assert.equal(t.input.isRaw, false);
 });
+
+test("pause hands the terminal back until the next question, so a program run in between has it", async () => {
+  const t = terminal();
+  const a = t.prompt.line("Q: ");
+  await tick();
+  t.input.write("y\r");
+  assert.equal(await a, "y");
+  t.prompt.pause?.();
+  assert.equal(t.input.isRaw, false);
+  assert.equal(t.input.listenerCount("data"), 0);
+  const b = t.prompt.line("Again: ");
+  await tick();
+  assert.equal(t.input.isRaw, true);
+  t.input.write("z\r");
+  assert.equal(await b, "z");
+  t.prompt.close?.();
+  assert.equal(t.input.isRaw, false);
+});

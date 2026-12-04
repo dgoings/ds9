@@ -35,9 +35,8 @@ It checks:
   secret that is already there is left alone;
 - the Docker username and access token, for cloud sandboxes. It says where
   to make the token, then asks for both and stores them in the keychain;
-- the Claude token. Run `claude setup-token` in another terminal and paste
-  the token when it asks. Where `sbx` has a stored Claude sign-in, the token
-  is not needed on that side, and setup says so (see step 5);
+- `sbx`'s Claude sign-in, on the laptop and in the cloud. When one is
+  missing, setup asks, then runs `ds9 claude login` for it (see step 5);
 - the `ds9-subagents` skill. It copies it into `~/.claude/skills`. A copy it
   made before is updated. A symlink or a copy you changed is left alone, as a
   note. `ds9 setup --replace-skill` puts this install's copy in its place.
@@ -200,36 +199,45 @@ ds9 sweep --dry-run
 
 It must not print `the cloud isn't set up`.
 
-### 5. The Claude token
+### 5. The Claude sign-in
 
-`ds9 agent` runs Claude with a long-lived token. Make one, and store it in
-the keychain item `ds9-claude-token`. `ds9 setup` asks for it. By hand:
-
-```fish
-claude setup-token
-security add-generic-password -s ds9-claude-token -a $USER -w
-```
-
-Paste the token at the prompt. `CLAUDE_CODE_OAUTH_TOKEN` takes the place of
-the item when it is set. The token reaches one process in the sandbox, in
-its environment, and is never put in a file or on a command line.
-
-A Claude sign-in `sbx` stores stands in for the token on its side. This is
-Docker's own way. In the cloud, sign `sbx` in once, in the browser:
+Claude in a sandbox signs in with a sign-in `sbx` stores. This is Docker's
+own way. Docker's proxy adds it to each request to Claude, so the sandbox
+never holds it. DS9 uses no Claude token. Sign in once on each side:
 
 ```fish
-sbx --cloud secret set anthropic --oauth
+ds9 claude login
+ds9 claude login --cloud
 ```
 
-DS9 then attaches that sign-in to each cloud sandbox it makes, and passes no
-token there. On the laptop, sign in once with `/login` in Claude in any `sbx`
-sandbox; `sbx` keeps that sign-in on the Mac. DS9 uses the sign-in `sbx
-secret ls --service anthropic` lists, when there is one. Where `sbx` has a
-sign-in, the token is not needed: `ds9 setup` says so.
+The first opens Claude in a throwaway sandbox. In Claude, type `/login`,
+open the link it prints, and paste the code back. Then type `/exit`. `sbx`
+keeps the sign-in on the Mac, and every laptop sandbox uses it. DS9 removes
+the throwaway sandbox.
 
-Check: step 13 runs `ds9 agent`. With no token, and no stored Claude sign-in
-in `sbx` on that side, it fails with `no Claude token`, and says how to add
-one.
+The second opens a sign-in in your browser. `sbx` stores it in the Docker
+cloud account. DS9 attaches it to each cloud sandbox it makes. A cloud
+sandbox made before it was stored has none: make a new one.
+
+`ds9 setup` asks for both. Each command says so and stops when its side
+already has a sign-in.
+
+An older DS9 may have left a Claude token in the keychain item
+`ds9-claude-token`, or a sign-in named `ds9-claude` in the cloud account.
+DS9 no longer uses either, and `ds9 setup` notes them. Remove them with:
+
+```fish
+security delete-generic-password -s ds9-claude-token
+sbx --cloud secret rm ds9-claude
+```
+
+Check:
+
+```fish
+ds9 claude status
+```
+
+It says `sbx has a Claude sign-in` on both lines.
 
 ### 6. The GitHub secret in the cloud account
 
@@ -243,9 +251,9 @@ gh auth token | sbx --cloud secret set github
 A sandbox moved to the cloud takes it by itself. A sandbox made in the cloud
 takes it with `ds9 create --cloud --secret github`.
 
-**A Claude sign-in in `sbx`** is sent in place of any token. DS9 uses it
-when it is there (see step 5). Don't store a Claude token in `sbx` with
-`sbx secret set anthropic`: keep the token in the keychain.
+**The Claude sign-in in the cloud** is `sbx`'s, made with
+`ds9 claude login --cloud` (see step 5). An API key you store with
+`sbx secret set anthropic` also counts as `sbx`'s sign-in.
 
 Check:
 
@@ -449,7 +457,6 @@ does, and every one is optional:
 | `DS9_AGENT_MODEL` | The model for `ds9 agent` when `--model` isn't given. |
 | `DS9_DOCKER_USERNAME`, `DS9_DOCKER_TOKEN` | Used in place of the Docker keychain items. |
 | `DS9_TAILSCALE_OAUTH_ID`, `DS9_TAILSCALE_OAUTH_SECRET` | Used in place of the Tailscale keychain items. |
-| `CLAUDE_CODE_OAUTH_TOKEN` | Used in place of the Claude keychain item. |
 
 Check: `env | grep '^DS9_'` shows only the ones you meant to set.
 
@@ -541,7 +548,6 @@ The first build of the kit set takes about 90 seconds. A repeat takes about
   command that fixes it.
 - **A create fails partway.** It removes what it made. The error says what
   failed, and `Left behind:` names anything it could not remove.
-- **A keychain item is missing.** The Claude and Tailscale errors name the
-  item. With no Docker items, `--cloud` fails with `the cloud isn't set up`.
+- **A keychain item is missing.** The Tailscale errors name the item. With no Docker items, `--cloud` fails with `the cloud isn't set up`.
 - **A move, a sweep or a T3 link fails.** See [usage.md](usage.md), under
   the command.

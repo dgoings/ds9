@@ -8,7 +8,7 @@ import { agentArgv, getAgent, startAgent, type AgentRun } from "../src/agent.ts"
 import { Box } from "../src/box.ts";
 import { startProc, type Target } from "../src/runs.ts";
 import { spawnDetached, spawnRunner } from "../src/proc.ts";
-import { Ds9Error, NoClaudeToken } from "../src/errors.ts";
+import { Ds9Error, NoClaudeSignIn } from "../src/errors.ts";
 import type { BoxInfo, ExecResult, Where } from "../src/types.ts";
 import { FakeBackend } from "./fakes.ts";
 
@@ -31,7 +31,7 @@ function hostTarget(sub = "runs"): Target {
 const fakeClaude = (body: string): void => { writeFileSync(join(bin, "claude"), `#!/bin/sh\n${body}\n`); chmodSync(join(bin, "claude"), 0o755); };
 const printing = (lines: string[], tail = ""): string => `${lines.map(l => `printf '%s\\n' '${l}'`).join("\n")}\n${tail}`;
 const go = async (o: Partial<Parameters<typeof startAgent>[1]> = {}, target: Target = t): Promise<AgentRun> => {
-  const run = await startAgent(target, { prompt: "ping", model: "m", token: "tok", cwd: root, ...o });
+  const run = await startAgent(target, { prompt: "ping", model: "m", cwd: root, ...o });
   started.push(run);
   return run;
 };
@@ -54,15 +54,15 @@ const INIT = '{"type":"system","subtype":"init","session_id":"s-1"}';
 const RESULT = '{"type":"result","result":"pong","session_id":"s-1","is_error":false}';
 
 test("the command with no model leaves the choice to the CLI", () => {
-  assert.deepEqual(agentArgv({ prompt: "fix it", token: "tok" }),
+  assert.deepEqual(agentArgv({ prompt: "fix it" }),
     ["claude", "-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "bypassPermissions", "--", "fix it"]);
 });
-test("the command names the model, closes on the prompt, and holds no token", () => {
-  assert.deepEqual(agentArgv({ prompt: "fix it", model: "claude-sonnet-5-5", token: "tok" }),
+test("the command names the model and closes on the prompt", () => {
+  assert.deepEqual(agentArgv({ prompt: "fix it", model: "claude-sonnet-5-5" }),
     ["claude", "-p", "--model", "claude-sonnet-5-5", "--output-format", "stream-json", "--verbose", "--permission-mode", "bypassPermissions", "--", "fix it"]);
-  assert.deepEqual(agentArgv({ prompt: "- go", model: "m", token: "tok", effort: "low", resume: "abc", permissionMode: "plan" }).slice(-7),
+  assert.deepEqual(agentArgv({ prompt: "- go", model: "m", effort: "low", resume: "abc", permissionMode: "plan" }).slice(-7),
     ["plan", "--resume", "abc", "--effort", "low", "--", "- go"]);
-  assert.equal(agentArgv({ prompt: "p", token: "tok-secret" }).some(a => a.includes("tok-secret")), false);
+  assert.equal(agentArgv({ prompt: "p" }).some(a => a.includes("tok-secret")), false);
 });
 test("a run gives its messages, its result and its session id", async () => {
   fakeClaude(printing([INIT, '{"type":"assistant","message":{"content":[{"type":"text","text":"pong"}]}}', RESULT]));
@@ -73,16 +73,20 @@ test("a run gives its messages, its result and its session id", async () => {
 });
 test("status names the model the CLI reported", async () => {
   fakeClaude(printing(['{"type":"system","subtype":"init","session_id":"s-1","model":"claude-sonnet-5-5"}', RESULT]));
-  const run = await startAgent(t, { prompt: "ping", token: "tok", cwd: root }); started.push(run);
+  const run = await startAgent(t, { prompt: "ping", cwd: root }); started.push(run);
   assert.equal((await run.wait({ pollMs: 20 })).model, "claude-sonnet-5-5");
 });
-test("the token is in the process's environment and in no file of the run", async () => {
-  fakeClaude(`printf '{"type":"result","result":"%s","is_error":false}\\n' "$CLAUDE_CODE_OAUTH_TOKEN"`);
-  const run = await go({ token: "tok-123" });
-  assert.equal((await run.wait({ pollMs: 20 })).result, "tok-123");
-  const found = await spawnRunner(["grep", "-rl", "tok-123", join(t.runs, run.id)]);
-  assert.deepEqual(found.stdout.trim().split("\n"), [join(t.runs, run.id, "stdout")]);
-  assert.equal((await readFile(join(t.runs, run.id, "meta.json"), "utf8")).includes("tok-123"), false);
+// DS9's only Claude sign-ins are sbx's: a run gets no Claude token, even with one in DS9's own environment.
+test("a run gets no Claude token in its environment, even with one in DS9's", async () => {
+  const before = process.env.CLAUDE_CODE_OAUTH_TOKEN;
+  process.env.CLAUDE_CODE_OAUTH_TOKEN = "sk-ant-oat01-indsnine";
+  try {
+    fakeClaude(`printf '{"type":"result","result":"%s","is_error":false}\\n' "\${CLAUDE_CODE_OAUTH_TOKEN-unset}"`);
+    const run = await go();
+    assert.equal((await run.wait({ pollMs: 20 })).result, "unset");
+  } finally {
+    if (before === undefined) delete process.env.CLAUDE_CODE_OAUTH_TOKEN; else process.env.CLAUDE_CODE_OAUTH_TOKEN = before;
+  }
 });
 test("status while it runs has the session id and no result", async () => {
   fakeClaude(printing([INIT], "exec sleep 30"));
@@ -134,11 +138,11 @@ test("getAgent with no id is the newest agent run, and a plain process is not on
   await assert.rejects(getAgent(own, plain.id), (e: Ds9Error) => e.step === "agent");
 });
 
-for (const bad of [{ prompt: "" }, { model: "" }, { token: "" }, { model: "-x" }, { effort: "-x" }, { resume: "-x" }, { permissionMode: "-x" }, { prompt: "x".repeat(100_001) }] as Partial<Parameters<typeof startAgent>[1]>[]) {
+for (const bad of [{ prompt: "" }, { model: "" }, { model: "-x" }, { effort: "-x" }, { resume: "-x" }, { permissionMode: "-x" }, { prompt: "x".repeat(100_001) }] as Partial<Parameters<typeof startAgent>[1]>[]) {
   test(`refused before anything runs: ${Object.keys(bad)[0]}`, async () => {
     for (const where of ["local", "cloud"] as const) {
       const { box, backend } = fakeBox(where);
-      await assert.rejects(box.agent({ prompt: "p", token: "tok-secret", ...bad }), (e: Ds9Error) => e.step === "agent" && !e.message.includes("tok-secret"));
+      await assert.rejects(box.agent({ prompt: "p", ...bad }), (e: Ds9Error) => e.step === "agent");
       assert.deepEqual(backend.calls.map(c => c[0]), []);
     }
   });
@@ -156,111 +160,67 @@ const names = (b: FakeBackend): unknown[] => b.calls.map(c => c[0]);
 
 test("a cloud run renews a time limit that ends too soon, and leaves a long one alone", async () => {
   let f = fakeBox("cloud", { expiresAt: hoursAway(1) });
-  const run = await f.box.agent({ prompt: "p", token: "tok" });
+  const run = await f.box.agent({ prompt: "p" });
   assert.deepEqual(run.warnings, []);
   assert.deepEqual(f.backend.calls.filter(c => c[0] === "renew"), [["renew", "ds9-a", 28_800_000]]);
   assert.ok(names(f.backend).indexOf("renew") < names(f.backend).indexOf("spawn"));
   f = fakeBox("cloud", { expiresAt: hoursAway(9) });
-  await f.box.agent({ prompt: "p", token: "tok" });
+  await f.box.agent({ prompt: "p" });
   assert.deepEqual(names(f.backend).includes("renew"), false); assert.ok(names(f.backend).includes("spawn"));
   f = fakeBox("cloud", { expiresAt: hoursAway(9) });
-  await f.box.agent({ prompt: "p", token: "tok", ttl: "12h" });
+  await f.box.agent({ prompt: "p", ttl: "12h" });
   assert.deepEqual(f.backend.calls.filter(c => c[0] === "renew"), [["renew", "ds9-a", 43_200_000]]);
   f = fakeBox("cloud");
-  await f.box.agent({ prompt: "p", token: "tok" });
+  await f.box.agent({ prompt: "p" });
   assert.deepEqual(f.backend.calls.filter(c => c[0] === "renew"), [["renew", "ds9-a", 28_800_000]]);
 });
 test("a refused renewal is a warning, and the run still starts", async () => {
   let f = fakeBox("cloud", { expiresAt: "2026-11-27T13:00:00Z" });
   f.backend.fail.renew = new Error("must not exceed 86400 seconds");
-  let run = await f.box.agent({ prompt: "p", token: "tok-secret" });
+  let run = await f.box.agent({ prompt: "p" });
   assert.deepEqual(run.warnings, ["could not make ds9-a's time limit 8h: must not exceed 86400 seconds. The run stops when the sandbox does, at 2026-11-27T13:00:00Z"]);
   assert.ok(names(f.backend).includes("spawn"));
   f = fakeBox("cloud");
   f.backend.fail.renew = new Error("no");
-  run = await f.box.agent({ prompt: "p", token: "tok-secret", ttl: "30h" });
+  run = await f.box.agent({ prompt: "p", ttl: "30h" });
   assert.deepEqual(run.warnings, ["could not make ds9-a's time limit 30h: no."]);
 });
 test("a local run renews nothing, and a ttl on one is refused", async () => {
   const f = fakeBox("local");
-  await f.box.agent({ prompt: "p", token: "tok" });
+  await f.box.agent({ prompt: "p" });
   assert.equal(names(f.backend).includes("renew"), false); assert.ok(names(f.backend).includes("spawn"));
   const g = fakeBox("local");
-  await assert.rejects(g.box.agent({ prompt: "p", token: "tok", ttl: "8h" }), (e: Ds9Error) => e.step === "agent" && /a local sandbox has no time limit/.test(e.message));
+  await assert.rejects(g.box.agent({ prompt: "p", ttl: "8h" }), (e: Ds9Error) => e.step === "agent" && /a local sandbox has no time limit/.test(e.message));
   assert.deepEqual(g.backend.calls, []);
 });
 test("a stopped cloud sandbox is refused with no renewal and no run", async () => {
   const f = fakeBox("cloud", { status: "stopped" });
-  await assert.rejects(f.box.agent({ prompt: "p", token: "tok" }), (e: Ds9Error) => /ds9 start ds9-a --cloud/.test(e.message));
+  await assert.rejects(f.box.agent({ prompt: "p" }), (e: Ds9Error) => /ds9 start ds9-a --cloud/.test(e.message));
   await assert.rejects(f.box.agentRun(), (e: Ds9Error) => /ds9 start ds9-a --cloud/.test(e.message));
   assert.deepEqual(f.backend.calls, []);
 });
-test("the sign-in check is asked with the side, the token and the sandbox, and its refusal stops the run before anything runs", async () => {
-  const asked: [string, string | undefined, { name: string; id: string }][] = [];
-  const claudeSignIn = async (where: string, token: string | undefined, box: { name: string; id: string }): Promise<string | undefined> => { asked.push([where, token, box]); return "refused: a stored sign-in"; };
+test("the sign-in check is asked with the side and the sandbox, and its refusal stops the run before anything runs", async () => {
+  const asked: [string, { name: string; id: string }][] = [];
+  const claudeSignIn = async (where: string, box: { name: string; id: string }): Promise<void> => {
+    asked.push([where, box]);
+    throw new NoClaudeSignIn("no Claude sign-in: sbx has none on this laptop. Run: ds9 claude login");
+  };
   const f = fakeBox("local", {}, { claudeSignIn });
-  await assert.rejects(f.box.agent({ prompt: "p", token: "tok-secret" }), (e: Ds9Error) => e.step === "agent" && e.message === "refused: a stored sign-in");
+  await assert.rejects(f.box.agent({ prompt: "p" }), (e: Ds9Error) => e instanceof NoClaudeSignIn && e.step === "agent" && e.message === "no Claude sign-in: sbx has none on this laptop. Run: ds9 claude login");
   assert.deepEqual(f.backend.calls, []);
   const c = fakeBox("cloud", { expiresAt: hoursAway(9) }, { claudeSignIn });
-  await assert.rejects(c.box.agent({ prompt: "p", token: "tok" }), /refused/);
+  await assert.rejects(c.box.agent({ prompt: "p" }), /no Claude sign-in/);
   assert.deepEqual(c.backend.calls, []);
-  assert.deepEqual(asked, [["local", "tok-secret", { name: "ds9-a", id: "ds9-a" }], ["cloud", "tok", { name: "ds9-a", id: "ds9-a" }]]);
+  assert.deepEqual(asked, [["local", { name: "ds9-a", id: "ds9-a" }], ["cloud", { name: "ds9-a", id: "ds9-a" }]]);
 });
-test("a run goes on when the sign-in check lets it", async () => {
-  const pass = async (): Promise<string | undefined> => undefined;
-  const none = fakeBox("local", {}, { claudeSignIn: pass });
-  await none.box.agent({ prompt: "p", token: "tok" });
-  assert.ok(names(none.backend).includes("spawn"));
-  const c = fakeBox("cloud", { expiresAt: hoursAway(9) }, { claudeSignIn: pass });
-  await c.box.agent({ prompt: "p", token: "tok" });
-  assert.ok(names(c.backend).includes("spawn"));
-});
-test("a sign-in check that couldn't tell lets the run go on, with its warning on the run", async () => {
-  const unsure = async (): Promise<{ warning: string }> => ({ warning: "couldn't check for a stored Claude sign-in" });
-  const c = fakeBox("cloud", { expiresAt: hoursAway(9) }, { claudeSignIn: unsure });
-  const run = await c.box.agent({ prompt: "p", token: "tok" });
-  assert.ok(names(c.backend).includes("spawn"));
-  assert.deepEqual(run.warnings, ["couldn't check for a stored Claude sign-in"]);
-});
-// A Claude sign-in sbx stores reaches the sandbox through Docker's proxy, so a run that uses it gets no token at all.
-test("a run the sign-in check gives sbx's sign-in gets no token, needs none, and says it uses sbx's", async () => {
-  const sbx = async (): Promise<{ use: "sbx" }> => ({ use: "sbx" });
+// sbx's sign-in reaches the sandbox through Docker's proxy, so a run gets no token at all.
+test("a run the sign-in check lets go on starts with no Claude token in its environment", async () => {
+  const pass = async (): Promise<void> => {};
   for (const where of ["local", "cloud"] as const) {
-    const withToken = fakeBox(where, { expiresAt: hoursAway(9) }, { claudeSignIn: sbx });
-    const run = await withToken.box.agent({ prompt: "p", token: "tok-secret" });
-    const spawn = withToken.backend.calls.find(c => c[0] === "spawn")!;
+    const f = fakeBox(where, { expiresAt: hoursAway(9) }, { claudeSignIn: pass });
+    const run = await f.box.agent({ prompt: "p", label: "x" });
+    const spawn = f.backend.calls.find(c => c[0] === "spawn")!;
     assert.equal("env" in (spawn[3] as object), false, where);
-    assert.equal(JSON.stringify(withToken.backend.calls).includes("tok-secret"), false, where);
-    assert.equal(run.signIn, "sbx");
-    const without = fakeBox(where, { expiresAt: hoursAway(9) }, { claudeSignIn: sbx });
-    const bare = await without.box.agent({ prompt: "p" });
-    assert.ok(names(without.backend).includes("spawn"));
-    assert.equal(bare.signIn, "sbx");
+    assert.deepEqual(run.warnings, []);
   }
-});
-test("a run with the token says so", async () => {
-  const f = fakeBox("local", {}, { claudeSignIn: async () => undefined });
-  assert.equal((await f.box.agent({ prompt: "p", token: "tok" })).signIn, "token");
-});
-test("a run with no token and no sbx sign-in is refused before anything runs", async () => {
-  const none = async (): Promise<undefined> => undefined;
-  for (const [where, tools] of [["local", {}], ["local", { claudeSignIn: none }], ["cloud", { claudeSignIn: none }]] as const) {
-    const f = fakeBox(where, { expiresAt: hoursAway(9) }, tools);
-    await assert.rejects(f.box.agent({ prompt: "p" }), (e: Ds9Error) => e instanceof NoClaudeToken && e.step === "agent" && e.message.startsWith("no Claude token"));
-    assert.deepEqual(f.backend.calls, [], where);
-  }
-  // The check's own reason stands.
-  const why = async (): Promise<never> => { throw new NoClaudeToken(", and sbx has no stored Claude sign-in on this laptop"); };
-  const f = fakeBox("local", {}, { claudeSignIn: why });
-  await assert.rejects(f.box.agent({ prompt: "p" }), { message: "no Claude token, and sbx has no stored Claude sign-in on this laptop" });
-});
-test("an empty token is still refused", async () => {
-  await assert.rejects(fakeBox("local").box.agent({ prompt: "p", token: "" }), /give a Claude token/);
-});
-test("the run Box.agent starts has the token in its environment only", async () => {
-  const f = fakeBox("local");
-  await f.box.agent({ prompt: "p", token: "tok-secret", label: "x" });
-  const spawn = f.backend.calls.find(c => c[0] === "spawn")!;
-  assert.deepEqual((spawn[3] as { env: unknown }).env, { CLAUDE_CODE_OAUTH_TOKEN: "tok-secret" });
-  assert.equal(JSON.stringify([spawn[2], f.backend.calls.filter(c => c[0] === "exec")]).includes("tok-secret"), false);
 });

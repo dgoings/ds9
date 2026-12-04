@@ -1,7 +1,7 @@
 import { ClientKits, pat, Sandboxes, type ClientCreateOptions, type KitLaunchOptions, type Sandbox } from "@docker/sandboxes";
 import { isSandboxGone, SandboxGone, TemplateGone } from "../errors.ts";
 import type { ExecResult } from "../types.ts";
-import type { Attached, AttachedSecret, CloudApi, CloudCreate, CloudSandbox, CloudSecret, OAuthSecretInput } from "./api.ts";
+import type { Attached, AttachedSecret, CloudApi, CloudCreate, CloudSandbox, CloudSecret } from "./api.ts";
 
 const MIB = 1024 * 1024;
 const RETRY = /precondition|conflict|hibernat|stopping/i;
@@ -140,21 +140,6 @@ export function attachedOf(resource: unknown): Attached {
 export function effectiveMode(effective: { mode?: unknown; allowNetworks?: readonly { network?: unknown }[] } | undefined): string {
   if (effective?.allowNetworks?.some(a => a.network === "**") === true) return "allowAll";
   return String(effective?.mode);
-}
-
-type SecretRowInput = Parameters<typeof secretRow>[0];
-// The part of the SDK client's secrets that saveSecret uses.
-export interface SecretsClient {
-  create(input: OAuthSecretInput): PromiseLike<SecretRowInput>;
-  get(id: string): PromiseLike<{ update(input: { serviceType: string; oauth: OAuthSecretInput["oauth"] }): PromiseLike<SecretRowInput> }>;
-}
-
-// A new secret, or with an id an update in place: the id stays, so a sandbox the secret is attached to takes the new
-// material. The name is not sent again.
-export async function saveSecretWith(secrets: SecretsClient, input: OAuthSecretInput, id?: string): Promise<CloudSecret> {
-  if (id === undefined) return secretRow(await secrets.create(input));
-  const current = await secrets.get(id);
-  return secretRow(await current.update({ serviceType: input.serviceType, oauth: input.oauth }));
 }
 
 // client: a stand-in for tests. Without it, a client signed in with the Docker username and token.
@@ -368,14 +353,8 @@ export function sdkApiOn(client: Sandboxes): CloudApi {
       return attachedOf((await fresh(id)).resource);
     },
 
-    saveSecret: (input, id) => saveSecretWith(client.secrets, input, id),
-
     forget(id) {
       drop(id);
-    },
-
-    async removeSecret(id) {
-      await (await client.secrets.get(id)).delete();
     },
 
     async sandboxPolicy(id) {

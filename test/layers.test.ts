@@ -328,95 +328,80 @@ test("every layer's moved runs, and one that throws is a warning", async () => {
 
 // ---- a layer's stored secrets: attached to a cloud create when the account has them, else a warning
 
-const signedIn = (): Record<string, Layer> => ({
-  t3ish: { secrets: [{ name: "ds9-claude", missing: "threads can't sign in to Claude: run ds9 claude store" }] },
+const withSecret = (): Record<string, Layer> => ({
+  needy: { secrets: [{ name: "needed", missing: "the needy layer can't work: store needed" }] },
 });
+const SBX_CLAUDE = "docker-sbx:anthropic";
+const NO_CLAUDE = "the Docker cloud account has no Claude sign-in from sbx, so Claude can't run in this sandbox. Run ds9 claude login --cloud, then make a new sandbox: a cloud sandbox gets sbx's sign-in when it is made";
 
 test("a cloud create attaches a layer's secret the account has, once", async () => {
-  cloud.secretNames = async () => ["docker-sbx:github", "github", "ds9-claude", "anthropic"];
-  const d = makeDs9({ local, cloud, layers: signedIn() });
-  const box = await d.create({ where: "cloud", name: "ds9-a", layers: ["t3ish"], secrets: ["github", "ds9-claude"] });
-  assert.deepEqual(createSpec(cloud).secrets, ["github", "ds9-claude"]);
-  assert.equal(box.warnings.some(w => /sign in/.test(w)), false);
-  await d.create({ where: "cloud", name: "ds9-b", layers: ["t3ish"] });
-  assert.deepEqual((cloud.calls.filter(c => c[0] === "create").at(-1)![1] as CreateSpec).secrets, ["ds9-claude"]);
+  cloud.secretNames = async () => ["docker-sbx:github", "github", "needed", SBX_CLAUDE, "anthropic"];
+  const d = makeDs9({ local, cloud, layers: withSecret() });
+  const box = await d.create({ where: "cloud", name: "ds9-a", layers: ["needy"], secrets: ["github", "needed"] });
+  assert.deepEqual(createSpec(cloud).secrets, ["github", "needed", SBX_CLAUDE]);
+  assert.deepEqual(box.warnings, []);
+  await d.create({ where: "cloud", name: "ds9-b", layers: ["needy"] });
+  assert.deepEqual((cloud.calls.filter(c => c[0] === "create").at(-1)![1] as CreateSpec).secrets, [SBX_CLAUDE, "needed"]);
 });
 
 test("a cloud create without the layer's secret still works, and warns", async () => {
-  cloud.secretNames = async () => ["github"];
-  const box = await makeDs9({ local, cloud, layers: signedIn() }).create({ where: "cloud", name: "ds9-a", layers: ["t3ish"] });
-  assert.deepEqual(createSpec(cloud).secrets, []);
-  assert.ok(box.warnings.includes("threads can't sign in to Claude: run ds9 claude store"));
+  cloud.secretNames = async () => ["github", SBX_CLAUDE];
+  const box = await makeDs9({ local, cloud, layers: withSecret() }).create({ where: "cloud", name: "ds9-a", layers: ["needy"] });
+  assert.deepEqual(createSpec(cloud).secrets, [SBX_CLAUDE]);
+  assert.deepEqual(box.warnings, ["the needy layer can't work: store needed"]);
 });
 
-test("a cloud create whose secrets can't be listed attaches none of the layer's, and says why", async () => {
-  cloud.secretNames = async () => { throw new Error("down"); };
-  const box = await makeDs9({ local, cloud, layers: signedIn() }).create({ where: "cloud", name: "ds9-a", layers: ["t3ish"] });
-  assert.deepEqual(createSpec(cloud).secrets, []);
-  assert.ok(box.warnings.includes("couldn't list the Docker account's secrets (down), so ds9-claude was not attached: threads can't sign in to Claude: run ds9 claude store"));
-});
-
-// sbx's own cloud login, made with sbx --cloud secret set anthropic --oauth, is Docker's way to sign Claude in. The
-// cloud refuses a sandbox with two Claude sign-ins attached (docs/spikes.md, "sbx's own Claude login").
-const signedInClaude = (): Record<string, Layer> => ({
-  t3ish: { secrets: [{ name: "ds9-claude", missing: "threads can't sign in to Claude: run ds9 claude store", claude: true }] },
-});
-test("a cloud create attaches sbx's Claude sign-in when the account has it, in place of a layer's Claude one", async () => {
-  cloud.secretNames = async () => ["docker-sbx:anthropic", "anthropic", "ds9-claude", "github"];
-  const d = makeDs9({ local, cloud, layers: signedInClaude() });
-  const box = await d.create({ where: "cloud", name: "ds9-a", layers: ["t3ish"], secrets: ["github"] });
-  assert.deepEqual(createSpec(cloud).secrets, ["github", "docker-sbx:anthropic"]);
+// sbx's own cloud login, made with ds9 claude login --cloud, is DS9's only Claude sign-in. The cloud refuses a sandbox
+// with two Claude sign-ins attached (docs/spikes.md, "sbx's own Claude login").
+test("every cloud create attaches sbx's Claude sign-in when the account has it", async () => {
+  cloud.secretNames = async () => [SBX_CLAUDE, "anthropic", "ds9-claude", "github"];
+  const d = makeDs9({ local, cloud });
+  const box = await d.create({ where: "cloud", name: "ds9-a", secrets: ["github"] });
+  assert.deepEqual(createSpec(cloud).secrets, ["github", SBX_CLAUDE]);
   assert.deepEqual(box.warnings, []);
-  await d.create({ where: "cloud", name: "ds9-b" });
-  assert.deepEqual((cloud.calls.filter(c => c[0] === "create").at(-1)![1] as CreateSpec).secrets, ["docker-sbx:anthropic"]);
-  // Without it, the layer's own, as before.
-  cloud.secretNames = async () => ["ds9-claude", "anthropic"];
-  await d.create({ where: "cloud", name: "ds9-c", layers: ["t3ish"] });
-  assert.deepEqual((cloud.calls.filter(c => c[0] === "create").at(-1)![1] as CreateSpec).secrets, ["ds9-claude"]);
-  await d.create({ where: "cloud", name: "ds9-d" });
-  assert.deepEqual((cloud.calls.filter(c => c[0] === "create").at(-1)![1] as CreateSpec).secrets, []);
 });
-test("a cloud create given a Claude sign-in by name attaches only that one", async () => {
-  cloud.secretNames = async () => ["docker-sbx:anthropic", "anthropic", "ds9-claude"];
-  const d = makeDs9({ local, cloud, layers: signedInClaude() });
-  for (const named of ["ds9-claude", "anthropic", "docker-sbx:anthropic"]) {
-    await d.create({ where: "cloud", name: `ds9-${named.replace(/\W/g, "")}`, layers: ["t3ish"], secrets: [named] });
+test("a cloud create in an account without sbx's Claude sign-in attaches none, not DS9's old one, and says to sign in", async () => {
+  cloud.secretNames = async () => ["ds9-claude", "anthropic", "github"];
+  const box = await makeDs9({ local, cloud }).create({ where: "cloud", name: "ds9-a" });
+  assert.deepEqual(createSpec(cloud).secrets, []);
+  assert.deepEqual(box.warnings, [NO_CLAUDE]);
+});
+test("a cloud create given a Claude sign-in by name attaches only that one, and says nothing of sbx's", async () => {
+  cloud.secretNames = async () => [SBX_CLAUDE, "anthropic", "ds9-claude"];
+  const d = makeDs9({ local, cloud, layers: withSecret() });
+  for (const named of ["anthropic", SBX_CLAUDE]) {
+    const box = await d.create({ where: "cloud", name: `ds9-${named.replace(/\W/g, "")}`, secrets: [named] });
     assert.deepEqual((cloud.calls.filter(c => c[0] === "create").at(-1)![1] as CreateSpec).secrets, [named], named);
+    assert.deepEqual(box.warnings, []);
   }
 });
 test("a cloud create whose secrets can't be listed attaches no Claude sign-in, and says so", async () => {
   cloud.secretNames = async () => { throw new Error("down"); };
-  const d = makeDs9({ local, cloud, layers: { ...signedInClaude(), other: { secrets: [{ name: "x", missing: "no x" }] } } });
+  const d = makeDs9({ local, cloud, layers: withSecret() });
   const box = await d.create({ where: "cloud", name: "ds9-a" });
   assert.deepEqual(createSpec(cloud).secrets, []);
-  assert.deepEqual(box.warnings, ["couldn't list the Docker account's secrets (down), so no Claude sign-in from sbx was attached (docker-sbx:anthropic)"]);
-  // With a layer that brings a Claude sign-in, the one warning names both.
-  const t3 = await d.create({ where: "cloud", name: "ds9-b", layers: ["t3ish", "other"] });
-  assert.deepEqual(t3.warnings, [
-    "couldn't list the Docker account's secrets (down), so no Claude sign-in from sbx or DS9 was attached (docker-sbx:anthropic, ds9-claude)",
-    "couldn't list the Docker account's secrets (down), so x was not attached: no x",
-  ]);
+  const noSbx = "couldn't list the Docker account's secrets (down), so sbx's Claude sign-in (docker-sbx:anthropic) was not attached: Claude can't run in this sandbox. Make a new one once the list works";
+  assert.deepEqual(box.warnings, [noSbx]);
+  const layered = await d.create({ where: "cloud", name: "ds9-b", layers: ["needy"] });
+  assert.deepEqual(layered.warnings, [noSbx, "couldn't list the Docker account's secrets (down), so needed was not attached: the needy layer can't work: store needed"]);
   // A create that names its Claude sign-in gets no word about one.
-  const named = await d.create({ where: "cloud", name: "ds9-c", layers: ["t3ish", "other"], secrets: ["ds9-claude"] });
-  assert.deepEqual(named.warnings, ["couldn't list the Docker account's secrets (down), so x was not attached: no x"]);
+  const named = await d.create({ where: "cloud", name: "ds9-c", layers: ["needy"], secrets: [SBX_CLAUDE] });
+  assert.deepEqual(named.warnings, ["couldn't list the Docker account's secrets (down), so needed was not attached: the needy layer can't work: store needed"]);
 });
-test("a cloud create that names two Claude sign-ins is refused before anything is made", async () => {
-  cloud.secretNames = async () => ["docker-sbx:anthropic", "anthropic", "ds9-claude"];
+test("a cloud create that names DS9's old Claude sign-in is refused before anything is made, with how to remove it", async () => {
+  cloud.secretNames = async () => [SBX_CLAUDE, "anthropic", "ds9-claude"];
   const d = makeDs9({ local, cloud });
-  for (const two of [["ds9-claude", "docker-sbx:anthropic"], ["docker-sbx:anthropic", "github", "ds9-claude"]]) {
-    await assert.rejects(d.create({ where: "cloud", name: "ds9-a", secrets: two }),
-      (e: Ds9Error) => e.step === "create" && e.message.includes("one Claude sign-in") && e.message.includes(two.filter(n => n !== "github").join(", ")));
+  for (const given of [["ds9-claude"], [SBX_CLAUDE, "github", "ds9-claude"]]) {
+    await assert.rejects(d.create({ where: "cloud", name: "ds9-a", secrets: given }),
+      (e: Ds9Error) => e.step === "create" && /ds9-claude is the Claude sign-in an older DS9 stored/.test(e.message) && e.message.includes("sbx --cloud secret rm ds9-claude"));
   }
   assert.equal(cloud.calls.some(c => c[0] === "create"), false);
-  // The same name twice is one sign-in, and the service name may be either, so it is left to the cloud.
-  await d.create({ where: "cloud", name: "ds9-b", secrets: ["ds9-claude", "ds9-claude"] });
-  await d.create({ where: "cloud", name: "ds9-c", secrets: ["anthropic", "ds9-claude"] });
 });
 
 test("a laptop create asks for no secrets", async () => {
   let asked = 0;
-  cloud.secretNames = async () => { asked++; return ["ds9-claude"]; };
-  const box = await makeDs9({ local, cloud, layers: signedIn() }).create({ where: "local", name: "ds9-a", layers: ["t3ish"] });
+  cloud.secretNames = async () => { asked++; return ["needed"]; };
+  const box = await makeDs9({ local, cloud, layers: withSecret() }).create({ where: "local", name: "ds9-a", layers: ["needy"] });
   assert.equal(asked, 0);
   assert.deepEqual(createSpec(local).secrets, []);
   assert.deepEqual(box.warnings.filter(w => /sign in/.test(w)), []);

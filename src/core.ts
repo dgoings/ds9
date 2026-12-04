@@ -4,8 +4,8 @@ import { generateName, validateName } from "./names.ts";
 import { allowHost, hostName, isLaptop, LAPTOP, parseDuration } from "./units.ts";
 import { newlyBlocked } from "./netlog.ts";
 import { timed } from "./timing.ts";
-import type { Backend, BoxInfo, ClaudeSignIns, CreateSpec, ExecOptions, ExecResult, Network, NetworkEntry, KitSet, KitTemplates, Project, SignInCheck, SweepResult, Where } from "./types.ts";
-import { CLAUDE_SECRET, SBX_CLAUDE_SECRET } from "./claude.ts";
+import type { Backend, BoxInfo, ClaudeSignIns, CreateSpec, ExecOptions, ExecResult, Network, NetworkEntry, KitSet, KitTemplates, Project, SweepResult, Where } from "./types.ts";
+import { LOGIN_CLOUD, OLD_CLAUDE_SECRET, SBX_CLAUDE_SECRET } from "./claude.ts";
 
 export { WORKDIR };
 
@@ -33,9 +33,9 @@ export interface Layer {
   hosts?: string[];
   needs?: string[];                                             // layers chosen with this one, and set up before it
   // Stored secrets of the Docker cloud account a cloud create attaches when the account has them. `missing` is the
-  // warning when it hasn't. A sandbox made by the API gets only the secrets attached at create. claude: a Claude
-  // sign-in, which gives way to sbx's own when the account has it.
-  secrets?: { name: string; missing: string; claude?: boolean }[];
+  // warning when it hasn't. A sandbox made by the API gets only the secrets attached at create. The Claude sign-in is
+  // sbx's, which every cloud create attaches: a layer brings none.
+  secrets?: { name: string; missing: string }[];
   // The first step of create, right after the sandbox runs and beside its workspace: for what needs neither, such as a
   // daemon. Every chosen layer's begin runs at once, whatever it needs, and the beside layers wait for them. Its strings
   // are warnings. A throw fails the create, once the begins and the workspace have ended, which removes the sandbox.
@@ -79,8 +79,8 @@ export interface Deps {
   repoProject?: (repo: string, ref?: string, opts?: { fetch?: boolean }) => Promise<{ project: Project; kits: string[] } | undefined>;
   gitIdentity?: () => Promise<GitIdentity | undefined>;
   saveAllow?: (dir: string, hosts: string[]) => Promise<{ added: string[]; project: Project }>;
-  // Which Claude sign-in an agent run uses on that side, or why it must not start (SignInCheck). See src/signin.ts.
-  claudeSignIn?: (where: Where, token: string | undefined, box: { name: string; id: string }) => Promise<SignInCheck>;
+  // Throws NoClaudeSignIn when an agent run on that side has no Claude sign-in it may use. See src/signin.ts.
+  claudeSignIn?: (where: Where, box: { name: string; id: string }) => Promise<void>;
   // Moves a sandbox to the other side. makeDs9 turns the arrival's info into a Box.
   move?: (box: Box, opts: MoveOptions) => Promise<{ info: BoxInfo; report: MoveReport }>;
   layers?: Record<string, Layer>;
@@ -107,7 +107,7 @@ export interface Ds9 {
   sweep(opts?: { dryRun?: boolean }): Promise<SweepResult>;
   // The registered layers, for the sweep.
   layers: Record<string, Layer>;
-  // The Claude sign-in DS9 stores in the cloud account for T3 threads (ds9 claude). Only createDs9's entry has it.
+  // sbx's Claude sign-ins, the only ones DS9 uses (ds9 claude status). Only createDs9's entry has it.
   claude?: ClaudeSignIns;
 }
 
@@ -185,14 +185,14 @@ function step<T>(signal: AbortSignal | undefined, p: Promise<T>): Promise<T> {
   });
 }
 
-// The names a create may give a Claude sign-in by: DS9's, sbx's, or the service of both.
-const CLAUDE_NAMES = new Set([CLAUDE_SECRET, SBX_CLAUDE_SECRET, "anthropic"]);
+// The names a create may give a Claude sign-in by: sbx's, or its service.
+const CLAUDE_NAMES = new Set([SBX_CLAUDE_SECRET, "anthropic"]);
 
-// The secrets a cloud create attaches beyond the ones it was given. First sbx's own Claude sign-in, when the account
-// has it and the create names no Claude sign-in: Docker's way to sign Claude in (docs/spikes.md, "sbx's own Claude
-// login"). Then the chosen layers' secrets the account has. A layer's Claude sign-in gives way to sbx's, or to one the
-// create names: the cloud refuses a sandbox with two. Each layer secret the account hasn't, or all when the list can't
-// be read, is a warning.
+// The secrets a cloud create attaches beyond the ones it was given. First sbx's own Claude sign-in, when the create
+// names no Claude sign-in: DS9's only way to sign Claude in (docs/spikes.md, "sbx's own Claude login"). An account
+// without it is a warning, since Claude can't run in the sandbox, and only a sandbox made after the sign-in gets it.
+// Then the chosen layers' secrets the account has. Each layer secret the account hasn't, or all when the list can't be
+// read, is a warning.
 async function cloudSecrets(backend: Backend, chosen: [string, Layer][], given: string[], warnings: string[]): Promise<string[]> {
   const wanted = chosen.flatMap(([, layer]) => layer.secrets ?? []);
   const named = given.some(n => CLAUDE_NAMES.has(n));
@@ -200,18 +200,16 @@ async function cloudSecrets(backend: Backend, chosen: [string, Layer][], given: 
   let names: string[];
   try { names = await timed("cloud secrets", () => backend.secretNames!()); } catch (e) {
     const failed = `couldn't list the Docker account's secrets (${reason(e)}), so`;
-    // A Claude sign-in a layer brings and sbx's are one warning, since only one of them would have been attached.
-    const claude = wanted.filter(w => w.claude === true).map(w => w.name);
-    if (!named) {
-      warnings.push(`${failed} no Claude sign-in from sbx${claude.length === 0 ? "" : " or DS9"} was attached (${[SBX_CLAUDE_SECRET, ...claude].join(", ")})`);
-    }
-    for (const w of wanted) if (w.claude !== true) warnings.push(`${failed} ${w.name} was not attached: ${w.missing}`);
+    if (!named) warnings.push(`${failed} sbx's Claude sign-in (${SBX_CLAUDE_SECRET}) was not attached: Claude can't run in this sandbox. Make a new one once the list works`);
+    for (const w of wanted) warnings.push(`${failed} ${w.name} was not attached: ${w.missing}`);
     return [];
   }
   const sbx = !named && names.includes(SBX_CLAUDE_SECRET);
   const found = sbx ? [SBX_CLAUDE_SECRET] : [];
+  if (!named && !sbx) {
+    warnings.push(`the Docker cloud account has no Claude sign-in from sbx, so Claude can't run in this sandbox. Run ${LOGIN_CLOUD}, then make a new sandbox: a cloud sandbox gets sbx's sign-in when it is made`);
+  }
   for (const w of wanted) {
-    if (w.claude === true && (sbx || named)) continue;
     if (names.includes(w.name)) found.push(w.name);
     else warnings.push(w.missing);
   }
@@ -384,11 +382,9 @@ export function makeDs9(deps: Deps): Ds9 {
       // (the CLI resolves `--kit ./x` against the folder it runs in, so `--kit ./.ds9/node` from the project folder is the file's kit).
       const kits = once([...ownKits, ...chosen.flatMap(([, layer]) => layer.kits ?? [])]);
       const cloudKits = where === "cloud" && kits.length > 0;
-      // The cloud refuses a sandbox with two Claude sign-ins attached, but only after the template is made. The service
-      // name "anthropic" may be either of them, so only the two names count here.
-      const claudeNamed = once((options.secrets ?? []).filter(n => n === CLAUDE_SECRET || n === SBX_CLAUDE_SECRET));
-      if (where === "cloud" && claudeNamed.length > 1) {
-        throw new Ds9Error("create", `a cloud sandbox takes one Claude sign-in, and this create names ${claudeNamed.length}: ${claudeNamed.join(", ")}. Give only one of them`);
+      // DS9's old Claude sign-in is no longer attached: an agent run would refuse a sandbox that has it.
+      if (where === "cloud" && (options.secrets ?? []).includes(OLD_CLAUDE_SECRET)) {
+        throw new Ds9Error("create", `${OLD_CLAUDE_SECRET} is the Claude sign-in an older DS9 stored, and DS9 no longer uses it: leave it out, and sbx's sign-in (${SBX_CLAUDE_SECRET}) is attached. To remove it from the account: sbx --cloud secret rm ${OLD_CLAUDE_SECRET}`);
       }
       if (cloudKits) {
         if (options.base !== undefined) {

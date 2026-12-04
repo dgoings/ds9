@@ -26,8 +26,15 @@ ds9 setup
 ```
 
 `ds9 setup` signs you in and checks your accounts. You need a Docker account
-that can use Docker Sandboxes. The whole setup, step by step, is in
-[docs/setup.md](docs/setup.md).
+that can use Docker Sandboxes, and a Claude subscription. Claude in a
+sandbox signs in through `sbx`. Setup asks for that, or run it yourself:
+
+```fish
+ds9 claude login
+ds9 claude login --cloud
+```
+
+The whole setup, step by step, is in [docs/setup.md](docs/setup.md).
 
 To run from a checkout instead, you need Node 26, `sbx` and `gh`:
 

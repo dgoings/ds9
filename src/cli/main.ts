@@ -8,7 +8,7 @@ import type { TailscaleCredentials } from "../tailnet/api.ts";
 import { tailscaleCredentials } from "../tailnet/credentials.ts";
 import { t3Cli } from "../t3/t3.ts";
 import { commands, PROMPT_AFTER, THREAD_PROMPT_AFTER, UsageError, type Values } from "./commands.ts";
-import { claudeToken, dockerCredentials } from "./credentials.ts";
+import { dockerCredentials } from "./credentials.ts";
 import { timed } from "../timing.ts";
 import { errorJson, USAGE } from "./output.ts";
 import { terminalPrompter, type Prompter } from "./setup.ts";
@@ -24,6 +24,8 @@ export interface Io {
   runner?: Runner;
   // True when stdout is a terminal, which is when pair colors its QR.
   isTTY?: boolean;
+  // True when stdin and stdout are both a terminal, which ds9 claude login needs to sign in.
+  terminal?: boolean;
   // For ds9 sweep install and uninstall; the user's home folder, user id, `bin/ds9` of this checkout and platform unless given.
   home?: string; uid?: number; program?: string; platform?: string;
   // For ds9 setup: where it asks, when stdin is a terminal. Absent, setup only reports.
@@ -62,7 +64,7 @@ export async function main(argv: string[], io: Io): Promise<number> {
     // A command that needs no sandboxes (the sweep job) builds no Ds9 and reads no Docker credentials.
     if ("standalone" in job) return await job.standalone();
     const runner = io.runner ?? spawnRunner;
-    const t3 = { cli: t3Cli(io.env, io.home ?? homedir()), claudeToken: () => claudeToken(io.env, runner) };
+    const t3 = { cli: t3Cli(io.env, io.home ?? homedir()) };
     const ds9 = io.ds9 ?? createDs9({ ...await dockerOptions(io), tailnet: tailnetOptions(io), t3 });
     return await job(ds9);
   } catch (e) {
@@ -139,6 +141,7 @@ if (import.meta.main) {
     stdoutBytes: d => { process.stdout.write(d); },
     stderr: s => { process.stderr.write(s); },
     isTTY: process.stdout.isTTY === true,
+    terminal: process.stdin.isTTY === true && process.stdout.isTTY === true,
     cwd: process.cwd(),
     env: process.env,
   };

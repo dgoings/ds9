@@ -10,7 +10,9 @@ import type { Runner } from "../proc.ts";
 import { hasItem, itemAccount, storable, storeItem } from "../keychain.ts";
 import { T3, t3Cli } from "../t3/t3.ts";
 import { TAILSCALE_ITEMS } from "../tailnet/credentials.ts";
-import { CLAUDE_ITEM, DOCKER_ITEMS } from "./credentials.ts";
+import { DOCKER_ITEMS } from "./credentials.ts";
+import { claudeLogin, loginFix, place as side, sbxHasClaude } from "./login.ts";
+import { OLD_CLAUDE_SECRET } from "../claude.ts";
 
 export interface Prompter {
   // A line the user types, shown as typed. Undefined at the end of input.
@@ -19,6 +21,8 @@ export interface Prompter {
   secret(question: string): Promise<string | undefined>;
   // Ends the session: the terminal goes back to how it was. Setup calls it once, at the end.
   close?(): void;
+  // Gives the terminal back until the next question, for a program the user works in (ds9 claude login's sign-in).
+  pause?(): void;
 }
 
 // Ctrl-C at a prompt. ds9 setup stops with exit 130.
@@ -37,6 +41,9 @@ export interface SetupDeps {
   skillSource: string;
   // Absent: nothing to ask in, so setup only reports.
   prompt?: Prompter;
+  // The Docker cloud account's Claude sign-ins that aren't sbx's, for the one an older DS9 stored. Asked once the Docker
+  // token is in; absent, or failing, nothing is said about it.
+  cloudClaude?: () => Promise<string[]>;
   out: (text: string) => void;
 }
 // replaceSkill: put this install's copy of the skill in place of a symlink or a copy DS9 didn't make (not with check).
@@ -54,6 +61,8 @@ interface Found { state: StepState; detail: string; fix?: string; next?: string;
 interface Step { id: string; title: string; check: () => Promise<Found> }
 
 const SKILL = "ds9-subagents";
+// The keychain item of the Claude token an older DS9 read. DS9 never reads or removes it now.
+const OLD_CLAUDE_ITEM = "ds9-claude-token";
 const MARKER = ".ds9-install.json";
 const SBX_INSTALL = "brew install docker/tap/sbx";
 // The oldest sbx DS9 is checked against. 0.55 changed how rm, host folders and secret headers behave.
@@ -209,8 +218,25 @@ function plan(deps: SetupDeps, opts: SetupOptions, interactive: boolean): Step[]
   const where = (r: { from: "env" | "keychain" }, vars: string[], names: string[]): string =>
     r.from === "env" ? `from ${vars.join(" and ")}` : `in the keychain (${names.join(", ")})`;
 
+  // What an older DS9 left: the keychain item of its Claude token, and its Claude sign-in in the cloud account.
+  const leftovers = async (): Promise<string[]> => {
+    const notes: string[] = [];
+    if (await hasItem(runner, OLD_CLAUDE_ITEM)) {
+      notes.push(`The keychain item ${OLD_CLAUDE_ITEM} holds the Claude token an older DS9 used. DS9 no longer reads it. To remove it: security delete-generic-password -s ${OLD_CLAUDE_ITEM}`);
+    }
+    if (dockerOk && deps.cloudClaude !== undefined) {
+      let others: string[] = [];
+      try { others = await deps.cloudClaude(); } catch { others = []; }
+      if (others.includes(OLD_CLAUDE_SECRET)) {
+        notes.push(`The Docker cloud account has ${OLD_CLAUDE_SECRET}, the Claude sign-in an older DS9 stored. DS9 no longer uses it. To remove it: sbx --cloud secret rm ${OLD_CLAUDE_SECRET}`);
+      }
+    }
+    return notes;
+  };
   let sbxThere = true;
+  let sbxIn = false;
   let ghSignedIn = false;
+  let dockerOk = false;
   const steps: Step[] = [
     {
       id: "macos", title: "macOS",
@@ -271,7 +297,8 @@ function plan(deps: SetupDeps, opts: SetupOptions, interactive: boolean): Step[]
       id: "sbx-login", title: "sbx signed in",
       check: async () => {
         if (!sbxThere) return { state: "missing", detail: "sbx isn't installed", fix: `Install sbx first: ${SBX_INSTALL}`, next: SBX_INSTALL };
-        return await sbxSignedIn(runner) ? { state: "ok", detail: "yes" }
+        sbxIn = await sbxSignedIn(runner);
+        return sbxIn ? { state: "ok", detail: "yes" }
           : { state: "missing", detail: "no", fix: "In another terminal, sign in to your Docker account: sbx login\nDS9 never runs it for you.", next: "sbx login" };
       },
     },
@@ -312,6 +339,7 @@ function plan(deps: SetupDeps, opts: SetupOptions, interactive: boolean): Step[]
         const names = [DOCKER_ITEMS.username, DOCKER_ITEMS.token];
         const vars = ["DS9_DOCKER_USERNAME", "DS9_DOCKER_TOKEN"];
         const r = await items(names, vars);
+        dockerOk = "from" in r;
         if ("from" in r) return { state: "ok", detail: where(r, vars, names) };
         return {
           state: "missing", detail: `cloud sandboxes need it: ${r.lacking.join(" and ")} not in the keychain`,
@@ -326,27 +354,42 @@ function plan(deps: SetupDeps, opts: SetupOptions, interactive: boolean): Step[]
       },
     },
     {
-      id: "claude-token", title: "Claude token",
+      // sbx's own Claude sign-ins, which ds9 claude login makes, and the only ones DS9 uses. An older DS9 used a Claude
+      // token; what is left of it is named, with the command to remove it, and never removed.
+      id: "claude-signin", title: "Claude sign-in",
       check: async () => {
-        if (set("CLAUDE_CODE_OAUTH_TOKEN")) return { state: "ok", detail: "from CLAUDE_CODE_OAUTH_TOKEN" };
-        if (await hasItem(runner, CLAUDE_ITEM)) return { state: "ok", detail: `in the keychain (${CLAUDE_ITEM})` };
-        // A Claude sign-in sbx stores stands in for the token on its side. A listing that fails counts as none.
-        const [laptop, cloud] = sbxThere ? await Promise.all([false, true].map(async c => (await sbxClaude(runner, c)) === true)) : [false, false];
-        if (laptop && cloud) return { state: "ok", detail: "not needed: sbx has a stored Claude sign-in on the laptop and in the cloud" };
-        const getToken = "For a token, run in another terminal: claude setup-token\nThen run ds9 setup to store it.";
-        if (laptop) {
-          return {
-            state: "note", detail: "laptop sandboxes use sbx's stored Claude sign-in; cloud runs still need the token",
-            fix: `For cloud runs, sign sbx in to Claude in the cloud: sbx --cloud secret set anthropic --oauth\n${getToken}`,
-          };
+        if (!sbxThere) return { state: "missing", detail: "sbx isn't installed", fix: `Install sbx first: ${SBX_INSTALL}`, next: SBX_INSTALL, wait: false };
+        const sides = await Promise.all([false, true].map(async cloud => {
+          try { return { cloud, has: await sbxHasClaude(runner, cloud) }; } catch { return { cloud, has: undefined }; }
+        }));
+        const lacking = sides.filter(x => x.has !== true).map(x => x.cloud);
+        if (lacking.length === 0) {
+          const old = await leftovers();
+          const detail = "sbx has a Claude sign-in on the laptop and in the cloud";
+          return old.length === 0 ? { state: "ok", detail } : { state: "note", detail: `${detail}. An older DS9 left Claude credentials it no longer uses`, fix: old.join("\n") };
         }
-        if (cloud) return { state: "note", detail: "cloud sandboxes use sbx's Claude sign-in; laptop runs still need the token", fix: getToken };
+        const unread = sides.filter(x => x.has === undefined).map(x => x.cloud);
+        const detail = `sbx has no Claude sign-in ${lacking.map(side).join(" or ")}${unread.length === 0 ? "" : ` (DS9 couldn't list sbx's secrets ${unread.map(side).join(" or ")})`}`;
+        // A side can be signed in now once sbx is signed in, and the cloud once the Docker token is in.
+        const blocked = (cloud: boolean): string | undefined => !sbxIn ? "Sign sbx in first: sbx login"
+          : cloud && !dockerOk ? "Cloud sandboxes need the Docker token first (the step above)" : undefined;
+        const lines = lacking.map(cloud => blocked(cloud) === undefined ? loginFix(cloud) : `${loginFix(cloud)}  (${blocked(cloud)})`);
+        const ready = lacking.filter(cloud => blocked(cloud) === undefined);
+        const old = await leftovers();
         return {
-          state: "missing", detail: `ds9 agent needs it: ${CLAUDE_ITEM} not in the keychain`,
-          fix: "In another terminal, run: claude setup-token\nIt prints a token that lasts a year. "
-            + (interactive ? "Paste it here." : "Then run ds9 setup to store it."),
-          next: "claude setup-token",
-          ...(interactive ? { act: () => fill([{ item: CLAUDE_ITEM, ask: "Claude token (not shown): ", secret: true }]) } : {}),
+          state: "missing", detail, next: loginFix(lacking[0]!),
+          fix: `To sign in ${lacking.map(side).join(" and ")}, run:\n${lines.join("\n")}${old.map(l => `\n${l}`).join("")}`,
+          ...(interactive && ready.length > 0 ? {
+            act: async () => {
+              for (const cloud of ready) {
+                const answer = await deps.prompt!.line(`Sign in to Claude ${side(cloud)} now? [Y/n] `);
+                if (answer === undefined || !/^\s*(y(es)?)?\s*$/i.test(answer)) continue;
+                deps.prompt!.pause?.();
+                // Ctrl-C during the sign-in ends setup, as it does at a prompt.
+                if (await signIn(deps, cloud) === "interrupted") throw new SetupInterrupted();
+              }
+            },
+          } : { wait: false as const }),
         };
       },
     },
@@ -422,7 +465,7 @@ function plan(deps: SetupDeps, opts: SetupOptions, interactive: boolean): Step[]
         id: "t3-labs", title: "T3 linked environments",
         check: async () => ({
           state: "note", detail: "DS9 can't check this setting",
-          fix: "In the T3 Code app, turn on Settings, Labs, Linked environments.\nFor T3 threads in cloud sandboxes, sbx's cloud Claude sign-in is used. Without one, run ds9 claude store once the Docker and Claude tokens are in.",
+          fix: "In the T3 Code app, turn on Settings, Labs, Linked environments.\nT3 threads in cloud sandboxes use sbx's cloud Claude sign-in: ds9 claude login --cloud.",
         }),
       },
     );
@@ -430,19 +473,28 @@ function plan(deps: SetupDeps, opts: SetupOptions, interactive: boolean): Step[]
   return steps;
 }
 
-const place = (cloud: boolean): string => (cloud ? "in the cloud" : "on the laptop");
+const place = side;
 const setGithub = (cloud: boolean): string[] => ["sbx", ...(cloud ? ["--cloud"] : []), "secret", "set", "github"];
+
+// ds9 claude login's sign-in, for one side, with what it found said in setup's indented lines.
+async function signIn(deps: SetupDeps, cloud: boolean): Promise<"interrupted" | undefined> {
+  const say = (text: string): void => deps.out(indent(text.replace(/\n$/, "")));
+  let r;
+  try { r = await claudeLogin({ runner: deps.runner, out: say, terminal: true }, cloud); } catch (e) {
+    say(e instanceof Error ? e.message : String(e));
+    return;
+  }
+  if (r.state === "signed-in" || r.state === "already") say(`sbx has a Claude sign-in ${side(cloud)} now.`);
+  else if (r.state === "not-signed-in") {
+    say(`sbx has no Claude sign-in ${side(cloud)} (${r.interrupted ? "interrupted" : r.why}). To try again later: ${loginFix(cloud)}`);
+    if (r.interrupted) return "interrupted";
+  }
+  return undefined;
+}
 
 // Whether sbx has a secret for github, from names only; undefined when sbx can't list them. `--service github -q` lists
 // only the service's name, on the laptop and in the cloud alike (checked 2026-12-04: it prints "github"). What sbx
 // prints is read here and never shown.
-// Whether sbx stores a Claude sign-in on that side. Undefined when it can't list them.
-async function sbxClaude(runner: Runner, cloud: boolean): Promise<boolean | undefined> {
-  const r = await answers(runner, ["sbx", ...(cloud ? ["--cloud"] : []), "secret", "ls", "--service", "anthropic", "-q"]);
-  if (r === undefined || r.code !== 0) return undefined;
-  return r.stdout.split("\n").some(l => l.trim() !== "");
-}
-
 async function githubSecret(runner: Runner, cloud: boolean): Promise<boolean | undefined> {
   const r = await answers(runner, ["sbx", ...(cloud ? ["--cloud"] : []), "secret", "ls", "--service", "github", "-q"]);
   if (r === undefined || r.code !== 0) return undefined;
@@ -688,5 +740,5 @@ export function terminalPrompter(stdin: TtyIn, stdout: { write(text: string): un
     if (!secret && typed !== "") stdout.write(typed);
     start();
   });
-  return { line: q => ask(q, false), secret: q => ask(q, true), close: stop };
+  return { line: q => ask(q, false), secret: q => ask(q, true), close: stop, pause: stop };
 }

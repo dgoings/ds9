@@ -524,20 +524,25 @@ test("secrets that can't be read add no warning and never fail the move", async 
   assert.deepEqual(local.boxes, []);
   assert.equal(cloud.calls.some(c => c[0] === "stop"), false);
 });
-// The account's Claude sign-ins other than ds9-claude and sbx's own login: a sandbox moved to the cloud may take one
-// (not measured), and then ds9 agent refuses to run there and its T3 threads may use it. sbx's own is fine: ds9 agent
-// and T3 threads use it.
-const OTHER_SIGN_IN = "the Docker cloud account holds a Claude sign-in that is neither sbx's nor DS9's (my-claude), and ds9-a may have taken it on arrival (not measured). If it did, ds9 agent refuses to run there, and its T3 threads may use it";
-test("a move to the cloud warns when the account holds a Claude sign-in that is neither sbx's nor DS9's", async () => {
+// The account's Claude sign-ins other than sbx's own login, DS9's old ds9-claude among them: a sandbox moved to the
+// cloud may take one (not measured), and then ds9 agent refuses to run there and its T3 threads may use it. sbx's own
+// is fine: ds9 agent and T3 threads use it.
+const OTHER_SIGN_IN = (names: string) => `the Docker cloud account holds a Claude sign-in that isn't sbx's (${names}), and ds9-a may have taken it on arrival (not measured). If it did, ds9 agent refuses to run there, and its T3 threads may use it`;
+test("a move to the cloud warns when the account holds a Claude sign-in that isn't sbx's, DS9's old one among them", async () => {
   cloud.secretNames = async () => ["github"];
   cloud.secrets = async () => [{ displayName: "github", serviceType: "github" }, { displayName: "ds9-claude", serviceType: "anthropic" }, { displayName: "docker-sbx:anthropic", serviceType: "anthropic" }, { displayName: "my-claude", serviceType: "anthropic" }];
   let moved = await setUp("local").move({ to: "cloud" });
-  assert.deepEqual(moved.report.warnings, [OTHER_SIGN_IN]);
+  assert.deepEqual(moved.report.warnings, [OTHER_SIGN_IN("ds9-claude, my-claude")]);
   assert.equal(moved.info.where, "cloud");
 
+  fresh();
+  cloud.secretNames = async () => ["github"];
+  cloud.secrets = async () => [{ displayName: "ds9-claude", serviceType: "anthropic" }];
+  moved = await setUp("local").move({ to: "cloud" });
+  assert.deepEqual(moved.report.warnings, [OTHER_SIGN_IN("ds9-claude")]);
+
   for (const answer of [
-    async () => [{ displayName: "ds9-claude", serviceType: "anthropic" }],
-    async () => [{ displayName: "ds9-claude", serviceType: "anthropic" }, { displayName: "docker-sbx:anthropic", serviceType: "anthropic" }],
+    async () => [{ displayName: "docker-sbx:anthropic", serviceType: "anthropic" }],
     async () => { throw new Error("401 unauthorized"); },
   ]) {
     fresh();

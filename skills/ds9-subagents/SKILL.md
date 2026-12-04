@@ -129,9 +129,10 @@ If T3 says the link has expired, start the sandbox and link it again: `ds9 start
 
 ## The Claude sign-in
 
-`ds9 agent` and T3 threads sign in to Claude by themselves. When sbx has a stored Claude sign-in for the sandbox's side, they use it, and need no token: `ds9 agent` then says `this run uses sbx's stored Claude sign-in` (`"signIn":"sbx"` in `--json`). Otherwise `ds9 agent` finds the token: from `CLAUDE_CODE_OAUTH_TOKEN`, else from the keychain item `ds9-claude-token`.
-If it says there is no Claude token, stop and tell the user to run `ds9 setup`. Never run an `sbx` command yourself.
-Never put a token in a command, a flag, a file or the task text. `--secret` is not for the Claude token: DS9 attaches sbx's cloud Claude sign-in by itself.
+`ds9 agent` and T3 threads sign in to Claude by themselves, with sbx's Claude sign-in on the sandbox's side. DS9 uses no Claude token.
+If `ds9 agent` says there is no Claude sign-in, stop and tell the user to run the command it names: `ds9 claude login` for the laptop, `ds9 claude login --cloud` for the cloud. It asks the user to sign in, so never run it yourself, and never run an `sbx` command yourself. A cloud sandbox made before the cloud sign-in has none: make a new one after it.
+`ds9 claude status` shows the sign-in on each side. It changes nothing, so you may run it.
+Never put a token in a command, a flag, a file or the task text. `--secret` is not for Claude: DS9 attaches sbx's cloud Claude sign-in by itself.
 
 ## The task text
 
