@@ -1,14 +1,25 @@
 #!/bin/sh
-# Run the TypeScript ds9 from the repo this shim lives in, following symlinks.
+# Run the TypeScript ds9 from the folder this shim lives in, following symlinks.
 src=$0
 while [ -h "$src" ]; do
     dir=$(cd "$(dirname "$src")" && pwd)
     src=$(readlink "$src")
     case $src in /*) ;; *) src=$dir/$src ;; esac
 done
-root=$(cd "$(dirname "$src")/.." && pwd)
+root=$(cd "$(dirname "$src")/.." && pwd -P)
+# Installed by brew, the shim lives in <prefix>/Cellar/ds9/<version>/libexec, and the formula's node is the one to run.
+case $root in
+    */Cellar/ds9/*/libexec)
+        prefix=${root%/Cellar/ds9/*}
+        if [ -x "$prefix/opt/node/bin/node" ]; then
+            PATH=$prefix/opt/node/bin:$PATH
+            export PATH
+        fi
+        ;;
+esac
 major=$(node --version 2>/dev/null | sed 's/^v//; s/\..*//')
 if [ "${major:-0}" -lt 26 ]; then
+    # A checkout falls back to the newest Node 26 that nvm installed.
     newest=$(ls -d "$HOME"/.local/share/nvm/v26.*/bin/node 2>/dev/null | sort -V | tail -n 1)
     if [ -n "$newest" ]; then
         PATH=$(dirname "$newest"):$PATH

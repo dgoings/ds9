@@ -1,7 +1,6 @@
 import { test, beforeEach } from "node:test";
-import { SIGN_IN_DAYS } from "../src/signin.ts";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { interruptHandler, interruptible, main, type Io } from "../src/cli/main.ts";
@@ -17,6 +16,7 @@ import { FakeBackend, FakeCloudApi, FakeRunner } from "./fakes.ts";
 import { createDs9 } from "../src/index.ts";
 import { USAGE } from "../src/cli/output.ts";
 import { encode, render } from "../src/t3/qr.ts";
+import { SIGN_IN_DAYS } from "../src/signin.ts";
 
 // The agent run a fake box hands out. `lines` are what messages() yields; with `hang`, it then waits for the signal.
 class FakeAgentRun {
@@ -1469,11 +1469,12 @@ test("claude store --json stores the OAuth kind in the cloud account and prints 
 
 test("claude store says where the sign-in went, in words", async () => {
   const c = claudeIo();
-  // The store dates the sign-in by the real clock, so the day it lasts until is worked out the same way.
-  const until = new Date(Date.now() + SIGN_IN_DAYS * 24 * 3600 * 1000).toISOString().slice(0, 10);
   assert.equal(await main(["claude", "store"], c.io), 0);
   assert.match(c.out(), /Stored the Claude sign-in ds9-claude in the Docker cloud account/);
-  assert.ok(c.out().includes(`lasts until ${until}`), c.out());
+  // The sign-in lasts SIGN_IN_DAYS from when it was stored, by the real clock.
+  const before = new Date(Date.now() - 60_000), after = new Date(Date.now() + 60_000);
+  const lasts = (at: Date): string => new Date(at.getTime() + SIGN_IN_DAYS * 24 * 3600 * 1000).toISOString().slice(0, 10);
+  assert.match(c.out(), new RegExp(`It lasts until (${lasts(before)}|${lasts(after)}):`));
   assert.match(c.out(), /laptop/);
   assert.equal(c.leaks(), false);
   rmSync(c.home, { recursive: true, force: true });
@@ -1644,3 +1645,41 @@ test("thread with a prompt that starts with - says to put it after --", async ()
   assert.equal(await main(["thread", "ds9-a", "-x"], t), 2);
   assert.match(t.err, /A prompt that starts with "-" goes after --/);
 });
+
+// The version is package.json's, so a release tag and the program it installs agree.
+const packageVersion = (JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string }).version;
+for (const argv of [["version"], ["--version"]])
+  test(`ds9 ${argv[0]} prints package.json's version and builds no Ds9`, async () => {
+    const io: Io = { ...t, ds9: undefined };
+    assert.equal(await main(argv, io), 0);
+    assert.equal(t.out, `ds9 ${packageVersion}\n`);
+    assert.equal(t.err, "");
+  });
+test("ds9 version --json prints the version on one line", async () => {
+  assert.equal(await main(["version", "--json"], t), 0);
+  assert.deepEqual(JSON.parse(t.out), { version: packageVersion });
+});
+test("ds9 version takes no arguments", async () => {
+  assert.equal(await main(["version", "x"], t), 2);
+  assert.match(t.err, /version takes no arguments/);
+});
+for (const argv of [["--help"], ["-h"], ["help"]])
+  test(`ds9 ${argv[0]} prints the usage to stdout and succeeds`, async () => {
+    assert.equal(await main(argv, t), 0);
+    assert.equal(t.out, USAGE);
+    assert.equal(t.err, "");
+  });
+test("the usage names version", () => { assert.match(USAGE, /\n {2}ds9 version\n/); });
+// --json may come anywhere, as it does for every other command.
+for (const argv of [["--json", "--version"], ["--version", "--json"], ["--json", "version"]])
+  test(`ds9 ${argv.join(" ")} prints the version as JSON`, async () => {
+    assert.equal(await main(argv, t), 0);
+    assert.deepEqual(JSON.parse(t.out), { version: packageVersion });
+    assert.equal(t.err, "");
+  });
+for (const argv of [["-h", "--json"], ["--json", "--help"], ["--json", "help"]])
+  test(`ds9 ${argv.join(" ")} prints the usage and succeeds`, async () => {
+    assert.equal(await main(argv, t), 0);
+    assert.equal(t.out, USAGE);
+    assert.equal(t.err, "");
+  });

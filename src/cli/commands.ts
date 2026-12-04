@@ -20,6 +20,7 @@ import { parseDuration } from "../units.ts";
 import { sendThread, startThread, threadState, type ThreadRun, type ThreadStartOptions } from "../thread.ts";
 import { CLAUDE_SECRET } from "../signin.ts";
 import { claudeToken } from "./credentials.ts";
+import { ds9Version } from "./version.ts";
 import type { Io } from "./main.ts";
 import { boxTable, entryList, errorJson, lineBreak, moved, refusedLine, removed, runTable, stoppedLine, sweepJobText, sweepText, TRUNCATED, warningLine } from "./output.ts";
 
@@ -656,6 +657,21 @@ const sweep: Command = {
   },
 };
 
+// ds9 version (and --version): the version of this program. It builds no Ds9.
+const version: Command = {
+  options: json,
+  plan: p => {
+    if (p.positionals.length > 0) throw new UsageError("version takes no arguments");
+    return {
+      standalone: async () => {
+        const v = ds9Version();
+        out(p.io, p.values, { version: v }, `ds9 ${v}\n`);
+        return 0;
+      },
+    };
+  },
+};
+
 // Serves a port of a sandbox on the tailnet over HTTPS. On a T3 sandbox that takes 443 from ds9 pair --https, which says so.
 const serve: Command = {
   options: { ...side, ...json },
@@ -856,4 +872,4 @@ const claude: Command = {
   },
 };
 
-export const commands: Record<string, Command> = { claude, create, kit, run, exec, runs, logs, kill, ls, stop, start, rm, net, agent, move, sweep, serve, link: linkCommand, pair: pairCommand, thread };
+export const commands: Record<string, Command> = { claude, create, kit, run, exec, runs, logs, kill, ls, stop, start, rm, net, agent, move, sweep, serve, link: linkCommand, pair: pairCommand, thread, version };

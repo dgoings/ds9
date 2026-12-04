@@ -30,7 +30,7 @@ export interface Io {
 export async function main(argv: string[], io: Io): Promise<number> {
   // Everything after the first `--` is the command to run, untouched.
   const split = argv.indexOf("--");
-  const flags = split === -1 ? argv : argv.slice(0, split);
+  let flags = split === -1 ? argv : argv.slice(0, split);
   const rest = split === -1 ? undefined : argv.slice(split + 1);
   // Read from the raw arguments, since the parse may be what failed.
   const wantsJson = flags.includes("--json");
@@ -39,6 +39,13 @@ export async function main(argv: string[], io: Io): Promise<number> {
     if (wantsJson) io.stdout(errorJson(new Ds9Error("usage", why ?? "give a command")));
     return 2;
   };
+  // Help and the version take --json anywhere, as every command does.
+  const bare = flags.filter(f => f !== "--json");
+  if (bare.length === 1 && (bare[0] === "--help" || bare[0] === "-h" || bare[0] === "help")) {
+    io.stdout(USAGE);
+    return 0;
+  }
+  if (bare[0] === "--version" || bare[0] === "version") flags = ["version", ...bare.slice(1), ...(wantsJson ? ["--json"] : [])];
   const name = flags[0];
   if (name === undefined || flags.every(f => f === "--json")) return usage();
   const command = Object.hasOwn(commands, name) ? commands[name] : undefined;

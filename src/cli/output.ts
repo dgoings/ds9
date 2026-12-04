@@ -38,6 +38,7 @@ export const USAGE = `Usage: ds9 <command> [flags]
   ds9 thread <box> [flags] -- "<prompt>"
   ds9 thread send <box> <thread> "<message>" [--wait] [--cloud|--local]
   ds9 thread status <box> <thread> [--cloud|--local]
+  ds9 version
 
 Every command takes --json. --cloud or --local picks the copy in the cloud or on the laptop
 when both sides have a sandbox of that name.

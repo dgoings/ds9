@@ -471,6 +471,10 @@ gives its flag. `create` and `run` are on the laptop unless you give
 the sandbox on the other side from `--to`, and the other two look at both
 sides.
 
+`ds9 version` (or `ds9 --version`) prints `ds9 <version>`, the version in
+`package.json`; with `--json`, `{"version":"<version>"}`. `ds9 --help` prints
+the usage on stdout and exits 0.
+
 ### `ds9 create`
 
 ```fish
@@ -1144,7 +1148,10 @@ ds9 sweep uninstall
 `~/Library/LaunchAgents/com.ds9.sweep.plist` and loads it. It prints
 `Installed and loaded <plist>. It runs ds9 sweep every hour. The log is
 ~/.ds9/log/sweep.log`. The job runs this checkout's `bin/ds9 sweep` every
-hour, not at load, so leave the checkout where it is. A loaded job of that
+hour, not at load, so leave the checkout where it is. A `ds9` installed with
+Homebrew writes `<prefix>/opt/ds9/bin/ds9` (such as
+`/opt/homebrew/opt/ds9/bin/ds9`) instead of its versioned Cellar folder, so the
+job keeps working after `brew upgrade`. A loaded job of that
 label, an older one included, is unloaded and loaded again: `install`
 replaces it.
 
