@@ -7,6 +7,7 @@ import type { Runner } from "../proc.ts";
 import { ensureService, serve, startService } from "../tailnet/layer.ts";
 import type { ExecResult } from "../types.ts";
 import { signInProblem } from "../signin.ts";
+import { agentOf } from "../agents.ts";
 import { timed } from "../timing.ts";
 import { answering, environmentsAt, hasT3, link, LINK_LABEL, mintToken, NO_T3_CLI, nodeAddress, servedT3, SHORT_PROBE, T3_PORT, T3_ROUTE, workerUrl } from "./link.ts";
 import type { T3 } from "./t3.ts";
@@ -55,10 +56,10 @@ const keep = (box: Box): Promise<boolean> => ensureService(box, "t3", SERVER, AN
 interface Wait { sleep?: (ms: number) => Promise<void>; now?: () => Date; stopped?: () => boolean }
 // T3 threads sign in to Claude with sbx's sign-in, as agent runs do (src/signin.ts): the T3 server holds no token. A
 // warning when a sandbox's threads have no sign-in they may use. Nothing is changed. In the cloud it needs the API, so
-// only the laptop is checked here; ds9 link, pair and thread check both sides through ds9.claude.
+// only the laptop is checked here; ds9 link, pair and thread check both sides through ds9.signIns.
 export async function laptopSignIn(box: Box, runner: Runner): Promise<string[]> {
   if (box.info.where === "cloud") return [];
-  const problem = await signInProblem({ runner }, "local", box.info);
+  const problem = await signInProblem({ runner }, agentOf(box.info), "local", box.info);
   return problem === undefined ? [] : [threadsWarning(box.info.name, problem)];
 }
 export const threadsWarning = (name: string, problem: string): string => `T3 threads in ${name} can't sign in to Claude: ${problem}`;

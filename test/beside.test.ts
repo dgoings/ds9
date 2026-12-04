@@ -65,7 +65,7 @@ beforeEach(() => {
 test("a beside layer runs while the workspace steps run, and a layer that needs it runs after both", async () => {
   const ds9 = makeDs9({ local, layers: layers() });
   const mkdir = local.hold("exec", isMkdir);
-  const p = ds9.create({ where: "local", name: "ds9-a", layers: ["app"] });
+  const p = ds9.create({ agent: "claude", where: "local", name: "ds9-a", layers: ["app"] });
   await mkdir.reached;
   await net.started.promise; // the layer started while mkdir is still held
   assert.deepEqual(heard.slice(1), ["net created ds9-a"]);
@@ -82,7 +82,7 @@ test("a beside layer runs while the workspace steps run, and a layer that needs 
 test("ahead work starts after the name check and before the sandbox's create ends", async () => {
   const ds9 = makeDs9({ local, layers: layers() });
   const create = local.hold("create");
-  const p = ds9.create({ where: "local", name: "ds9-a", layers: ["app"] });
+  const p = ds9.create({ agent: "claude", where: "local", name: "ds9-a", layers: ["app"] });
   await create.reached;
   assert.deepEqual(heard, ["ahead ds9-a after list"]); // the name check, then the create, which is still held
   create.release();
@@ -93,14 +93,14 @@ test("ahead work starts after the name check and before the sandbox's create end
 test("a generated name is the one ahead work gets", async () => {
   const ds9 = makeDs9({ local, layers: layers() });
   net.finish.resolve();
-  const box = await ds9.create({ where: "local", layers: ["net"] });
+  const box = await ds9.create({ agent: "claude", where: "local", layers: ["net"] });
   assert.match(heard[0]!, new RegExp(`^ahead ${box.info.name} after `));
 });
 
 test("a failed workspace step waits for the beside layer before the sandbox is removed", async () => {
   const ds9 = makeDs9({ local, layers: layers() });
   local.execAnswers = [{ exitCode: 1, stdout: "", stderr: "no space" }];
-  const p = ds9.create({ where: "local", name: "ds9-a", layers: ["app"] });
+  const p = ds9.create({ agent: "claude", where: "local", name: "ds9-a", layers: ["app"] });
   await net.started.promise;
   await tick(); await tick();
   assert.equal(removes(), 0); // the layer is still running
@@ -116,7 +116,7 @@ test("a failed beside layer waits for the workspace steps, and its error is thro
   const ds9 = makeDs9({ local, layers: layers() });
   net.fail = new Ds9Error("tailnet", "the tailnet login failed in ds9-a: nope");
   const mkdir = local.hold("exec", isMkdir);
-  const p = ds9.create({ where: "local", name: "ds9-a", layers: ["app"] });
+  const p = ds9.create({ agent: "claude", where: "local", name: "ds9-a", layers: ["app"] });
   await net.started.promise;
   net.finish.resolve();
   await tick(); await tick();
@@ -131,7 +131,7 @@ test("when both branches fail, the first error is thrown with what the other lef
   const ds9 = makeDs9({ local, layers: layers() });
   net.fail = new Ds9Error("tailnet", "late failure", { leftBehind: ["tailnet node ds9-a"] });
   local.execAnswers = [{ exitCode: 1, stdout: "", stderr: "no space" }];
-  const p = ds9.create({ where: "local", name: "ds9-a", layers: ["app"] });
+  const p = ds9.create({ agent: "claude", where: "local", name: "ds9-a", layers: ["app"] });
   await net.started.promise;
   await tick();
   net.finish.resolve();
@@ -149,7 +149,7 @@ test("the same, the other way round: the layer failed first", async () => {
   net.fail = new Ds9Error("tailnet", "early failure", { leftBehind: ["tailnet node ds9-a"] });
   const clone = local.hold("exec", isClone);
   local.execAnswers = [ok, { exitCode: 128, stdout: "", stderr: "repo not found" }];
-  const p = ds9.create({ where: "local", name: "ds9-a", repo: "o/r", layers: ["app"] });
+  const p = ds9.create({ agent: "claude", where: "local", name: "ds9-a", repo: "o/r", layers: ["app"] });
   await clone.reached;
   net.finish.resolve();
   await tick(); await tick();
@@ -160,7 +160,7 @@ test("the same, the other way round: the layer failed first", async () => {
   net = { started: gate(), finish: gate(), left: [], fail: new Ds9Error("tailnet", "early failure", { leftBehind: ["tailnet node ds9-b"] }) };
   local.execAnswers = [ok, { exitCode: 128, stdout: "", stderr: "repo not found" }];
   const clone2 = local.hold("exec", isClone);
-  const p2 = ds9.create({ where: "local", name: "ds9-b", repo: "o/r", layers: ["app"] });
+  const p2 = ds9.create({ agent: "claude", where: "local", name: "ds9-b", repo: "o/r", layers: ["app"] });
   await clone2.reached;
   net.finish.resolve();
   await tick(); await tick();
@@ -172,7 +172,7 @@ test("a failed backend create drops the ahead work, and what it left is said", a
   const ds9 = makeDs9({ local, layers: layers() });
   net.left = ["an unused tailnet auth key"];
   local.fail.create = new Error("sbx create failed");
-  await assert.rejects(ds9.create({ where: "local", name: "ds9-a", layers: ["app"] }), (e: Ds9Error) =>
+  await assert.rejects(ds9.create({ agent: "claude", where: "local", name: "ds9-a", layers: ["app"] }), (e: Ds9Error) =>
     /sbx create failed/.test(e.message) && e.leftBehind.join() === "an unused tailnet auth key");
   assert.equal(dropped, 1);
 });
@@ -182,7 +182,7 @@ test("a failed later layer drops the ahead work too", async () => {
   l.app!.created = async () => { throw new Ds9Error("t3", "link failed"); };
   const ds9 = makeDs9({ local, layers: l });
   net.finish.resolve();
-  await assert.rejects(ds9.create({ where: "local", name: "ds9-a", layers: ["app"] }), (e: Ds9Error) => e.step === "app" && /link failed/.test(e.message));
+  await assert.rejects(ds9.create({ agent: "claude", where: "local", name: "ds9-a", layers: ["app"] }), (e: Ds9Error) => e.step === "app" && /link failed/.test(e.message));
   assert.equal(dropped, 1);
   assert.equal(removes(), 1);
 });
@@ -197,7 +197,7 @@ test("an interrupt during the workspace steps removes the sandbox and drops the 
   const ds9 = makeDs9({ local, layers: layers() });
   const ctl = new AbortController();
   const clone = local.hold("exec", isClone);
-  const p = ds9.create({ where: "local", name: "ds9-a", repo: "o/r", layers: ["app"], signal: ctl.signal });
+  const p = ds9.create({ agent: "claude", where: "local", name: "ds9-a", repo: "o/r", layers: ["app"], signal: ctl.signal });
   await clone.reached;
   await net.started.promise;
   ctl.abort();
@@ -216,7 +216,7 @@ test("an interrupt during the workspace steps removes the sandbox and drops the 
 test("an interrupt during the beside layer removes the sandbox and drops the ahead work", async () => {
   const ds9 = makeDs9({ local, layers: layers() });
   const ctl = new AbortController();
-  const p = ds9.create({ where: "local", name: "ds9-a", layers: ["app"], signal: ctl.signal });
+  const p = ds9.create({ agent: "claude", where: "local", name: "ds9-a", layers: ["app"], signal: ctl.signal });
   await net.started.promise;
   await tick(); await tick(); // the workspace steps are done; the layer still runs
   ctl.abort();
@@ -232,7 +232,7 @@ test("an interrupt while the backend's create is in flight drops the ahead work"
   const ds9 = makeDs9({ local, layers: layers() });
   const ctl = new AbortController();
   const create = local.hold("create");
-  const p = ds9.create({ where: "local", name: "ds9-a", layers: ["app"], signal: ctl.signal });
+  const p = ds9.create({ agent: "claude", where: "local", name: "ds9-a", layers: ["app"], signal: ctl.signal });
   await create.reached;
   ctl.abort();
   create.release();
@@ -243,7 +243,7 @@ test("an interrupt while the backend's create is in flight drops the ahead work"
 test("without a beside layer the workspace steps and the layers run in order, as before", async () => {
   const order: string[] = [];
   const ds9 = makeDs9({ local, layers: { plain: { created: async () => { order.push(`layer after ${local.calls.filter(c => c[0] === "exec").length} execs`); return []; } } } });
-  await ds9.create({ where: "local", name: "ds9-a", layers: ["plain"] });
+  await ds9.create({ agent: "claude", where: "local", name: "ds9-a", layers: ["plain"] });
   assert.deepEqual(order, ["layer after 2 execs"]);
 });
 
@@ -252,7 +252,7 @@ test("without a beside layer the workspace steps and the layers run in order, as
 test("a failed workspace step fires the beside branch's signal, and the create still waits for it", async () => {
   const ds9 = makeDs9({ local, layers: layers() });
   local.execAnswers = [{ exitCode: 1, stdout: "", stderr: "no space" }];
-  const p = ds9.create({ where: "local", name: "ds9-a", layers: ["app"] });
+  const p = ds9.create({ agent: "claude", where: "local", name: "ds9-a", layers: ["app"] });
   await net.started.promise;
   await tick(); await tick();
   assert.equal(net.signal?.aborted, true);
@@ -265,11 +265,11 @@ test("a failed workspace step fires the beside branch's signal, and the create s
 test("the beside branch's signal is quiet on a good create, and fires on an interrupt", async () => {
   const ds9 = makeDs9({ local, layers: layers() });
   net.finish.resolve();
-  await ds9.create({ where: "local", name: "ds9-a", layers: ["app"] });
+  await ds9.create({ agent: "claude", where: "local", name: "ds9-a", layers: ["app"] });
   assert.equal(net.signal?.aborted, false);
   net = { started: gate(), finish: gate(), left: [] };
   const ctl = new AbortController();
-  const p = ds9.create({ where: "local", name: "ds9-b", layers: ["app"], signal: ctl.signal });
+  const p = ds9.create({ agent: "claude", where: "local", name: "ds9-b", layers: ["app"], signal: ctl.signal });
   await net.started.promise;
   ctl.abort();
   await assert.rejects(p);
@@ -286,7 +286,7 @@ test("a layer that runs after both branches gets the create's signal, and a begi
     },
   } });
   const ctl = new AbortController();
-  const p = ds9.create({ where: "local", name: "ds9-a", layers: ["late"], signal: ctl.signal });
+  const p = ds9.create({ agent: "claude", where: "local", name: "ds9-a", layers: ["late"], signal: ctl.signal });
   await started.promise;
   assert.equal(signals["begin"]?.aborted, false);
   assert.equal(signals["created"]?.aborted, false);
@@ -299,7 +299,7 @@ test("an interrupt after one branch failed, while the other still runs, removes 
   const ds9 = makeDs9({ local, layers: layers() });
   const ctl = new AbortController();
   local.execAnswers = [{ exitCode: 1, stdout: "", stderr: "no space" }];
-  const p = ds9.create({ where: "local", name: "ds9-a", layers: ["app"], signal: ctl.signal });
+  const p = ds9.create({ agent: "claude", where: "local", name: "ds9-a", layers: ["app"], signal: ctl.signal });
   await net.started.promise;
   await tick(); await tick(); // mkdir has failed; the layer still runs
   assert.equal(removes(), 0);
@@ -343,7 +343,7 @@ test("tailnet: no exec is issued after an interrupt rejects, beyond the one in f
   const ctl = new AbortController();
   const wait = local.hold("exec", isStatus);
   const removal = local.hold("remove");
-  const p = ds9.create({ where: "local", name: "ds9-a", layers: ["tailnet"], signal: ctl.signal });
+  const p = ds9.create({ agent: "claude", where: "local", name: "ds9-a", layers: ["tailnet"], signal: ctl.signal });
   await wait.reached;
   ctl.abort();
   // The status call in flight ends while the removal still runs, before the ahead work is dropped: the signal alone
@@ -372,7 +372,7 @@ test("tailnet: a failed workspace step stops the login before it frees the node 
     if (argv[0] === "mkdir") { await wait.reached; return { exitCode: 1, stdout: "", stderr: "no space" }; }
     return exec(name, argv, opts);
   };
-  const p = ds9.create({ where: "local", name: "ds9-a", layers: ["tailnet"] });
+  const p = ds9.create({ agent: "claude", where: "local", name: "ds9-a", layers: ["tailnet"] });
   p.catch(() => {});
   await wait.reached;
   await tick(); await tick();
@@ -397,13 +397,13 @@ test("tailnet: a recorded template that is gone is built again; the early key is
   const saved: string[] = [];
   const kitTemplates = {
     find: async () => "images/tmpl_old",
-    save: async (_k: string[], _s: unknown, tmpl: string) => { saved.push(tmpl); },
+    save: async (_a: unknown, _k: string[], _s: unknown, tmpl: string) => { saved.push(tmpl); },
     forget: async () => {},
   };
   // The rebuild takes 20 minutes, longer than the key lasts.
   const buildKits = async () => { await tick(); t.clock.now += 20 * 60_000; return { template: "images/tmpl_new", warnings: [] }; };
   const ds9 = makeDs9({ local, cloud, layers: { tailnet: t.layer }, buildKits, kitTemplates });
-  const box = await ds9.create({ where: "cloud", name: "ds9-a", layers: ["tailnet"], git: { email: "a@b.c" } });
+  const box = await ds9.create({ agent: "claude", where: "cloud", name: "ds9-a", layers: ["tailnet"], git: { email: "a@b.c" } });
   assert.deepEqual(cloud.calls.filter(c => c[0] === "create").map(c => (c[1] as CreateSpec).base), ["images/tmpl_old", "images/tmpl_new"]);
   assert.deepEqual(t.api, ["mintKey", "free ds9-a", "deleteKey k1", "mintKey"]);
   const login = cloud.calls.find(isLogin)!;
@@ -421,7 +421,7 @@ test("t3: an interrupt during the cloud begin's settings write starts no server"
   const ctl = new AbortController();
   const write = cloud.hold("writeFile", args => args[1] === T3_SETTINGS_FILE);
   const removal = cloud.hold("remove");
-  const p = ds9.create({ where: "cloud", name: "ds9-a", layers: ["t3"], signal: ctl.signal, git: { email: "a@b.c" } });
+  const p = ds9.create({ agent: "claude", where: "cloud", name: "ds9-a", layers: ["t3"], signal: ctl.signal, git: { email: "a@b.c" } });
   await write.reached;
   for (let i = 0; i < 5; i++) await tick(); // the workspace steps beside it end
   ctl.abort();

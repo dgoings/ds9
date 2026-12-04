@@ -2,15 +2,16 @@ import type { Ds9Error } from "../errors.ts";
 import type { Job } from "../local/launchd.ts";
 import type { MoveReport, RemoveReport } from "../box.ts";
 import type { BoxInfo, NetworkEntry, SweepAction, SweepResult, Where } from "../types.ts";
+import { agentOf } from "../agents.ts";
 
 export const USAGE = `Usage: ds9 <command> [flags]
 
   ds9 setup [--tailnet] [--t3] [--check] [--replace-skill] [--json]
-  ds9 create [--cloud] [--name N] [--base B] [--kit K]... [--repo owner/name] [--ref R] [--upload DIR]
-             [--cpus N] [--memory GB] [--ttl 8h] [--on-timeout stop|delete] [--secret S]...
+  ds9 create --agent claude|codex [--cloud] [--name N] [--base B] [--kit K]... [--repo owner/name] [--ref R]
+             [--upload DIR] [--cpus N] [--memory GB] [--ttl 8h] [--on-timeout stop|delete] [--secret S]...
              [--restricted] [--allow HOST]... [--arch arm64|amd64] [--tailnet] [--t3]
-  ds9 kit build --push [--kit K]... [--tailnet] [--t3] [--name N] [--cpus N] [--memory GB]
-  ds9 run [create flags] [--keep] [--cwd DIR] [--timeout 90s] [--no-upload] -- <cmd>...
+  ds9 kit build --push --agent claude|codex [--kit K]... [--tailnet] [--t3] [--name N] [--cpus N] [--memory GB]
+  ds9 run --agent claude|codex [create flags] [--keep] [--cwd DIR] [--timeout 90s] [--no-upload] -- <cmd>...
   ds9 exec <box> [--cloud|--local] [--cwd DIR] [--timeout 90s] -- <cmd>...
   ds9 exec <box> --detach [--cloud|--local] [--cwd DIR] -- <cmd>...
   ds9 runs <box> [--cloud|--local]
@@ -34,8 +35,8 @@ export const USAGE = `Usage: ds9 <command> [flags]
   ds9 serve <box> <port> [--cloud|--local]
   ds9 link <box> [--cloud|--local]
   ds9 pair <box> [--device D] [--https] [--cloud|--local]
-  ds9 claude login [--cloud]
-  ds9 claude status
+  ds9 login claude|codex [--cloud]
+  ds9 login status
   ds9 thread <box> "<prompt>" [--model M] [--effort E] [--title T] [--wait] [--cloud|--local]
   ds9 thread <box> [flags] -- "<prompt>"
   ds9 thread send <box> <thread> "<message>" [--wait] [--cloud|--local]
@@ -79,8 +80,8 @@ export function table(rows: string[][]): string {
 
 export function boxTable(boxes: BoxInfo[], now: Date): string {
   return table([
-    ["NAME", "SIDE", "STATUS", "NETWORK", "AGE"],
-    ...boxes.map(b => [b.name, b.where, b.status, b.network ?? "-", age(b.createdAt, now)]),
+    ["NAME", "SIDE", "AGENT", "STATUS", "NETWORK", "AGE"],
+    ...boxes.map(b => [b.name, b.where, agentOf(b), b.status, b.network ?? "-", age(b.createdAt, now)]),
   ]);
 }
 

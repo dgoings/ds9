@@ -12,7 +12,7 @@ import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { dockerCredentials } from "../../src/cli/credentials.ts";
-import { createDs9, Ds9Error, type AgentOptions, type AgentRun, type BoxInfo, type CreateOptions, type Ds9, type MoveReport, type Proc, type SweepResult, type Where } from "../../src/index.ts";
+import { createDs9, Ds9Error, type Agent, type AgentOptions, type AgentRun, type BoxInfo, type CreateOptions, type Ds9, type MoveReport, type Proc, type SweepResult, type Where } from "../../src/index.ts";
 import { createCloud } from "../../src/cloud/index.ts";
 import { buildName } from "../../src/local/kitset.ts";
 import { LIMITS, makeSweeper } from "../../src/local/sweep.ts";
@@ -58,12 +58,14 @@ const NO_T3 = "T3 is not usable on the laptop: no T3 CLI file, or `t3 environmen
 // Thrown to skip the test that meets it, with the reason.
 class Skip extends Error {}
 
-interface Needs { cloud?: true; claude?: true; tailnet?: true; t3?: true }
+interface Needs { cloud?: true; claude?: true; codex?: true; tailnet?: true; t3?: true }
 function skipReason(needs: Needs): string | false {
   if (!live) return "set DS9_LIVE=1";
   if (needs.cloud === true && credentials === undefined) return NO_CREDENTIALS;
   if (needs.claude === true && !laptopClaude) return NO_LAPTOP_CLAUDE;
   if (needs.claude === true && needs.cloud === true && !cloudClaude) return NO_CLOUD_CLAUDE;
+  if (needs.codex === true && !laptopCodex) return NO_LAPTOP_CODEX;
+  if (needs.codex === true && needs.cloud === true && !cloudCodex) return NO_CLOUD_CODEX;
   if (needs.tailnet === true && tailnet === undefined) return NO_TAILNET;
   if (needs.tailnet === true && !laptopTailscale) return NO_LAPTOP_TAILSCALE;
   if (needs.t3 === true && !laptopT3) return NO_T3;
@@ -80,20 +82,27 @@ const cloudTest = (name: string, run: (t: TestContext) => Promise<void>, timeout
 const localTest = (name: string, run: (t: TestContext) => Promise<void>, timeout = 15 * MINUTE) => liveTest(name, {}, run, timeout);
 
 const full = (): Ds9 => createDs9(credentials === undefined ? {} : { docker: credentials });
-// sbx's Claude sign-ins, the only ones agent runs and T3 threads use (src/signin.ts): read as ds9 claude status reads
-// them, and never changed. A test that runs Claude needs the one on its side.
-const signIns = live ? await full().claude?.status() : undefined;
-const laptopClaude = signIns !== undefined && "names" in signIns.laptop && signIns.laptop.names.length > 0;
-const cloudClaude = signIns !== undefined && "sbx" in signIns.cloud && signIns.cloud.sbx;
-const NO_LAPTOP_CLAUDE = "sbx has no Claude sign-in on this laptop: run ds9 claude login";
-const NO_CLOUD_CLAUDE = "sbx has no Claude sign-in in the cloud: run ds9 claude login --cloud";
+// sbx's sign-ins, the only ones agent runs and T3 threads use (src/signin.ts): read as ds9 login status reads them,
+// and never changed. A test that runs an agent needs that agent's on its side.
+const signIns = live ? await full().signIns?.status() : undefined;
+const onLaptop = (a: Agent): boolean => signIns !== undefined && "names" in signIns[a].laptop && signIns[a].laptop.names.length > 0;
+const inCloud = (a: Agent): boolean => signIns !== undefined && "sbx" in signIns[a].cloud && signIns[a].cloud.sbx;
+const laptopClaude = onLaptop("claude");
+const cloudClaude = inCloud("claude");
+const laptopCodex = onLaptop("codex");
+const cloudCodex = inCloud("codex");
+const NO_LAPTOP_CLAUDE = "sbx has no Claude sign-in on this laptop: run ds9 login claude";
+const NO_CLOUD_CLAUDE = "sbx has no Claude sign-in in the cloud: run ds9 login claude --cloud";
+const NO_LAPTOP_CODEX = "sbx has no Codex sign-in on this laptop: run ds9 login codex";
+const NO_CLOUD_CODEX = "sbx has no Codex sign-in in the cloud: run ds9 login codex --cloud";
 const cloudOnly = (): Ds9 => createCloud({ docker: credentials! });
 
-// Make a sandbox named ds9-live-xxxxx, hand it to the test, and remove it afterwards, whatever happened.
-async function withBox(ds9: Ds9, options: CreateOptions, body: (box: Box) => Promise<void>, name: string = liveName()): Promise<void> {
+// Make a sandbox named ds9-live-xxxxx, hand it to the test, and remove it afterwards, whatever happened. It runs
+// Claude unless the options say otherwise.
+async function withBox(ds9: Ds9, options: Omit<CreateOptions, "agent"> & { agent?: Agent }, body: (box: Box) => Promise<void>, name: string = liveName()): Promise<void> {
   let made: Box | undefined;
   try {
-    made = await ds9.create({ ...options, name });
+    made = await ds9.create({ agent: "claude", ...options, name });
     await body(made);
   } finally {
     if (made !== undefined) await made.remove({ force: true }).catch(e => console.error(`could not remove ${name}: ${(e as Error).message}`));
@@ -162,7 +171,7 @@ async function ds9cli<T = Record<string, unknown>>(args: string[], opts: CliOpti
 }
 
 // What `ds9 agent --json` prints for a run it followed, and what `agent status --json` prints.
-interface AgentJson { run: string; state: string; sessionId?: string; result?: string; isError?: boolean; error?: string; model?: string }
+interface AgentJson { run: string; agent?: string; state: string; sessionId?: string; result?: string; isError?: boolean; error?: string; model?: string }
 const ended = (a: AgentJson, what: string): void => {
   assert.equal(a.state, "exited", `${what}: the run is ${a.state}`);
   assert.equal(a.isError, false, `${what}: ${a.error ?? a.result ?? "no result"}`);
@@ -355,7 +364,7 @@ localTest("local: run uploads a folder and returns the command's output", async 
   const ds9 = full();
   const dir = await helloFolder();
   try {
-    const outcome = await ds9.run({ where: "local", name: liveName(), upload: dir, command: ["cat", "hello.txt"] });
+    const outcome = await ds9.run({ agent: "claude", where: "local", name: liveName(), upload: dir, command: ["cat", "hello.txt"] });
     assert.equal(outcome.exitCode, 0, outcome.stderr);
     assert.equal(outcome.stdout, "hello from the laptop\n");
     assert.equal(outcome.kept, false);
@@ -369,7 +378,7 @@ localTest("local: run uploads a folder and returns the command's output", async 
 cloudTest("cloud: create, run, list, renew, remove", async () => {
   const ds9 = full();
   const name = liveName();
-  const box = await ds9.create({ where: "cloud", ttl: "1h", name });
+  const box = await ds9.create({ agent: "claude", where: "cloud", ttl: "1h", name });
   try {
     assert.equal(box.info.network, "open");
     await hasGitEmail(box);
@@ -437,7 +446,7 @@ cloudTest("cloud: run uploads a folder, and a restricted clone works", async () 
   const ds9 = full();
   const dir = await helloFolder();
   try {
-    const outcome = await ds9.run({ where: "cloud", ttl: "1h", name: liveName(), upload: dir, command: ["cat", "hello.txt"] });
+    const outcome = await ds9.run({ agent: "claude", where: "cloud", ttl: "1h", name: liveName(), upload: dir, command: ["cat", "hello.txt"] });
     assert.equal(outcome.exitCode, 0, outcome.stderr);
     assert.equal(outcome.stdout, "hello from the laptop\n");
   } finally {
@@ -456,7 +465,7 @@ localTest("local: a long process is found from a second client, paged, waited fo
 cloudTest("cloud: a long process is found from a second client, paged, waited for and signalled", async () => {
   const name = liveName();
   // The first client makes the sandbox and starts the run, and is used for nothing after.
-  const box = await cloudOnly().create({ where: "cloud", ttl: "1h", name });
+  const box = await cloudOnly().create({ agent: "claude", where: "cloud", ttl: "1h", name });
   try {
     await longProcess(box, () => cloudOnly().get(name, "cloud"));
   } finally {
@@ -494,11 +503,44 @@ liveTest("cloud: an agent run started detached is picked up by a new process", {
   });
 }, 12 * MINUTE);
 
+// Codex (docs/superpowers/specs/2026-12-04-ds9-codex-design.md): a sandbox made for it records it, runs it with sbx's
+// ChatGPT sign-in (in the cloud, the one a create attaches by itself), and a second run resumes the first's session on
+// the model it ran on. Codex's own default model, so these need no model name.
+async function codexRunAndResume(where: Where, ttl?: string): Promise<void> {
+  await withBox(full(), { agent: "codex", where, ...(ttl === undefined ? {} : { ttl }) }, async box => {
+    const name = box.info.name;
+    const side = where === "cloud" ? "--cloud" : "--local";
+    assert.equal(box.info.agent, "codex");
+    const { rows } = await rowsNamed(name);
+    assert.deepEqual(rows.map(r => [r.where, r.agent]), [[where, "codex"]], "ds9 ls doesn't say the sandbox runs codex");
+
+    const first = await ds9cli<AgentJson>(["agent", name, "Reply with the word pong and nothing else.", side], { timeoutMs: 6 * MINUTE });
+    ended(first, "the first Codex run");
+    assert.equal(first.agent, "codex");
+    assert.match(first.result ?? "", /pong/i);
+    assert.ok(typeof first.model === "string" && first.model !== "", "the Codex run names no model");
+
+    const second = await ds9cli<AgentJson>(["agent", name, "What word did you reply with before?", "--resume", first.sessionId!, side], { timeoutMs: 6 * MINUTE });
+    ended(second, "the resumed Codex run");
+    assert.equal(second.sessionId, first.sessionId, "the resumed Codex run has another session");
+    assert.equal(second.model, first.model, "the resumed Codex run ran on another model");
+    assert.match(second.result ?? "", /pong/i, "the resumed Codex run doesn't know what it replied");
+
+    // Status reads the same record a later process does.
+    const s = await ds9cli<AgentJson>(["agent", "status", name, second.run, side]);
+    assert.equal(s.agent, "codex");
+    assert.equal(s.sessionId, first.sessionId);
+  });
+}
+liveTest("local codex: a run, and a second one that resumes its session", { codex: true }, () => codexRunAndResume("local"), 15 * MINUTE);
+liveTest("cloud codex: a run, and a second one that resumes its session, with sbx's sign-in attached by create", { cloud: true, codex: true },
+  () => codexRunAndResume("cloud", "1h"), 20 * MINUTE);
+
 liveTest("move: there and back with a session, open on both sides", { cloud: true, claude: true }, async () => {
   const name = liveName();
   const WORD = "heliotrope";
   try {
-    await ds9cli(["create", "--name", name]);
+    await ds9cli(["create", "--agent", "claude", "--name", name]);
     const told = await ds9cli<AgentJson>(["agent", name, `Remember the word ${WORD}. Reply with ok.`, "--model", MODEL], { timeoutMs: 6 * MINUTE });
     ended(told, "the run told the word");
     const session = told.sessionId!;
@@ -525,7 +567,7 @@ liveTest("move: there and back with a session, open on both sides", { cloud: tru
 liveTest("move: a restricted sandbox stays restricted there and back", { cloud: true }, async () => {
   const name = liveName();
   try {
-    await ds9cli(["create", "--name", name, "--restricted", "--allow", "example.com"]);
+    await ds9cli(["create", "--agent", "claude", "--name", name, "--restricted", "--allow", "example.com"]);
     const local = await full().get(name, "local");
     assert.equal(await status(local, "https://example.com"), "200");
     assert.equal(await status(local, "https://example.org"), "403");
@@ -551,7 +593,7 @@ cloudTest("move: a run going across a move reads lost, and the report lists it",
   const ds9 = full();
   const name = liveName();
   try {
-    const box = await ds9.create({ where: "local", name });
+    const box = await ds9.create({ agent: "claude", where: "local", name });
     const run = await box.start(["sleep", "300"]);
     assert.deepEqual(await run.state(), { state: "running" });
     const { box: arrived, report } = await box.move({ to: "cloud", ttl: "1h" });
@@ -575,7 +617,7 @@ cloudTest("cloud: a sandbox made with --secret github is signed in to GitHub", a
   let box: Box | undefined;
   try {
     try {
-      box = await full().create({ where: "cloud", name, ttl: "1h", secrets: ["github"] });
+      box = await full().create({ agent: "claude", where: "cloud", name, ttl: "1h", secrets: ["github"] });
     } catch (e) {
       if (e instanceof Ds9Error && e.message.includes("no secret named github")) throw new Skip("the Docker cloud account has no GitHub secret");
       throw e;
@@ -605,7 +647,7 @@ liveTest("cloud: an agent run renews its sandbox, and a sweep renews it while th
   const home = await mkdtemp(join(tmpdir(), "ds9-live-sweep-"));
   const renewUnder = LIMITS.renewUnderHours;
   try {
-    await ds9cli(["create", "--cloud", "--name", name, "--ttl", "30m"]);
+    await ds9cli(["create", "--agent", "claude", "--cloud", "--name", name, "--ttl", "30m"]);
     const made = await timeLeft(name);
     assert.ok(made > 20 * MINUTE && made <= 31 * MINUTE, `the new sandbox's time limit is ${Math.round(made / MINUTE)}m away, not about 30m`);
 
@@ -648,7 +690,7 @@ liveTest("tailnet: a sandbox on the tailnet is one node, and leaves no node", { 
   const api = new TailscaleApi(async () => tailnet!);
   let removed = false;
   try {
-    await ds9cli(["create", "--name", name, "--tailnet"], { timeoutMs: 10 * MINUTE });
+    await ds9cli(["create", "--agent", "claude", "--name", name, "--tailnet"], { timeoutMs: 10 * MINUTE });
     const box = await full().get(name, "local");
     const state = JSON.parse(await out(box, ["tailscale", "status", "--json"])) as { BackendState?: unknown };
     assert.equal(state.BackendState, "Running");
@@ -696,7 +738,7 @@ async function longRunFromTheCommandLine(name: string, side: string): Promise<vo
 localTest("a long process is started, listed, read and killed from the command line", async () => {
   const name = liveName();
   try {
-    await ds9cli(["create", "--name", name]);
+    await ds9cli(["create", "--agent", "claude", "--name", name]);
     await longRunFromTheCommandLine(name, "--local");
   } finally {
     await removeEverywhere(name);
@@ -706,7 +748,7 @@ localTest("a long process is started, listed, read and killed from the command l
 cloudTest("the same in the cloud, read by a new process", async () => {
   const name = liveName();
   try {
-    await ds9cli(["create", "--cloud", "--name", name, "--ttl", "1h"]);
+    await ds9cli(["create", "--agent", "claude", "--cloud", "--name", name, "--ttl", "1h"]);
     // Every ds9cli call is its own process, so each step is a new client.
     await longRunFromTheCommandLine(name, "--cloud");
   } finally {
@@ -760,7 +802,7 @@ liveTest("a --t3 sandbox is linked and paired over http with no certificate, pai
   let removed = false;
   try {
     const made0 = Date.now();
-    const made = await ds9cli<{ url?: string }>(["create", "--name", name, "--t3", "--repo", "octocat/Hello-World"], { timeoutMs: 20 * MINUTE });
+    const made = await ds9cli<{ url?: string }>(["create", "--agent", "claude", "--name", name, "--t3", "--repo", "octocat/Hello-World"], { timeoutMs: 20 * MINUTE });
     t.diagnostic(`create --t3: ${Math.round((Date.now() - made0) / 1000)}s`);
     url = made.url;
     isHttpLink(url);
@@ -836,7 +878,7 @@ liveTest("an http-linked T3 sandbox keeps its link across a move to the cloud an
   const name = liveName();
   let url: string | undefined;
   try {
-    const made = await ds9cli<{ url?: string }>(["create", "--name", name, "--t3"], { timeoutMs: 20 * MINUTE });
+    const made = await ds9cli<{ url?: string }>(["create", "--agent", "claude", "--name", name, "--t3"], { timeoutMs: 20 * MINUTE });
     url = made.url;
     isHttpLink(url);
     const [before, ...more] = environmentsAt(await t3.environments(), url);
@@ -881,7 +923,7 @@ liveTest("an http-linked T3 sandbox keeps its link across a move to the cloud an
 localTest("a clone applies the repo's project file", async () => {
   const name = liveName();
   try {
-    const made = await ds9cli<{ warnings?: string[] }>(["create", "--name", name, "--repo", "dgoings/ds9"], { timeoutMs: 14 * MINUTE });
+    const made = await ds9cli<{ warnings?: string[] }>(["create", "--agent", "claude", "--name", name, "--repo", "dgoings/ds9"], { timeoutMs: 14 * MINUTE });
     const unapplied = (made.warnings ?? []).filter(w => w.includes("doesn't apply"));
     assert.deepEqual(unapplied, [], "create warns that the project file isn't applied");
     const found = await ds9cli<{ exitCode: number }>(["exec", name, "--local", "--", "sh", "-c", "command -v workbook"]);
@@ -917,7 +959,7 @@ interface BuiltKits { template: string; kits: unknown[]; warnings: string[] }
 cloudTest("cloud: kit build --push gives a template, and the same one again", async t => {
   const name = liveName();
   try {
-    const args = ["kit", "build", "--push", "--t3", "--name", name];
+    const args = ["kit", "build", "--push", "--agent", "claude", "--t3", "--name", name];
     const first0 = Date.now();
     const first = await ds9cli<BuiltKits>(args, { timeoutMs: 30 * MINUTE });
     t.diagnostic(`kit build --push: ${Math.round((Date.now() - first0) / 1000)}s`);
@@ -949,7 +991,7 @@ liveTest("cloud: a restricted --t3 sandbox made in the cloud is linked, pushes, 
     try {
       // DS9_LIVE_REF picks the ref to clone, so a branch whose kits differ from main's can be checked before it merges.
       const ref = process.env.DS9_LIVE_REF;
-      made = await ds9cli<{ url?: string }>(["create", "--cloud", "--t3", "--restricted", "--secret", "github", "--repo", "dgoings/ds9",
+      made = await ds9cli<{ url?: string }>(["create", "--agent", "claude", "--cloud", "--t3", "--restricted", "--secret", "github", "--repo", "dgoings/ds9",
         ...(ref === undefined || ref === "" ? [] : ["--ref", ref]), "--name", name], { timeoutMs: 30 * MINUTE });
     } catch (e) {
       if ((e as Error).message.includes("no secret named github")) throw new Skip("the Docker cloud account has no GitHub secret");
@@ -993,7 +1035,7 @@ liveTest("cloud: a T3 sandbox made in the cloud moves to the laptop and keeps it
   let url: string | undefined;
   try {
     const made0 = Date.now();
-    const made = await ds9cli<{ url?: string }>(["create", "--cloud", "--t3", "--name", name], { timeoutMs: 30 * MINUTE });
+    const made = await ds9cli<{ url?: string }>(["create", "--agent", "claude", "--cloud", "--t3", "--name", name], { timeoutMs: 30 * MINUTE });
     t.diagnostic(`create --cloud --t3: ${Math.round((Date.now() - made0) / 1000)}s`);
     url = made.url;
     isHttpLink(url);
@@ -1019,7 +1061,7 @@ cloudTest("cloud: run with a kit builds it and runs in it", async t => {
   const name = liveName();
   try {
     const run0 = Date.now();
-    const ran = await ds9cli<{ exitCode: number; stdout: string; stderr?: string }>(["run", "--cloud", "--kit", "./.ds9/node", "--name", name, "--", "node", "--version"], { timeoutMs: 30 * MINUTE });
+    const ran = await ds9cli<{ exitCode: number; stdout: string; stderr?: string }>(["run", "--agent", "claude", "--cloud", "--kit", "./.ds9/node", "--name", name, "--", "node", "--version"], { timeoutMs: 30 * MINUTE });
     t.diagnostic(`run --cloud --kit ./.ds9/node: ${Math.round((Date.now() - run0) / 1000)}s`);
     assert.equal(ran.exitCode, 0, `run exited ${ran.exitCode}. stdout ends: ${ran.stdout.slice(-300)} stderr ends: ${(ran.stderr ?? "").slice(-300)}`);
     assert.equal(ran.stdout, "v26.13.1\n");
@@ -1062,7 +1104,7 @@ liveTest("laptop: a T3 thread runs Claude on sbx's sign-in with no token in the 
   const name = liveName();
   let url: string | undefined;
   try {
-    const made = await ds9cli<{ url?: string; warnings: string[] }>(["create", "--name", name, "--t3", "--repo", "octocat/Hello-World"], { timeoutMs: 20 * MINUTE });
+    const made = await ds9cli<{ url?: string; warnings: string[] }>(["create", "--agent", "claude", "--name", name, "--t3", "--repo", "octocat/Hello-World"], { timeoutMs: 20 * MINUTE });
     url = made.url;
     isHttpLink(url);
     assert.deepEqual(made.warnings.filter(w => /sign in/.test(w)), [], "create warned that threads can't sign in");
@@ -1091,7 +1133,7 @@ liveTest("cloud: a T3 thread runs Claude on sbx's attached sign-in, and still do
   let url: string | undefined;
   try {
     const made0 = Date.now();
-    const made = await ds9cli<{ url?: string; warnings: string[] }>(["create", "--cloud", "--t3", "--repo", "octocat/Hello-World", "--name", name], { timeoutMs: 30 * MINUTE });
+    const made = await ds9cli<{ url?: string; warnings: string[] }>(["create", "--agent", "claude", "--cloud", "--t3", "--repo", "octocat/Hello-World", "--name", name], { timeoutMs: 30 * MINUTE });
     t.diagnostic(`create --cloud --t3: ${Math.round((Date.now() - made0) / 1000)}s`);
     url = made.url;
     isHttpLink(url);
@@ -1139,7 +1181,7 @@ liveTest("tailnet: a laptop sandbox reaches another sandbox only on 80 and 443, 
       const own = await fetch(laptopUrl);
       assert.equal(own.status, 200, "the laptop doesn't reach its own listener");
       // Both creates end before anything else, so the finally never removes a sandbox still being made.
-      const made = await Promise.allSettled([a, b].map(n => ds9cli(["create", "--name", n, "--tailnet"], { timeoutMs: 15 * MINUTE })));
+      const made = await Promise.allSettled([a, b].map(n => ds9cli(["create", "--agent", "claude", "--name", n, "--tailnet"], { timeoutMs: 15 * MINUTE })));
       for (const m of made) if (m.status === "rejected") throw m.reason;
       const [boxA, boxB] = await Promise.all([full().get(a, "local"), full().get(b, "local")]);
 

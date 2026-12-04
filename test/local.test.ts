@@ -9,7 +9,7 @@ import { FakeRunner, type FakeAnswer } from "./fakes.ts";
 
 const fixture = (n: string) => readFileSync(new URL(`./fixtures/${n}`, import.meta.url), "utf8");
 const spec = (over: Partial<CreateSpec>): CreateSpec => ({
-  name: "ds9-a", base: "claude", kits: [], cpus: 4, memoryGb: 8, ttlMs: 0, onTimeout: "stop", arch: "arm64",
+  name: "ds9-a", agent: "claude", base: "claude", kits: [], cpus: 4, memoryGb: 8, ttlMs: 0, onTimeout: "stop", arch: "arm64",
   secrets: [], network: "open", allow: [], labels: {}, ...over,
 });
 const argvs = (f: FakeRunner) => f.calls.map(c => c.argv.join(" "));
@@ -294,4 +294,15 @@ test("start does not start a sandbox whose tailnet it could not close", async ()
   setup([[["sbx", "policy", "ls"], { code: 1, stderr: "daemon down" }]]);
   await assert.rejects(backend.start("ds9-a"), (e: Ds9Error) => e.step === "start");
   assert.equal(argvs(fake).includes("sbx exec ds9-a -- true"), false);
+});
+
+// sbx keeps the agent in the sandbox's spec (`sbx ls --json`'s agent; docs/spikes.md, "Codex as a second agent", 2).
+test("list reads each sandbox's agent from sbx, and one sbx names otherwise as claude", async () => {
+  setup([[["sbx", "ls"], { stdout: '[{"name":"ds9-a","id":"1","status":"stopped","agent":"codex"},{"name":"ds9-b","id":"2","status":"stopped","agent":"claude"},{"name":"ds9-c","id":"3","status":"stopped","agent":"shell"},{"name":"ds9-d","id":"4","status":"stopped"}]' }]]);
+  assert.deepEqual((await backend.list()).map(b => [b.name, b.agent]), [["ds9-a", "codex"], ["ds9-b", "claude"], ["ds9-c", "claude"], ["ds9-d", "claude"]]);
+});
+test("create gives the sandbox's agent", async () => {
+  const box = await new SbxBackend(fake.run).create(spec({ agent: "codex", base: "codex" }));
+  assert.equal(box.agent, "codex");
+  assert.equal(fake.calls[0]!.argv.at(-1), "codex");
 });

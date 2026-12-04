@@ -1,6 +1,7 @@
 import { AgentRun, checkAgent, getAgent, startAgent, type AgentOptions } from "./agent.ts";
 import { backUp } from "./backup.ts";
 import { Ds9Error } from "./errors.ts";
+import { agentOf, type Agent } from "./agents.ts";
 import { allowHost, hostName, LAPTOP, parseDuration } from "./units.ts";
 import { getProc, listProcs, RUNS, startProc, type Proc, type ProcInfo, type StartOptions, type Target } from "./runs.ts";
 import type { AllowOptions, Backend, BoxInfo, ExecOptions, ExecResult, NetworkEntry, Where } from "./types.ts";
@@ -18,9 +19,9 @@ export interface MoveReport {
 
 // What a Box can ask of the laptop. Each is left out where the entry has no laptop to ask.
 export interface BoxTools {
-  // Throws NoClaudeSignIn, with the reason, when an agent run on this side has no Claude sign-in it may use: sbx's is the
-  // only one (src/signin.ts).
-  claudeSignIn?: (where: Where, box: { name: string; id: string }) => Promise<void>;
+  // Throws NoSignIn, with the reason, when the agent on this side has no sign-in it may use: sbx's is the only one
+  // (src/signin.ts).
+  signIn?: (agent: Agent, where: Where, box: { name: string; id: string }) => Promise<void>;
   move?: (box: Box, opts: MoveOptions) => Promise<{ box: Box; report: MoveReport }>;
   // Tells the layers a sandbox was removed; their warnings.
   removed?: (info: BoxInfo) => Promise<string[]>;
@@ -75,13 +76,15 @@ export class Box {
 
   // A cloud sandbox stops at its time limit and every run in it stops too, so the limit is made at least `ttl`
   // away first. A refused renewal is a warning on the run: it goes on until the sandbox stops.
+  // The run is of the sandbox's own agent (agentOf).
   async agent(o: AgentOptions): Promise<AgentRun> {
-    checkAgent(o);
+    const agent = agentOf(this.info);
+    checkAgent(o, agent);
     const target = this.target();
     const { name, where, expiresAt, id } = this.info;
     const ttl = o.ttl ?? DEFAULT_TTL;
     if (where === "local" && o.ttl !== undefined) throw new Ds9Error("agent", "a local sandbox has no time limit: --ttl is for a cloud sandbox");
-    await this.tools.claudeSignIn?.(where, { name, id });
+    await this.tools.signIn?.(agent, where, { name, id });
     const warnings: string[] = [];
     if (where === "cloud") {
       const ttlMs = parseDuration(ttl);
@@ -92,7 +95,7 @@ export class Box {
         }
       }
     }
-    const run = await startAgent(target, o);
+    const run = await startAgent(target, agent, o);
     run.warnings.push(...warnings);
     return run;
   }

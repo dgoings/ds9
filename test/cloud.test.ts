@@ -6,11 +6,11 @@ import { Ds9Error } from "../src/errors.ts";
 import type { CreateSpec } from "../src/types.ts";
 import { FakeCloudApi, FakeRunner } from "./fakes.ts";
 import { createDs9 } from "../src/index.ts";
-import { asSandboxGone, asTemplateGone, attachedOf, claudeKit, createInput, effectiveMode, isoTime, launchOptions, secretRow, serverMessage } from "../src/cloud/sdk.ts";
+import { asSandboxGone, asTemplateGone, attachedOf, bundledKit, claudeKit, createInput, effectiveMode, isoTime, launchOptions, secretRow, serverMessage } from "../src/cloud/sdk.ts";
 import { isSandboxGone, isTemplateGone, SandboxGone, TemplateGone } from "../src/errors.ts";
 
 const spec = (over: Partial<CreateSpec>): CreateSpec => ({
-  name: "ds9-a", base: "claude", kits: [], cpus: 4, memoryGb: 8, ttlMs: 28_800_000, onTimeout: "stop", arch: "arm64",
+  name: "ds9-a", agent: "claude", base: "claude", kits: [], cpus: 4, memoryGb: 8, ttlMs: 28_800_000, onTimeout: "stop", arch: "arm64",
   secrets: [], network: "open", allow: [], labels: {}, ...over,
 });
 const sb = (name: string, status: string): CloudSandbox => ({ id: `sandboxes/${name}`, displayName: name, status });
@@ -26,7 +26,7 @@ beforeEach(() => {
 test("create launches the named kit as arm64 with a time limit, open by rule", async () => {
   api.sandboxes = [];
   const box = await backend.create(spec({ cpus: 2, memoryGb: 4, ttlMs: 28_800_000, labels: { purpose: "tests" } }));
-  assert.deepEqual(api.calls[0], ["create", { displayName: "ds9-a", kit: "claude", cpus: 2, memoryMib: 4096, timeoutMs: 28_800_000, onTimeout: "stop", arch: "arm64", secretIds: [], labels: { purpose: "tests", ds9: "1" }, open: true }]);
+  assert.deepEqual(api.calls[0], ["create", { displayName: "ds9-a", kit: "claude", cpus: 2, memoryMib: 4096, timeoutMs: 28_800_000, onTimeout: "stop", arch: "arm64", secretIds: [], labels: { purpose: "tests", ds9: "1", "ds9-agent": "claude" }, withKit: "claude", open: true }]);
   assert.equal(box.where, "cloud"); assert.equal(box.name, "ds9-a"); assert.equal(box.network, "open");
   assert.equal(api.calls.some(c => c[0] === "list" || c[0] === "secrets"), false);
 });
@@ -624,4 +624,31 @@ test("the SDK's 404 on a get by id becomes SandboxGone, and no other error does"
     assert.equal(asSandboxGone(e, "sandboxes/sbx_1"), e);
     assert.equal(isSandboxGone(e), false);
   }
+});
+
+// The agent on a cloud sandbox: the ds9-agent label beside ds9 (docs/superpowers/specs/2026-12-04-ds9-codex-design.md).
+test("create labels the sandbox with its agent and launches the agent's kit", async () => {
+  api.sandboxes = [];
+  await backend.create(spec({ agent: "codex", base: "codex" }));
+  const sent = api.calls[0]![1] as CloudCreate;
+  assert.equal(sent.kit, "codex");
+  assert.deepEqual(sent.labels, { ds9: "1", "ds9-agent": "codex" });
+  // A template gets the agent's kit inline.
+  await backend.create(spec({ name: "ds9-b", agent: "codex", base: "images/tmpl_1" }));
+  assert.equal((api.calls[1]![1] as CloudCreate).withKit, "codex");
+});
+test("list reads each sandbox's agent from its label, and one with none as claude", async () => {
+  api.sandboxes = [{ ...sb("ds9-a", "running"), labels: { ds9: "1", "ds9-agent": "codex" } }, { ...sb("ds9-b", "stopped"), labels: { ds9: "1" } },
+    sb("ds9-c", "stopped"), { ...sb("ds9-d", "stopped"), labels: { "ds9-agent": "gemini" } }];
+  assert.deepEqual((await backend.list()).map(b => [b.name, b.agent]), [["ds9-a", "codex"], ["ds9-b", "claude"], ["ds9-c", "claude"], ["ds9-d", undefined]]);
+});
+test("a create from a cloud template sends the codex kit inline for a codex sandbox", () => {
+  const base: CloudCreate = { displayName: "ds9-a", cpus: 2, memoryMib: 4096, timeoutMs: 1000, onTimeout: "stop", arch: "arm64", secretIds: [], labels: {}, withKit: "codex" };
+  const sent = createInput({ ...base, image: "images/tmpl_x" }) as Record<string, unknown>;
+  assert.deepEqual(sent.kits, [bundledKit("codex")]);
+  assert.deepEqual(bundledKit("codex").artifact?.ref, { ref: "codex", kind: "sandbox" });
+  assert.equal(bundledKit("claude"), claudeKit());
+  // No kit named: claude's, as before DS9 had a second agent.
+  const { withKit: _w, ...plain } = base;
+  assert.deepEqual((createInput({ ...plain, image: "images/tmpl_x" }) as Record<string, unknown>).kits, [claudeKit()]);
 });

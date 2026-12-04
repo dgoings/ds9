@@ -40,8 +40,8 @@ This is the headless agent, `ds9 agent`. For work the user watches from a T3 thr
 Below, `[--cloud]` means: add it for a cloud sandbox.
 
 1. **Create one sandbox for the task.**
-   `ds9 create --repo owner/name --json` on the laptop.
-   `ds9 create --cloud --repo owner/name --secret github --json` in the cloud.
+   `ds9 create --agent claude --repo owner/name --json` on the laptop.
+   `ds9 create --agent claude --cloud --repo owner/name --secret github --json` in the cloud.
    Use `--upload <dir>` in place of `--repo` for a local folder that is not on GitHub.
    An uploaded folder has no Git, so the agent can't commit or push, and `rm` refuses it (see "Cleaning up").
    Keep `name` from the output (`{"name":"ds9-name-k3x9q","where":"cloud",...}`). That is `<box>` below.
@@ -76,8 +76,8 @@ Below, `[--cloud]` means: add it for a cloud sandbox.
 Use this when you run in a T3 thread (you have `delegate_task`) and the user wants to watch the work, or says T3.
 
 1. **Create the sandbox with `--t3`.**
-   On the laptop: `ds9 create --t3 --repo owner/name --json`.
-   For work that must outlast the laptop: `ds9 create --cloud --t3 --secret github --repo owner/name --json`. The first cloud build takes about 90 s.
+   On the laptop: `ds9 create --agent claude --t3 --repo owner/name --json`.
+   For work that must outlast the laptop: `ds9 create --agent claude --cloud --t3 --secret github --repo owner/name --json`. The first cloud build takes about 90 s.
    Keep `name`, `environmentId` and `projectId` from the output. If either id is missing, run `ds9 link <box> [--cloud] --json`: it prints both.
    With no `--repo` or `--upload` there is no project, and no thread can start. Always give one.
    If the create warns that threads can't sign in to Claude, stop and tell the user what it says.
@@ -130,8 +130,8 @@ If T3 says the link has expired, start the sandbox and link it again: `ds9 start
 ## The Claude sign-in
 
 `ds9 agent` and T3 threads sign in to Claude by themselves, with sbx's Claude sign-in on the sandbox's side. DS9 uses no Claude token.
-If `ds9 agent` says there is no Claude sign-in, stop and tell the user to run the command it names: `ds9 claude login` for the laptop, `ds9 claude login --cloud` for the cloud. It asks the user to sign in, so never run it yourself, and never run an `sbx` command yourself. A cloud sandbox made before the cloud sign-in has none: make a new one after it.
-`ds9 claude status` shows the sign-in on each side. It changes nothing, so you may run it.
+If `ds9 agent` says there is no Claude sign-in, stop and tell the user to run the command it names: `ds9 login claude` for the laptop, `ds9 login claude --cloud` for the cloud. It asks the user to sign in, so never run it yourself, and never run an `sbx` command yourself. A cloud sandbox made before the cloud sign-in has none: make a new one after it.
+`ds9 login status` shows the sign-ins on each side. It changes nothing, so you may run it.
 Never put a token in a command, a flag, a file or the task text. `--secret` is not for Claude: DS9 attaches sbx's cloud Claude sign-in by itself.
 
 ## The task text
@@ -235,7 +235,7 @@ The user: "Fix the failing date test in acme/shop and open a PR."
 The laptop stays on, so the sandbox goes on the laptop.
 
 ```
-ds9 create --repo acme/shop --json
+ds9 create --agent claude --repo acme/shop --json
   -> {"name":"ds9-shop-p2m7d","where":"local",...}
 ds9 agent ds9-shop-p2m7d "Fix the failing test in test/date.test.ts. Run each long command in the foreground with a timeout, for example timeout 20m npm test. Commit on a new branch named ds9/fix-date-test and push it. Open a pull request with gh. If gh can't, say so in your final answer. End with your final answer: what you changed, the test results, the branch, and the pull request link if there is one. Never end by saying you are waiting for something." --detach --json
   -> {"run":"20261128t101500z-a1b2","box":"ds9-shop-p2m7d","where":"local"}
@@ -260,7 +260,7 @@ Report it to the user, then `ds9 rm ds9-shop-p2m7d --cloud --json`.
 You are a T3 thread on the laptop. The user: "Fix the failing date test in acme/shop and open a PR. I want to watch it from T3." The laptop stays on.
 
 ```
-ds9 create --t3 --repo acme/shop --json
+ds9 create --agent claude --t3 --repo acme/shop --json
   -> {"name":"ds9-shop-q8w2r","where":"local",...,"environmentId":"0f24…","projectId":"3831…"}
 delegate_task: target {environmentId "0f24…", projectId "3831…", model "claude-opus-5-5"}, and the task text from the recipe
   -> running, remoteChild {environmentId "0f24…", threadId "mcp:launch:80b5…"}

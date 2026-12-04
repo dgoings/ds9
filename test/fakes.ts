@@ -52,7 +52,7 @@ export class FakeCloudApi implements CloudApi {
 
   async create(input: CloudCreate): Promise<CloudSandbox> {
     this.note("create", input);
-    const sandbox: CloudSandbox = { id: `sandboxes/${input.displayName}`, displayName: input.displayName, status: "running" };
+    const sandbox: CloudSandbox = { id: `sandboxes/${input.displayName}`, displayName: input.displayName, status: "running", ...(Object.keys(input.labels).length === 0 ? {} : { labels: { ...input.labels } }) };
     this.sandboxes.push(sandbox);
     // The cloud attaches the secrets named at create, and reports each with its service type.
     if (input.secretIds.length > 0) {

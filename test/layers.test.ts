@@ -30,25 +30,25 @@ beforeEach(() => {
 });
 
 test("a layer's kits are added, and its created step runs last", async () => {
-  const box = await ds9.create({ where: "local", name: "ds9-a", kits: ["user/kit:1"], layers: ["net"] });
+  const box = await ds9.create({ agent: "claude", where: "local", name: "ds9-a", kits: ["user/kit:1"], layers: ["net"] });
   assert.deepEqual(createSpec(local).kits, ["user/kit:1", "/kits/net"]);
   // The last step before the layer is the Git identity probe.
   assert.deepEqual(heard, ["created ds9-a after exec"]);
   assert.deepEqual(box.warnings.at(-1), "net warning");
-  const plain = await ds9.create({ where: "local", name: "ds9-b" });
+  const plain = await ds9.create({ agent: "claude", where: "local", name: "ds9-b" });
   assert.deepEqual((local.calls.filter(c => c[0] === "create").at(-1)![1] as CreateSpec).kits, []);
   assert.equal(plain.warnings.includes("net warning"), false);
 });
 
 test("an unknown layer is refused before anything is made", async () => {
-  await assert.rejects(ds9.create({ where: "local", name: "ds9-a", layers: ["nope"] }), (e: Ds9Error) => e.step === "create" && e.message === "no layer named nope");
-  await assert.rejects(ds9.create({ where: "cloud", name: "ds9-a", layers: ["nope"] }), (e: Ds9Error) => e.step === "create" && e.message === "no layer named nope");
+  await assert.rejects(ds9.create({ agent: "claude", where: "local", name: "ds9-a", layers: ["nope"] }), (e: Ds9Error) => e.step === "create" && e.message === "no layer named nope");
+  await assert.rejects(ds9.create({ agent: "claude", where: "cloud", name: "ds9-a", layers: ["nope"] }), (e: Ds9Error) => e.step === "create" && e.message === "no layer named nope");
   assert.deepEqual(local.calls, []);
   assert.deepEqual(cloud.calls, []);
-  await ds9.create({ where: "cloud", name: "ds9-c", layers: ["plain"] });
+  await ds9.create({ agent: "claude", where: "cloud", name: "ds9-c", layers: ["plain"] });
   assert.equal(cloud.calls.some(c => c[0] === "create"), true);
   const bare = makeDs9({ local });
-  await assert.rejects(bare.create({ where: "local", name: "ds9-a", layers: ["net"] }), /no layer named net/);
+  await assert.rejects(bare.create({ agent: "claude", where: "local", name: "ds9-a", layers: ["net"] }), /no layer named net/);
 });
 
 // ---- layers in the cloud: their kits are built into a template, and their hosts go in the policy
@@ -67,8 +67,8 @@ const cloudLayers = (told: string[] = [], fail = false): Record<string, Layer> =
 test("a cloud create with a layer builds the layers' kits in order", async () => {
   built.length = 0;
   const d = makeDs9({ local, cloud, layers: cloudLayers(), buildKits });
-  const box = await d.create({ where: "cloud", name: "ds9-a", layers: ["app"] });
-  assert.deepEqual(built, [[["/k/net", "/k/app"], { name: "ds9-a" }]]);
+  const box = await d.create({ agent: "claude", where: "cloud", name: "ds9-a", layers: ["app"] });
+  assert.deepEqual(built, [[["/k/net", "/k/app"], { agent: "claude", name: "ds9-a" }]]);
   const spec = createSpec(cloud);
   assert.deepEqual([spec.base, spec.kits], ["images/tmpl_x", []]);
   assert.equal(box.warnings.some(w => w.includes("network rules")), false);
@@ -76,37 +76,37 @@ test("a cloud create with a layer builds the layers' kits in order", async () =>
 
 test("the layers' hosts go in a restricted cloud create's policy, and not in an open one or on the laptop", async () => {
   const d = makeDs9({ local, cloud, layers: cloudLayers(), buildKits });
-  const box = await d.create({ where: "cloud", name: "ds9-a", layers: ["app"], network: "restricted", allow: ["pypi.org", "relay.example"] });
+  const box = await d.create({ agent: "claude", where: "cloud", name: "ds9-a", layers: ["app"], network: "restricted", allow: ["pypi.org", "relay.example"] });
   assert.deepEqual(createSpec(cloud).allow, ["pypi.org:443", "relay.example:443", "app.example:443"]);
   // A layer's own kits need no warning: its hosts are sent.
   assert.equal(box.warnings.some(w => w.includes("network rules")), false);
   cloud.calls = [];
-  await d.create({ where: "cloud", name: "ds9-b", layers: ["app"], network: "restricted" });
+  await d.create({ agent: "claude", where: "cloud", name: "ds9-b", layers: ["app"], network: "restricted" });
   assert.deepEqual(createSpec(cloud).allow.slice(-2), ["relay.example:443", "app.example:443"]);
   cloud.calls = [];
-  await d.create({ where: "cloud", name: "ds9-c", layers: ["app"] });
+  await d.create({ agent: "claude", where: "cloud", name: "ds9-c", layers: ["app"] });
   assert.deepEqual(createSpec(cloud).allow, []);
-  await d.create({ where: "local", name: "ds9-d", layers: ["app"], network: "restricted" });
+  await d.create({ agent: "claude", where: "local", name: "ds9-d", layers: ["app"], network: "restricted" });
   assert.deepEqual(createSpec(local).allow, []);
 });
 
 test("a failed layer step on a cloud create removes the sandbox and tells the layers", async () => {
   const told: string[] = [];
   const d = makeDs9({ local, cloud, layers: cloudLayers(told, true), buildKits });
-  await assert.rejects(d.create({ where: "cloud", name: "ds9-a", layers: ["app"] }), (e: Ds9Error) => e.step === "app" && /app broke/.test(e.message) && e.leftBehind.length === 0);
+  await assert.rejects(d.create({ agent: "claude", where: "cloud", name: "ds9-a", layers: ["app"] }), (e: Ds9Error) => e.step === "app" && /app broke/.test(e.message) && e.leftBehind.length === 0);
   assert.deepEqual(cloud.calls.filter(c => c[0] === "remove"), [["remove", "ds9-a"]]);
   assert.deepEqual(told, ["net ds9-a", "app ds9-a"]);
 });
 
 test("a layer whose created step throws removes the sandbox", async () => {
   const failing = makeDs9({ local, layers: layers({ bad: { created: async () => { throw new Ds9Error("tailnet", "the tailnet login failed in ds9-a: nope"); } } }) });
-  await assert.rejects(failing.create({ where: "local", name: "ds9-a", layers: ["bad"] }), (e: Ds9Error) =>
+  await assert.rejects(failing.create({ agent: "claude", where: "local", name: "ds9-a", layers: ["bad"] }), (e: Ds9Error) =>
     e.step === "bad" && /the tailnet login failed in ds9-a: nope/.test(e.message) && e.leftBehind.length === 0);
   assert.deepEqual(local.calls.at(-1), ["remove", "ds9-a"]);
   assert.deepEqual(local.boxes, []);
 
   local.fail.remove = new Error("busy");
-  await assert.rejects(failing.create({ where: "local", name: "ds9-b", layers: ["bad"] }), (e: Ds9Error) => e.step === "bad" && e.leftBehind.join() === "ds9-b");
+  await assert.rejects(failing.create({ agent: "claude", where: "local", name: "ds9-b", layers: ["bad"] }), (e: Ds9Error) => e.step === "bad" && e.leftBehind.join() === "ds9-b");
 });
 
 test("remove tells each layer, with twin true when the name is still on the other side or the other side can't be listed", async () => {
@@ -165,7 +165,7 @@ test("a layer's needs are set up first, once", async () => {
     const o = order();
     const l = new FakeBackend("local");
     const made = makeDs9({ local: l, layers: o.layers });
-    await made.create({ where: "local", name: "ds9-a", layers: chosen });
+    await made.create({ agent: "claude", where: "local", name: "ds9-a", layers: chosen });
     assert.deepEqual(o.heard, ["created b", "created a"], chosen.join());
     assert.deepEqual(createSpec(l).kits, ["/kits/b", "/kits/a"], chosen.join());
   }
@@ -184,7 +184,7 @@ test("each layer's begin runs right after the sandbox is made, all at once, befo
     a: { needs: ["b"], begin: async () => { steps.push("begin a"); release(); return []; }, created: async () => { steps.push("created a"); return []; } },
     c: { created: async () => { steps.push("created c"); return []; } },
   } });
-  const box = await made.create({ where: "local", name: "ds9-a", layers: ["a", "c"] });
+  const box = await made.create({ agent: "claude", where: "local", name: "ds9-a", layers: ["a", "c"] });
   // b's begin waits on a's: they run at once. Nothing runs in the sandbox before them.
   assert.deepEqual(steps, ["begin b ds9-a after create", "begin a", "begin b done", "created b", "created a", "created c"]);
   assert.ok(box.warnings.includes("b began"));
@@ -202,7 +202,7 @@ test("the workspace runs while a begin is under way, and a beside layer waits fo
     slow: { begin: async () => { await gate; steps.push("slow begun"); return []; } },
     net: { beside: true, begin: async () => { steps.push("net begun"); return []; }, created: async () => { steps.push("net created"); return []; } },
   } });
-  const done = made.create({ where: "local", name: "ds9-a", layers: ["slow", "net"] });
+  const done = made.create({ agent: "claude", where: "local", name: "ds9-a", layers: ["slow", "net"] });
   await held.reached;
   for (let i = 0; i < 5; i++) await new Promise<void>(r => setImmediate(r));
   // mkdir is in flight while the slow begin waits, and the beside layer hasn't run.
@@ -223,7 +223,7 @@ test("a failed begin removes the sandbox once every begin and the workspace have
     slow: { begin: async () => { await gate; ended.push(`slow ended, removed: ${l.calls.some(c => c[0] === "remove")}`); return []; } },
     bad: { begin: async () => { setImmediate(release); throw new Error("daemon broke"); }, created: async () => { ended.push("created"); return []; } },
   } });
-  await assert.rejects(made.create({ where: "local", name: "ds9-a", layers: ["slow", "bad"] }), (e: Ds9Error) =>
+  await assert.rejects(made.create({ agent: "claude", where: "local", name: "ds9-a", layers: ["slow", "bad"] }), (e: Ds9Error) =>
     e.step === "bad" && /daemon broke/.test(e.message) && e.leftBehind.length === 0);
   assert.deepEqual(ended, ["slow ended, removed: false"]);
   assert.deepEqual(l.calls.filter(c => c[0] === "remove"), [["remove", "ds9-a"]]);
@@ -238,13 +238,13 @@ test("two failed begins: the first is thrown, with what the other left behind", 
     one: { begin: async () => { throw new Ds9Error("one", "one broke", { leftBehind: ["a key"] }); } },
     two: { begin: async () => { await new Promise<void>(r => setImmediate(r)); throw new Ds9Error("two", "two broke", { leftBehind: ["a file"] }); } },
   } });
-  await assert.rejects(made.create({ where: "local", name: "ds9-a", layers: ["one", "two"] }), (e: Ds9Error) =>
+  await assert.rejects(made.create({ agent: "claude", where: "local", name: "ds9-a", layers: ["one", "two"] }), (e: Ds9Error) =>
     e.step === "one" && /one broke/.test(e.message) && e.leftBehind.includes("a key") && e.leftBehind.includes("a file"));
 });
 
 test("a needed layer that isn't registered refuses the create", async () => {
   const d = makeDs9({ local, layers: { t3: { needs: ["tailnet"] } } });
-  await assert.rejects(d.create({ where: "local", name: "ds9-a", layers: ["t3"] }), (e: Ds9Error) =>
+  await assert.rejects(d.create({ agent: "claude", where: "local", name: "ds9-a", layers: ["t3"] }), (e: Ds9Error) =>
     e.step === "create" && e.message === "the t3 layer needs the tailnet layer, which isn't set up");
   assert.deepEqual(local.calls, []);
 });
@@ -258,7 +258,7 @@ test("a create that fails after the sandbox was made tells the layers", async ()
       removed: async (i, twin) => { told.push(`b ${i.name} ${twin}`); throw new Error("b could not clean up"); },
     },
   } });
-  await assert.rejects(d.create({ where: "local", name: "ds9-a", layers: ["a", "b"] }), (e: Ds9Error) =>
+  await assert.rejects(d.create({ agent: "claude", where: "local", name: "ds9-a", layers: ["a", "b"] }), (e: Ds9Error) =>
     e.step === "b" && e.leftBehind.join("|") === "a left a thing|the b layer failed after ds9-a was removed: b could not clean up");
   assert.deepEqual(told, ["a ds9-a false", "b ds9-a false"]);
   assert.deepEqual(local.calls.filter(c => c[0] === "remove"), [["remove", "ds9-a"]]);
@@ -270,7 +270,7 @@ test("a create whose sandbox could not be removed runs no hook", async () => {
     b: { created: async () => { throw new Error("b broke"); }, removed: async i => { told.push(i.name); return []; } },
   } });
   local.fail.remove = new Error("busy");
-  await assert.rejects(d.create({ where: "local", name: "ds9-a", layers: ["b"] }), (e: Ds9Error) => e.leftBehind.join() === "ds9-a");
+  await assert.rejects(d.create({ agent: "claude", where: "local", name: "ds9-a", layers: ["b"] }), (e: Ds9Error) => e.leftBehind.join() === "ds9-a");
   assert.deepEqual(told, []);
 });
 
@@ -332,37 +332,37 @@ const withSecret = (): Record<string, Layer> => ({
   needy: { secrets: [{ name: "needed", missing: "the needy layer can't work: store needed" }] },
 });
 const SBX_CLAUDE = "docker-sbx:anthropic";
-const NO_CLAUDE = "the Docker cloud account has no Claude sign-in from sbx, so Claude can't run in this sandbox. Run ds9 claude login --cloud, then make a new sandbox: a cloud sandbox gets sbx's sign-in when it is made";
+const NO_CLAUDE = "the Docker cloud account has no Claude sign-in from sbx, so Claude can't run in this sandbox. Run ds9 login claude --cloud, then make a new sandbox: a cloud sandbox gets sbx's sign-in when it is made";
 
 test("a cloud create attaches a layer's secret the account has, once", async () => {
   cloud.secretNames = async () => ["docker-sbx:github", "github", "needed", SBX_CLAUDE, "anthropic"];
   const d = makeDs9({ local, cloud, layers: withSecret() });
-  const box = await d.create({ where: "cloud", name: "ds9-a", layers: ["needy"], secrets: ["github", "needed"] });
+  const box = await d.create({ agent: "claude", where: "cloud", name: "ds9-a", layers: ["needy"], secrets: ["github", "needed"] });
   assert.deepEqual(createSpec(cloud).secrets, ["github", "needed", SBX_CLAUDE]);
   assert.deepEqual(box.warnings, []);
-  await d.create({ where: "cloud", name: "ds9-b", layers: ["needy"] });
+  await d.create({ agent: "claude", where: "cloud", name: "ds9-b", layers: ["needy"] });
   assert.deepEqual((cloud.calls.filter(c => c[0] === "create").at(-1)![1] as CreateSpec).secrets, [SBX_CLAUDE, "needed"]);
 });
 
 test("a cloud create without the layer's secret still works, and warns", async () => {
   cloud.secretNames = async () => ["github", SBX_CLAUDE];
-  const box = await makeDs9({ local, cloud, layers: withSecret() }).create({ where: "cloud", name: "ds9-a", layers: ["needy"] });
+  const box = await makeDs9({ local, cloud, layers: withSecret() }).create({ agent: "claude", where: "cloud", name: "ds9-a", layers: ["needy"] });
   assert.deepEqual(createSpec(cloud).secrets, [SBX_CLAUDE]);
   assert.deepEqual(box.warnings, ["the needy layer can't work: store needed"]);
 });
 
-// sbx's own cloud login, made with ds9 claude login --cloud, is DS9's only Claude sign-in. The cloud refuses a sandbox
+// sbx's own cloud login, made with ds9 login claude --cloud, is DS9's only Claude sign-in. The cloud refuses a sandbox
 // with two Claude sign-ins attached (docs/spikes.md, "sbx's own Claude login").
 test("every cloud create attaches sbx's Claude sign-in when the account has it", async () => {
   cloud.secretNames = async () => [SBX_CLAUDE, "anthropic", "ds9-claude", "github"];
   const d = makeDs9({ local, cloud });
-  const box = await d.create({ where: "cloud", name: "ds9-a", secrets: ["github"] });
+  const box = await d.create({ agent: "claude", where: "cloud", name: "ds9-a", secrets: ["github"] });
   assert.deepEqual(createSpec(cloud).secrets, ["github", SBX_CLAUDE]);
   assert.deepEqual(box.warnings, []);
 });
 test("a cloud create in an account without sbx's Claude sign-in attaches none, not DS9's old one, and says to sign in", async () => {
   cloud.secretNames = async () => ["ds9-claude", "anthropic", "github"];
-  const box = await makeDs9({ local, cloud }).create({ where: "cloud", name: "ds9-a" });
+  const box = await makeDs9({ local, cloud }).create({ agent: "claude", where: "cloud", name: "ds9-a" });
   assert.deepEqual(createSpec(cloud).secrets, []);
   assert.deepEqual(box.warnings, [NO_CLAUDE]);
 });
@@ -370,7 +370,7 @@ test("a cloud create given a Claude sign-in by name attaches only that one, and 
   cloud.secretNames = async () => [SBX_CLAUDE, "anthropic", "ds9-claude"];
   const d = makeDs9({ local, cloud, layers: withSecret() });
   for (const named of ["anthropic", SBX_CLAUDE]) {
-    const box = await d.create({ where: "cloud", name: `ds9-${named.replace(/\W/g, "")}`, secrets: [named] });
+    const box = await d.create({ agent: "claude", where: "cloud", name: `ds9-${named.replace(/\W/g, "")}`, secrets: [named] });
     assert.deepEqual((cloud.calls.filter(c => c[0] === "create").at(-1)![1] as CreateSpec).secrets, [named], named);
     assert.deepEqual(box.warnings, []);
   }
@@ -378,21 +378,21 @@ test("a cloud create given a Claude sign-in by name attaches only that one, and 
 test("a cloud create whose secrets can't be listed attaches no Claude sign-in, and says so", async () => {
   cloud.secretNames = async () => { throw new Error("down"); };
   const d = makeDs9({ local, cloud, layers: withSecret() });
-  const box = await d.create({ where: "cloud", name: "ds9-a" });
+  const box = await d.create({ agent: "claude", where: "cloud", name: "ds9-a" });
   assert.deepEqual(createSpec(cloud).secrets, []);
   const noSbx = "couldn't list the Docker account's secrets (down), so sbx's Claude sign-in (docker-sbx:anthropic) was not attached: Claude can't run in this sandbox. Make a new one once the list works";
   assert.deepEqual(box.warnings, [noSbx]);
-  const layered = await d.create({ where: "cloud", name: "ds9-b", layers: ["needy"] });
+  const layered = await d.create({ agent: "claude", where: "cloud", name: "ds9-b", layers: ["needy"] });
   assert.deepEqual(layered.warnings, [noSbx, "couldn't list the Docker account's secrets (down), so needed was not attached: the needy layer can't work: store needed"]);
   // A create that names its Claude sign-in gets no word about one.
-  const named = await d.create({ where: "cloud", name: "ds9-c", layers: ["needy"], secrets: [SBX_CLAUDE] });
+  const named = await d.create({ agent: "claude", where: "cloud", name: "ds9-c", layers: ["needy"], secrets: [SBX_CLAUDE] });
   assert.deepEqual(named.warnings, ["couldn't list the Docker account's secrets (down), so needed was not attached: the needy layer can't work: store needed"]);
 });
 test("a cloud create that names DS9's old Claude sign-in is refused before anything is made, with how to remove it", async () => {
   cloud.secretNames = async () => [SBX_CLAUDE, "anthropic", "ds9-claude"];
   const d = makeDs9({ local, cloud });
   for (const given of [["ds9-claude"], [SBX_CLAUDE, "github", "ds9-claude"]]) {
-    await assert.rejects(d.create({ where: "cloud", name: "ds9-a", secrets: given }),
+    await assert.rejects(d.create({ agent: "claude", where: "cloud", name: "ds9-a", secrets: given }),
       (e: Ds9Error) => e.step === "create" && /ds9-claude is the Claude sign-in an older DS9 stored/.test(e.message) && e.message.includes("sbx --cloud secret rm ds9-claude"));
   }
   assert.equal(cloud.calls.some(c => c[0] === "create"), false);
@@ -401,7 +401,7 @@ test("a cloud create that names DS9's old Claude sign-in is refused before anyth
 test("a laptop create asks for no secrets", async () => {
   let asked = 0;
   cloud.secretNames = async () => { asked++; return ["needed"]; };
-  const box = await makeDs9({ local, cloud, layers: withSecret() }).create({ where: "local", name: "ds9-a", layers: ["needy"] });
+  const box = await makeDs9({ local, cloud, layers: withSecret() }).create({ agent: "claude", where: "local", name: "ds9-a", layers: ["needy"] });
   assert.equal(asked, 0);
   assert.deepEqual(createSpec(local).secrets, []);
   assert.deepEqual(box.warnings.filter(w => /sign in/.test(w)), []);

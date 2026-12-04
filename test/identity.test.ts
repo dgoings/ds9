@@ -21,12 +21,12 @@ const identity = (name: string, email: string) => ["sh", "-c", IDENTITY, "sh", n
 const none: ExecResult = { exitCode: 3, stdout: "", stderr: "" };
 
 test("create gives a new sandbox the caller's Git identity in one exec", async () => {
-  const box = await build().create({ where: "local", name: "ds9-a", git: { name: "A B", email: "a@b.c" } });
+  const box = await build().create({ agent: "claude", where: "local", name: "ds9-a", git: { name: "A B", email: "a@b.c" } });
   assert.deepEqual(execs(), ["mkdir -p /home/agent/workspace", identity("A B", "a@b.c")]);
   assert.deepEqual(box.warnings, []);
 });
 test("an identity without a name passes an empty name", async () => {
-  const box = await build().create({ where: "local", name: "ds9-a", git: { email: "a@b.c" } });
+  const box = await build().create({ agent: "claude", where: "local", name: "ds9-a", git: { email: "a@b.c" } });
   assert.equal(execs().at(-1), identity("", "a@b.c"));
   assert.deepEqual(box.warnings, []);
 });
@@ -57,35 +57,35 @@ test("the script keeps an identity that is there, and sets one only when given",
   assert.equal(logged(), "config --global user.email a@b.c\n");
 });
 test("the machine's identity is used when the caller gives none", async () => {
-  const box = await build({ gitIdentity: async () => ({ email: "m@n.o" }) }).create({ where: "local", name: "ds9-a" });
+  const box = await build({ gitIdentity: async () => ({ email: "m@n.o" }) }).create({ agent: "claude", where: "local", name: "ds9-a" });
   assert.equal(execs().at(-1), identity("", "m@n.o"));
   assert.deepEqual(box.warnings, []);
 });
 test("the caller's identity wins over the machine's, which is then not read", async () => {
   let read = 0;
-  await build({ gitIdentity: async () => { read++; return { email: "m@n.o" }; } }).create({ where: "local", name: "ds9-a", git: { email: "a@b.c" } });
+  await build({ gitIdentity: async () => { read++; return { email: "m@n.o" }; } }).create({ agent: "claude", where: "local", name: "ds9-a", git: { email: "a@b.c" } });
   assert.equal(execs().at(-1), identity("", "a@b.c"));
   assert.equal(read, 0);
 });
 test("with no identity anywhere, and none in the sandbox, create warns", async () => {
   local.execAnswers = [ok(), none];
-  const box = await build().create({ where: "local", name: "ds9-a" });
+  const box = await build().create({ agent: "claude", where: "local", name: "ds9-a" });
   assert.deepEqual(box.warnings, [NONE]);
   assert.deepEqual(execs(), ["mkdir -p /home/agent/workspace", identity("", "")]);
 });
 test("with no identity anywhere, a sandbox that has one gives no warning", async () => {
   local.execAnswers = [ok(), ok()];
-  const box = await build().create({ where: "local", name: "ds9-a" });
+  const box = await build().create({ agent: "claude", where: "local", name: "ds9-a" });
   assert.deepEqual(box.warnings, []);
 });
 test("a machine lookup that rejects counts as none", async () => {
   local.execAnswers = [ok(), none];
-  const box = await build({ gitIdentity: async () => { throw new Error("boom"); } }).create({ where: "local", name: "ds9-a" });
+  const box = await build({ gitIdentity: async () => { throw new Error("boom"); } }).create({ agent: "claude", where: "local", name: "ds9-a" });
   assert.deepEqual(box.warnings, [NONE]);
 });
 test("a failed write warns and keeps the sandbox", async () => {
   local.execAnswers = [ok(), fail("locked")];
-  const box = await build().create({ where: "local", name: "ds9-a", git: { name: "A B", email: "a@b.c" } });
+  const box = await build().create({ agent: "claude", where: "local", name: "ds9-a", git: { name: "A B", email: "a@b.c" } });
   assert.equal(box.warnings.length, 1);
   assert.match(box.warnings[0]!, /couldn't set a Git identity in ds9-a \(.*locked.*\)/);
   assert.doesNotMatch(box.warnings[0]!, /a@b\.c|A B/);
@@ -94,7 +94,7 @@ test("a failed write warns and keeps the sandbox", async () => {
 });
 test("an exec that throws warns and keeps the sandbox", async () => {
   local.execAnswers = [ok(), new Error("gone")];
-  const box = await build().create({ where: "local", name: "ds9-a", git: { email: "a@b.c" } });
+  const box = await build().create({ agent: "claude", where: "local", name: "ds9-a", git: { email: "a@b.c" } });
   assert.match(box.warnings[0]!, /couldn't set a Git identity in ds9-a \(.*gone.*\)/);
   assert.equal(local.calls.filter(c => c[0] === "remove").length, 0);
 });
@@ -117,7 +117,7 @@ test("createDs9 gives a new sandbox the machine's identity", async () => {
     [["git", "config", "--global", "user.name"], { stdout: "M N\n" }],
   ]);
   const api = new FakeCloudApi();
-  await createDs9({ runner: runner.run, cloudApi: api }).create({ where: "cloud", name: "ds9-a" });
+  await createDs9({ runner: runner.run, cloudApi: api }).create({ agent: "claude", where: "cloud", name: "ds9-a" });
   const ran = api.calls.filter(c => c[0] === "run").map(c => (c[2] as string[]).join(" "));
   assert.deepEqual(ran.filter(r => r.includes("user.email")), [identity("M N", "m@n.o")]);
 });

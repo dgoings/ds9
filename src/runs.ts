@@ -1,3 +1,4 @@
+import type { Agent } from "./agents.ts";
 import { Ds9Error } from "./errors.ts";
 import type { ExecOptions, ExecResult, SpawnOptions } from "./types.ts";
 
@@ -10,7 +11,8 @@ const MAX_PAGE = 4_194_304;
 
 export type ProcState = { state: "running" } | { state: "exited"; exitCode: number } | { state: "lost" };
 export type Signal = "TERM" | "KILL" | "INT" | "HUP";
-export interface ProcInfo { id: string; kind: "process" | "agent"; label?: string; argv: string[]; cwd: string; startedAt: string }
+// agent: an agent run's agent. A record made before DS9 noted it has none (src/agent.ts, runAgent).
+export interface ProcInfo { id: string; kind: "process" | "agent"; agent?: Agent; label?: string; argv: string[]; cwd: string; startedAt: string }
 export interface OutputPage { data: Uint8Array; next: number; end: boolean }
 export interface StartOptions { label?: string; cwd?: string; env?: Record<string, string> }
 export interface Target {
@@ -140,10 +142,10 @@ export class Proc {
   }
 }
 
-export async function startProc(target: Target, argv: string[], opts: StartOptions & { kind?: "process" | "agent"; startWaitMs?: number } = {}): Promise<Proc> {
+export async function startProc(target: Target, argv: string[], opts: StartOptions & { kind?: "process" | "agent"; agent?: Agent; startWaitMs?: number } = {}): Promise<Proc> {
   const id = newRunId();
   const info: ProcInfo = {
-    id, kind: opts.kind ?? "process",
+    id, kind: opts.kind ?? "process", ...(opts.agent === undefined ? {} : { agent: opts.agent }),
     ...(opts.label === undefined ? {} : { label: opts.label }),
     argv, cwd: opts.cwd ?? DEFAULT_CWD, startedAt: new Date().toISOString(),
   };

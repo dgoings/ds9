@@ -87,7 +87,7 @@ const runner: Runner = async (argv, opts) => {
         if (a.startsWith("--cloud")) world.cloudGithub = true; else world.localGithub = true;
         return ok("Secret stored\n");
       }
-      // The Claude sign-in runs ds9 claude login makes: the user signs in unless the world says they don't.
+      // The Claude sign-in runs ds9 login claude makes: the user signs in unless the world says they don't.
       if (args[0] === "run" && args[1] === "claude") {
         if (world.loginInterrupt === true) { process.emit("SIGINT"); return fail(130, ""); }
         if (world.loginSigns) world.localClaude = true;
@@ -194,7 +194,7 @@ test("with everything in place but the skill, setup installs the skill and asks 
   assert.equal(readFileSync(join(skillDir(), "SKILL.md"), "utf8"), "---\nname: ds9-subagents\n---\nversion one\n");
   assert.equal(readFileSync(join(skillDir(), "references", "flags.md"), "utf8"), "flags\n");
   assert.deepEqual(writes(), []);
-  assert.match(printed, /ds9 run -- uname -a/);
+  assert.match(printed, /ds9 run --agent claude -- uname -a/);
 });
 
 test("a re-run with nothing missing only reports and changes nothing", async () => {
@@ -224,7 +224,7 @@ test("--check reports what is missing, asks nothing and changes nothing", async 
   assert.equal(state("skill"), "missing");
   assert.equal(state("docker-token"), "ok");
   assert.match(printed, /sbx login/);
-  assert.match(printed, /ds9 claude login/);
+  assert.match(printed, /ds9 login claude/);
   assert.doesNotMatch(printed, /setup-token/);
   assert.equal(ran("sbx", "login"), false);
   assert.equal(ran("sbx", "run"), false);
@@ -368,7 +368,7 @@ test("the Claude sign-in: with sbx's sign-in on both sides the step is in place,
   assert.deepEqual(logins(), []);
 });
 
-test("the Claude sign-in: a missing side asks, runs ds9 claude login's sign-in for it, and checks again", async () => {
+test("the Claude sign-in: a missing side asks, runs ds9 login claude's sign-in for it, and checks again", async () => {
   world.localClaude = false;
   let paused = 0;
   const prompt = new Answers(["y"]);
@@ -385,7 +385,7 @@ test("the Claude sign-in: a missing side asks, runs ds9 claude login's sign-in f
   // The throwaway sandbox is removed by its name, and setup let go of the terminal while Claude had it.
   assert.ok(ran("sbx", "rm", "--force", name));
   assert.equal(paused, 1);
-  assert.match(printed, /ds9 claude login/);
+  assert.match(printed, /ds9 login claude/);
   assert.match(printed, /\/login/);
 });
 
@@ -425,20 +425,20 @@ test("the Claude sign-in: a no runs nothing, and a sign-in the user doesn't fini
   assert.match(printed, /sbx has no Claude sign-in on the laptop/);
 });
 
-test("the Claude sign-in: missing, it names ds9 claude login for each side, and --check runs nothing", async () => {
+test("the Claude sign-in: missing, it names ds9 login claude for each side, and --check runs nothing", async () => {
   world.localClaude = false; world.cloudClaude = false;
   const report = await run(new Answers([]), { check: true });
   const step = claudeStep(report);
   assert.equal(step.state, "missing");
   assert.match(step.detail, /sbx has no Claude sign-in on the laptop or in the cloud/);
-  assert.match(step.fix ?? "", /^ds9 claude login$/m);
-  assert.match(step.fix ?? "", /^ds9 claude login --cloud$/m);
-  assert.equal(report.next, "ds9 claude login");
+  assert.match(step.fix ?? "", /^ds9 login claude$/m);
+  assert.match(step.fix ?? "", /^ds9 login claude --cloud$/m);
+  assert.equal(report.next, "ds9 login claude");
   assert.deepEqual(logins(), []);
 
   world.localClaude = true;
   const cloudOnly = await run(undefined);
-  assert.equal(cloudOnly.next, "ds9 claude login --cloud");
+  assert.equal(cloudOnly.next, "ds9 login claude --cloud");
   assert.deepEqual(logins(), []);
 });
 
@@ -452,7 +452,7 @@ test("the Claude sign-in: a Claude token doesn't stand in for it, and one an old
   world.keychain.set("ds9-claude-token", CLAUDE_TOKEN);
   let report = await run(new Answers([]), { check: true }, { env: { USER: "ann", DS9_T3_CLI: t3cli, CLAUDE_CODE_OAUTH_TOKEN: CLAUDE_TOKEN } });
   assert.equal(claudeStep(report).state, "missing");
-  assert.equal(report.next, "ds9 claude login");
+  assert.equal(report.next, "ds9 login claude");
   assert.ok((claudeStep(report).fix ?? "").includes(OLD_ITEM_NOTE), claudeStep(report).fix);
   assert.doesNotMatch(claudeStep(report).fix ?? "", /CLAUDE_CODE_OAUTH_TOKEN|setup-token|fallback/);
   assert.equal(printed.includes(CLAUDE_TOKEN), false);

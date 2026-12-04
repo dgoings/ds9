@@ -1,4 +1,5 @@
 import { Ds9Error } from "../errors.ts";
+import { isAgent } from "../agents.ts";
 import { check, spawnDetached, type Detacher, type RunResult, type Runner } from "../proc.ts";
 import { mergeEntries } from "../netlog.ts";
 import { timed } from "../timing.ts";
@@ -8,7 +9,8 @@ import type { AllowOptions, Backend, BoxInfo, CreateSpec, ExecOptions, ExecResul
 export const BUILDER = "ds9-builder";
 const MINUTE = 60_000;
 
-interface SbxRow { name: string; id: string; status: string; created_at?: string; last_used_at?: string }
+// agent: the agent sbx made the sandbox for ("claude", "codex"; "shell" for one that came from the cloud by a move).
+interface SbxRow { name: string; id: string; status: string; created_at?: string; last_used_at?: string; agent?: string }
 interface PolicyRule { applies_to?: string; decision?: string; resources?: string[] }
 interface LogRow { host: string; count: number; reason?: string }
 
@@ -99,7 +101,7 @@ export class SbxBackend implements Backend {
         cause: e,
       });
     }
-    return { name: spec.name, where: "local", id: spec.name, status: "running", network: spec.network };
+    return { name: spec.name, where: "local", id: spec.name, status: "running", network: spec.network, agent: spec.agent };
   }
 
   // What the tailnet deny holds: the ranges, and the routes other devices give. Read once per backend.
@@ -159,7 +161,9 @@ export class SbxBackend implements Backend {
       }
     }
     return rows.map((r): BoxInfo => {
-      const box: BoxInfo = { name: r.name, where: "local", id: r.id, status: status(r.status) };
+      // Any other agent sbx names reads as claude: every laptop sandbox DS9 made before it recorded the agent ran Claude,
+      // and one that came back from the cloud by a move reads "shell" (docs/spikes.md, C7).
+      const box: BoxInfo = { name: r.name, where: "local", id: r.id, status: status(r.status), agent: isAgent(r.agent) ? r.agent : "claude" };
       if (r.created_at !== undefined) box.createdAt = r.created_at;
       if (r.last_used_at !== undefined) box.lastUsedAt = r.last_used_at;
       if (rules !== undefined) {

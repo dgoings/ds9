@@ -3,6 +3,10 @@ import { mergeEntries } from "../netlog.ts";
 import { timed } from "../timing.ts";
 import type { AllowOptions, Backend, BoxInfo, CreateSpec, ExecOptions, ExecResult, Network, NetworkLog, Rules, SpawnOptions } from "../types.ts";
 import type { CloudApi, CloudCreate, CloudSandbox, CloudSecret } from "./api.ts";
+import { AGENT, isAgent } from "../agents.ts";
+
+// The label that records a cloud sandbox's agent, beside ds9: "1" (docs/superpowers/specs/2026-12-04-ds9-codex-design.md).
+export const AGENT_LABEL = "ds9-agent";
 
 // sbx 0.55 refuses any change to one cloud sandbox's rules once the account's network policy is in Docker governance. The
 // API can still edit the sandbox's own governance policy: the cloud puts the edit in force within 0.5 to 5 minutes, or at
@@ -108,7 +112,7 @@ export class CloudBackend implements Backend {
     const input: CloudCreate = {
       displayName: spec.name, cpus: spec.cpus, memoryMib: spec.memoryGb * 1024,
       timeoutMs: spec.ttlMs, onTimeout: spec.onTimeout, arch: spec.arch, secretIds,
-      labels: { ...spec.labels, ds9: "1" },
+      labels: { ...spec.labels, ds9: "1", [AGENT_LABEL]: spec.agent }, withKit: AGENT[spec.agent].base,
     };
     if (!spec.base.includes("/")) input.kit = spec.base;
     else if (spec.base.startsWith("images/")) input.image = spec.base;
@@ -160,6 +164,10 @@ export class CloudBackend implements Backend {
     this.learn(all);
     return Promise.all(all.filter(s => s.displayName.startsWith("ds9-")).map(async (s): Promise<BoxInfo> => {
       const box: BoxInfo = { name: s.displayName, where: "cloud", id: s.id, status: status(s.status) };
+      // A sandbox made before DS9 recorded the agent has no label: it was made for Claude. One DS9 doesn't know is left out.
+      const label = s.labels?.[AGENT_LABEL];
+      if (label === undefined) box.agent = "claude";
+      else if (isAgent(label)) box.agent = label;
       if (s.createdAt !== undefined) box.createdAt = s.createdAt;
       if (s.expiresAt !== undefined) box.expiresAt = s.expiresAt;
       if (box.status === "running") {

@@ -123,3 +123,24 @@ test("a CLAUDE_CODE_OAUTH_TOKEN in DS9's environment, or in the env given, never
     if (before === undefined) delete process.env.CLAUDE_CODE_OAUTH_TOKEN; else process.env.CLAUDE_CODE_OAUTH_TOKEN = before;
   }
 });
+
+// sbx falls back to a host OPENAI_API_KEY when it has no ChatGPT sign-in, so DS9 never passes one on either
+// (docs/spikes.md, "Codex as a second agent", Where `src/` assumes Claude).
+test("an OPENAI_API_KEY in DS9's environment, or in the env given, never reaches the command", async () => {
+  const before = process.env.OPENAI_API_KEY;
+  process.env.OPENAI_API_KEY = "sk-fromtheenvironment";
+  try {
+    const show = ["sh", "-c", "echo ${OPENAI_API_KEY-unset} $DS9_T"];
+    assert.equal((await spawnRunner(show)).stdout, "unset\n");
+    assert.equal((await spawnRunner(show, { env: { DS9_T: "kept", OPENAI_API_KEY: "sk-given" } })).stdout, "unset kept\n");
+    const dir = mkdtempSync(join(tmpdir(), "ds9-proc-env-"));
+    const file = join(dir, "env");
+    await spawnDetached(["sh", "-c", `echo \${OPENAI_API_KEY-unset} > ${file}`]);
+    for (let i = 0; i < 100 && !existsSync(file); i++) await new Promise(r => setTimeout(r, 20));
+    await new Promise(r => setTimeout(r, 50));
+    assert.equal(readFileSync(file, "utf8"), "unset\n");
+    rmSync(dir, { recursive: true, force: true });
+  } finally {
+    if (before === undefined) delete process.env.OPENAI_API_KEY; else process.env.OPENAI_API_KEY = before;
+  }
+});

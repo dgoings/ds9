@@ -1,3 +1,5 @@
+import type { Agent } from "./agents.ts";
+
 export class Ds9Error extends Error {
   readonly step: string;
   readonly command?: string;
@@ -12,12 +14,15 @@ export class Ds9Error extends Error {
   }
 }
 
-// An agent run with no Claude sign-in it may use: sbx has none on that side, or the sandbox has another attached. The
-// message says why, and how to sign in where that helps.
-export class NoClaudeSignIn extends Ds9Error {
-  constructor(message: string) {
+// An agent run with no sign-in it may use: sbx has none for the sandbox's agent on that side, or the sandbox has another
+// attached. The message says why, and how to sign in where that helps.
+export class NoSignIn extends Ds9Error {
+  readonly agent: Agent;
+
+  constructor(agent: Agent, message: string) {
     super("agent", message);
-    this.name = "NoClaudeSignIn";
+    this.name = "NoSignIn";
+    this.agent = agent;
   }
 }
 
