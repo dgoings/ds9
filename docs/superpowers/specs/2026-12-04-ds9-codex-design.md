@@ -1,6 +1,6 @@
 # Codex as a second agent
 
-Draft for Dylan's review, 2026-12-04. The facts come from the spike in
+Approved by Dylan on 2026-12-04, with `ds9 login <agent>` as the sign-in command. The facts come from the spike in
 docs/spikes.md, "Codex as a second agent (2026-12-04)".
 
 ## Why
@@ -62,7 +62,7 @@ moves a Codex sandbox whole. T3 runs Codex threads.
 
 - One command for both: `ds9 login claude|codex [--cloud]`, and
   `ds9 login status`, which lists each agent's sign-in on each side. They
-  replace `ds9 claude login` and `ds9 claude status` (open item 1).
+  replace `ds9 claude login` and `ds9 claude status`.
 - Codex on the laptop: DS9 opens Codex in a throwaway sandbox. sbx asks
   "Sign in to ChatGPT now?", prints a link, and finishes the sign-in when the
   browser comes back to `localhost:1455`. DS9 removes the sandbox. In the
