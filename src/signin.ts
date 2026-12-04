@@ -32,17 +32,14 @@ function said(e: unknown): string {
   return text.replace(/sk-ant-[A-Za-z0-9_-]+/g, "[token]");
 }
 
-// The names of the Claude sign-ins sbx stores on the laptop, one per line of `sbx secret ls --service anthropic -q`
-// (docs/spikes.md, C4). Throws, with sbx's words, when it can't list them.
-export async function sbxSignIns(runner: Runner): Promise<string[]> {
-  const r = await runner(["sbx", "secret", "ls", "--service", SERVICE, "-q"]);
+// The names of the Claude sign-ins sbx stores on the laptop, or in the cloud, one per line of
+// `sbx [--cloud] secret ls --service anthropic -q` (docs/spikes.md, C4). Throws, with sbx's words, when it can't list
+// them, also when sbx takes longer than LIST_MS.
+const LIST_MS = 30_000;
+export async function sbxSignIns(runner: Runner, cloud = false): Promise<string[]> {
+  const r = await runner(["sbx", ...(cloud ? ["--cloud"] : []), "secret", "ls", "--service", SERVICE, "-q"], { timeoutMs: LIST_MS });
   if (r.code !== 0) throw new Error(r.stderr.trim() || `sbx secret ls exited ${r.code}`);
   return r.stdout.split("\n").map(l => l.trim()).filter(l => l !== "");
-}
-
-// Whether sbx stores a Claude sign-in on the laptop. Undefined when it can't be told.
-export async function hasSbxSignIn(runner: Runner): Promise<boolean | undefined> {
-  try { return (await sbxSignIns(runner)).length > 0; } catch { return undefined; }
 }
 
 // A cloud sandbox made with no sbx sign-in attached never gets one: only a new one does.

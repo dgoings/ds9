@@ -23,8 +23,8 @@ interface World {
   sbxVersion: string;
   // What sbx says when storing a secret fails. Undefined: it succeeds.
   secretSetFails?: string;
-  // Whether the user finishes a Claude sign-in that setup starts.
-  loginSigns: boolean;
+  // Whether the user finishes a Claude sign-in that setup starts, and whether they press Ctrl-C in it.
+  loginSigns: boolean; loginInterrupt?: boolean;
 }
 const DOCKER_TOKEN = "dckr_pat_abcdef0123456789";
 const CLAUDE_TOKEN = "sk-ant-oat01-secretsecretsecret";
@@ -69,6 +69,7 @@ const runner: Runner = async (argv, opts) => {
       }
       // The Claude sign-in runs ds9 claude login makes: the user signs in unless the world says they don't.
       if (args[0] === "run" && args[1] === "claude") {
+        if (world.loginInterrupt === true) { process.emit("SIGINT"); return fail(130, ""); }
         if (world.loginSigns) world.localClaude = true;
         return ok();
       }
@@ -375,6 +376,13 @@ test("the Claude sign-in: the cloud side runs sbx's cloud sign-in, and both side
   assert.deepEqual(prompt.asked.map(q => q.question), ["Sign in to Claude on the laptop now? [Y/n] ", "Sign in to Claude in the cloud now? [Y/n] "]);
   assert.equal(logins().length, 2);
   assert.equal(claudeStep(report).state, "ok");
+});
+
+test("the Claude sign-in: Ctrl-C during the sign-in ends setup, as it does at a prompt, and the sandbox is still removed", async () => {
+  world.localClaude = false; world.loginInterrupt = true;
+  await assert.rejects(run(new Answers(["y"])), SetupInterrupted);
+  const name = logins()[0]!.argv[4]!;
+  assert.ok(ran("sbx", "rm", "--force", name));
 });
 
 test("the Claude sign-in: a no runs nothing, and a sign-in the user doesn't finish leaves the step missing", async () => {

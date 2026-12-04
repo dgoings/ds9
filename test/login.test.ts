@@ -14,7 +14,7 @@ interface Sbx {
   laptop: boolean | "fails"; cloud: boolean | "fails";
   // What `sbx run claude` and `sbx --cloud secret set anthropic --oauth` do: sign in (or not), exit with a code, throw,
   // or take a Ctrl-C.
-  run: { signs: boolean; code: number; throws?: string; interrupt?: boolean };
+  run: { signs: boolean; code: number; throws?: string; interrupt?: boolean | "SIGTERM" | "SIGHUP" };
   rmFails?: string;
 }
 let sbx: Sbx;
@@ -30,7 +30,7 @@ const runner: Runner = async (argv, opts) => {
   if (a === "sbx secret ls --service anthropic -q") return listing(sbx.laptop);
   if (a === "sbx --cloud secret ls --service anthropic -q") return listing(sbx.cloud);
   const login = (side: "laptop" | "cloud") => {
-    if (sbx.run.interrupt === true) process.emit("SIGINT");
+    if (sbx.run.interrupt !== undefined && sbx.run.interrupt !== false) process.emit(sbx.run.interrupt === true ? "SIGINT" : sbx.run.interrupt);
     if (sbx.run.throws !== undefined) throw new Error(sbx.run.throws);
     if (sbx.run.signs) sbx[side] = true;
     return { code: sbx.run.code, stdout: "", stderr: "" };
@@ -127,6 +127,18 @@ test("laptop: Ctrl-C while Claude runs doesn't end DS9 first: the sandbox and th
   // Ctrl-C is DS9's again afterwards.
   assert.equal(process.listenerCount("SIGINT"), before);
 });
+
+for (const signal of ["SIGTERM", "SIGHUP"] as const) {
+  test(`laptop: ${signal} while Claude runs is held too, so the sandbox and the folder are still removed`, async () => {
+    sbx.run = { signs: false, code: 143, interrupt: signal };
+    const before = process.listenerCount(signal);
+    const outcome = await claudeLogin(deps(), false);
+    assert.deepEqual(outcome, { state: "not-signed-in", interrupted: true, why: "sbx exited 143" });
+    assert.deepEqual(rmOf().map(c => c.argv), [["sbx", "rm", "--force", "ds9-login-abc123"]]);
+    assert.equal(existsSync(runOf()!.argv[5]!), false);
+    assert.equal(process.listenerCount(signal), before);
+  });
+}
 
 test("laptop: a sign-in made before a Ctrl-C still counts", async () => {
   sbx.run = { signs: true, code: 130, interrupt: true };

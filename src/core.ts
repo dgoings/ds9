@@ -185,8 +185,8 @@ function step<T>(signal: AbortSignal | undefined, p: Promise<T>): Promise<T> {
   });
 }
 
-// The names a create may give a Claude sign-in by: sbx's, DS9's old one, or the service of both.
-const CLAUDE_NAMES = new Set([OLD_CLAUDE_SECRET, SBX_CLAUDE_SECRET, "anthropic"]);
+// The names a create may give a Claude sign-in by: sbx's, or its service.
+const CLAUDE_NAMES = new Set([SBX_CLAUDE_SECRET, "anthropic"]);
 
 // The secrets a cloud create attaches beyond the ones it was given. First sbx's own Claude sign-in, when the create
 // names no Claude sign-in: DS9's only way to sign Claude in (docs/spikes.md, "sbx's own Claude login"). An account
@@ -382,11 +382,9 @@ export function makeDs9(deps: Deps): Ds9 {
       // (the CLI resolves `--kit ./x` against the folder it runs in, so `--kit ./.ds9/node` from the project folder is the file's kit).
       const kits = once([...ownKits, ...chosen.flatMap(([, layer]) => layer.kits ?? [])]);
       const cloudKits = where === "cloud" && kits.length > 0;
-      // The cloud refuses a sandbox with two Claude sign-ins attached, but only after the template is made. The service
-      // name "anthropic" may be either of them, so only the two names count here.
-      const claudeNamed = once((options.secrets ?? []).filter(n => n === OLD_CLAUDE_SECRET || n === SBX_CLAUDE_SECRET));
-      if (where === "cloud" && claudeNamed.length > 1) {
-        throw new Ds9Error("create", `a cloud sandbox takes one Claude sign-in, and this create names ${claudeNamed.length}: ${claudeNamed.join(", ")}. Give only one of them`);
+      // DS9's old Claude sign-in is no longer attached: an agent run would refuse a sandbox that has it.
+      if (where === "cloud" && (options.secrets ?? []).includes(OLD_CLAUDE_SECRET)) {
+        throw new Ds9Error("create", `${OLD_CLAUDE_SECRET} is the Claude sign-in an older DS9 stored, and DS9 no longer uses it: leave it out, and sbx's sign-in (${SBX_CLAUDE_SECRET}) is attached. To remove it from the account: sbx --cloud secret rm ${OLD_CLAUDE_SECRET}`);
       }
       if (cloudKits) {
         if (options.base !== undefined) {

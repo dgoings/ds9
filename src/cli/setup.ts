@@ -385,7 +385,8 @@ function plan(deps: SetupDeps, opts: SetupOptions, interactive: boolean): Step[]
                 const answer = await deps.prompt!.line(`Sign in to Claude ${side(cloud)} now? [Y/n] `);
                 if (answer === undefined || !/^\s*(y(es)?)?\s*$/i.test(answer)) continue;
                 deps.prompt!.pause?.();
-                await signIn(deps, cloud);
+                // Ctrl-C during the sign-in ends setup, as it does at a prompt.
+                if (await signIn(deps, cloud) === "interrupted") throw new SetupInterrupted();
               }
             },
           } : { wait: false as const }),
@@ -476,7 +477,7 @@ const place = side;
 const setGithub = (cloud: boolean): string[] => ["sbx", ...(cloud ? ["--cloud"] : []), "secret", "set", "github"];
 
 // ds9 claude login's sign-in, for one side, with what it found said in setup's indented lines.
-async function signIn(deps: SetupDeps, cloud: boolean): Promise<void> {
+async function signIn(deps: SetupDeps, cloud: boolean): Promise<"interrupted" | undefined> {
   const say = (text: string): void => deps.out(indent(text.replace(/\n$/, "")));
   let r;
   try { r = await claudeLogin({ runner: deps.runner, out: say, terminal: true }, cloud); } catch (e) {
@@ -484,7 +485,11 @@ async function signIn(deps: SetupDeps, cloud: boolean): Promise<void> {
     return;
   }
   if (r.state === "signed-in" || r.state === "already") say(`sbx has a Claude sign-in ${side(cloud)} now.`);
-  else if (r.state === "not-signed-in") say(`sbx has no Claude sign-in ${side(cloud)} (${r.interrupted ? "interrupted" : r.why}). To try again later: ${loginFix(cloud)}`);
+  else if (r.state === "not-signed-in") {
+    say(`sbx has no Claude sign-in ${side(cloud)} (${r.interrupted ? "interrupted" : r.why}). To try again later: ${loginFix(cloud)}`);
+    if (r.interrupted) return "interrupted";
+  }
+  return undefined;
 }
 
 // Whether sbx has a secret for github, from names only; undefined when sbx can't list them. `--service github -q` lists

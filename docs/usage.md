@@ -261,9 +261,12 @@ ls`). When that side has a sign-in, it says so and stops, exit 0.
 - **On the laptop,** Claude opens in a throwaway sandbox. In Claude, type
   `/login`, open the link it prints, and paste the code back. Then type
   `/exit`. `sbx` keeps the sign-in. DS9 removes the sandbox and its empty
-  folder when you leave, also after Ctrl-C or a failed run.
+  folder when you leave, also after Ctrl-C, a closed terminal or a failed
+  run.
 - **With `--cloud`,** `sbx --cloud secret set anthropic --oauth` opens a
-  sign-in in your browser. Sign in there, and come back.
+  sign-in in your browser. Sign in there, and come back. `sbx` stores it in
+  the Docker account it is signed in to. Cloud sandboxes DS9 makes use the
+  Docker account of DS9's Docker token, so keep the two the same account.
 
 Then it checks again. It exits 0 when the sign-in is there, and 1 with what
 to try when it is not. Ctrl-C exits 130.
@@ -376,8 +379,8 @@ GitHub secret in the account, no cloud sandbox can push.
 
 **A Claude sign-in for `sbx`.** `ds9 claude login --cloud` signs `sbx` in
 to Claude in the cloud, in the browser. DS9 uses that sign-in for cloud
-sandboxes (see "The Claude sign-in"). Don't store a Claude token with
-`sbx secret set anthropic`: DS9 doesn't use one.
+sandboxes (see "The Claude sign-in"). An API key you store with
+`sbx secret set anthropic` also counts as `sbx`'s sign-in.
 
 ## The Tailscale client
 

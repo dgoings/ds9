@@ -372,7 +372,9 @@ test("createDs9 refuses a cloud agent run in a sandbox with no sbx sign-in attac
   await assert.rejects(plain.agent({ prompt: "p" }), /no Claude sign-in: ds9-a has none from sbx attached.*ds9 claude login --cloud.*make a new sandbox/);
   for (const name of ["my-claude", "ds9-claude"]) {
     api.calls.length = 0;
-    const withIt = await ds9.create({ where: "cloud", name: `ds9-${name}`, secrets: [name] });
+    // DS9 no longer attaches its old one at create, but a sandbox made by an older DS9 may have it.
+    const withIt = await ds9.create({ where: "cloud", name: `ds9-${name}`, ...(name === "ds9-claude" ? {} : { secrets: [name] }) });
+    if (name === "ds9-claude") api.attached[`sandboxes/ds9-${name}`] = [{ id: "secrets/s1", serviceType: "anthropic" }];
     await assert.rejects(withIt.agent({ prompt: "p" }), (e: Ds9Error) => e.step === "agent" && e.message.includes(`ds9-${name} has a Claude sign-in sbx didn't store attached (${name})`));
     assert.equal(api.calls.some(c => c[0] === "spawn"), false);
   }

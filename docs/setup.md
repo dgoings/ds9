@@ -252,8 +252,8 @@ A sandbox moved to the cloud takes it by itself. A sandbox made in the cloud
 takes it with `ds9 create --cloud --secret github`.
 
 **The Claude sign-in in the cloud** is `sbx`'s, made with
-`ds9 claude login --cloud` (see step 5). Don't store a Claude token in `sbx`
-with `sbx secret set anthropic`: DS9 doesn't use one.
+`ds9 claude login --cloud` (see step 5). An API key you store with
+`sbx secret set anthropic` also counts as `sbx`'s sign-in.
 
 Check:
 

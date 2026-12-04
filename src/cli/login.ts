@@ -10,6 +10,7 @@ import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Runner } from "../proc.ts";
+import { sbxSignIns } from "../signin.ts";
 
 export interface Held { interrupted(): boolean; release(): void }
 export interface LoginDeps {
@@ -31,7 +32,6 @@ export type LoginOutcome =
   | { state: "already" } | { state: "no-terminal" } | { state: "signed-in" }
   | { state: "not-signed-in"; interrupted: boolean; why: string };
 
-const LIST_MS = 30_000;
 const REMOVE_MS = 120_000;
 export const place = (cloud: boolean): string => (cloud ? "in the cloud" : "on the laptop");
 export const loginFix = (cloud: boolean): string => (cloud ? "ds9 claude login --cloud" : "ds9 claude login");
@@ -44,12 +44,9 @@ export function loginArgv(cloud: boolean, name?: string, folder?: string): strin
 // Whether sbx stores a Claude sign-in on that side, from `sbx [--cloud] secret ls --service anthropic -q`, which prints
 // only names. Throws, with sbx's words, when it can't list them.
 export async function sbxHasClaude(runner: Runner, cloud: boolean): Promise<boolean> {
-  let r;
-  try { r = await runner(["sbx", ...(cloud ? ["--cloud"] : []), "secret", "ls", "--service", "anthropic", "-q"], { timeoutMs: LIST_MS }); } catch (e) {
+  try { return (await sbxSignIns(runner, cloud)).length > 0; } catch (e) {
     throw new Error(`DS9 couldn't check sbx for a Claude sign-in ${place(cloud)}: ${e instanceof Error ? e.message : String(e)}`);
   }
-  if (r.code !== 0) throw new Error(`DS9 couldn't check sbx for a Claude sign-in ${place(cloud)}: ${r.stderr.trim() || `sbx secret ls exited ${r.code}`}`);
-  return r.stdout.split("\n").some(l => l.trim() !== "");
 }
 
 export async function claudeLogin(deps: LoginDeps, cloud: boolean): Promise<LoginOutcome> {
@@ -114,10 +111,12 @@ async function remove(deps: LoginDeps, name: string): Promise<void> {
 }
 
 // While the sign-in runs, Ctrl-C is the user's way out of Claude or the browser flow: it reaches sbx, which is in the
-// same process group, and DS9 notes it and goes on to remove the sandbox, instead of ending first.
-function holdInterrupts(): Held {
+// same process group, and DS9 notes it and goes on to remove the sandbox, instead of ending first. A closed terminal
+// (SIGHUP) or SIGTERM is held the same way, so the sandbox is still removed.
+const HELD_SIGNALS = ["SIGINT", "SIGHUP", "SIGTERM"] as const;
+export function holdInterrupts(): Held {
   let seen = false;
   const on = (): void => { seen = true; };
-  process.on("SIGINT", on);
-  return { interrupted: () => seen, release: () => { process.removeListener("SIGINT", on); } };
+  for (const s of HELD_SIGNALS) process.on(s, on);
+  return { interrupted: () => seen, release: () => { for (const s of HELD_SIGNALS) process.removeListener(s, on); } };
 }
