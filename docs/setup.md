@@ -26,11 +26,12 @@ setup. It is safe to run again: what is in place is left alone.
 
 It checks:
 
+- macOS and Node 26 or newer;
 - which agents you will run in sandboxes: Claude, Codex or both. With both,
   it asks which one you prefer. It records them in `~/.ds9/config.json`
   (see step 11). Run again, it shows them and asks whether to change them;
-- macOS, Node 26 or newer, `sbx`, the Docker CLI with `buildx`, your Git
-  identity, and `gh`, signed in;
+- `sbx`, the Docker CLI with `buildx`, your Git identity, and `gh`, signed
+  in;
 - that `sbx` is signed in. Run `sbx login` yourself when it asks. DS9 never
   runs it;
 - `sbx`'s network policy for the laptop. `sbx` needs it set once, before any
@@ -292,8 +293,9 @@ takes it with `ds9 create --agent claude --cloud --secret github`.
 
 **The agent sign-ins in the cloud** are `sbx`'s, made with
 `ds9 login claude --cloud` and `ds9 login codex --cloud` (see step 5). An
-API key you store with `sbx secret set anthropic` or `sbx secret set openai`
-also counts as `sbx`'s sign-in.
+API key you store with `sbx secret set anthropic` also counts as `sbx`'s
+Claude sign-in. For Codex, only the ChatGPT sign-in `ds9 login codex` makes
+is supported.
 
 Check:
 

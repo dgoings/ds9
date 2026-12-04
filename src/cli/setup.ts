@@ -328,13 +328,17 @@ function plan(deps: SetupDeps, opts: SetupOptions, interactive: boolean): { step
         const read = readConfig(path);
         if (read === "unreadable") {
           choice = undefined;
-          return { state: "missing", detail: `DS9 can't read ${path}`, fix: `It isn't a JSON object. Fix or remove ${path}, then run ds9 setup.`, next: "ds9 setup", wait: false };
+          // Setup never writes it, so the next command is the one that can: removing it.
+          return { state: "missing", detail: `DS9 can't read ${path}`, fix: `It isn't a JSON object. Fix or remove ${path}, then run ds9 setup.`, next: `rm ${path}`, wait: false };
         }
         choice = choiceOf(read);
         const record = async (): Promise<void> => {
           const c = await askAgents(deps.prompt!);
           if (typeof c === "string") { deps.out(`    Nothing recorded (${c}).\n`); return; }
-          writeConfig(path, { ...read, agents: c.agents, preferredAgent: c.preferred });
+          try { writeConfig(path, { ...read, agents: c.agents, preferredAgent: c.preferred }); } catch (e) {
+            deps.out(`    Nothing recorded (${e instanceof Error ? e.message : String(e)}).\n`);
+            return;
+          }
           deps.out(`    Recorded in ${path}.\n`);
         };
         if (choice !== undefined) {
@@ -489,8 +493,12 @@ function plan(deps: SetupDeps, opts: SetupOptions, interactive: boolean): { step
       check: async () => {
         if (!runs(agent)) return undefined;
         const found = skillStep(deps, agent, choice?.preferred, interactive && choice !== undefined, opts.replaceSkill && !opts.check && choice !== undefined);
-        // With no agents chosen, nothing is installed, so there is nothing to wait for.
-        return choice === undefined ? { ...found, wait: false } : found;
+        if (choice !== undefined) return found;
+        // With no agents chosen, nothing is installed or updated, so there is nothing to wait for, and a copy to put in
+        // place waits for the choice.
+        return found.state === "missing" && found.next === "ds9 setup"
+          ? { ...found, fix: `Choose your agents first: run ds9 setup in a terminal. It then puts the skill in ${dirname(join(deps.home, ...SKILL_FOLDER[agent], SKILL))}.`, wait: false }
+          : { ...found, wait: false };
       },
     })),
   ];
@@ -602,11 +610,17 @@ function choiceOf(config: Record<string, unknown>): AgentChoice | undefined {
 }
 
 // Written beside it, then renamed over it, so a reader never sees half a file.
+// Throws when it can't, with nothing left beside it.
 function writeConfig(path: string, config: Record<string, unknown>): void {
   mkdirSync(dirname(path), { recursive: true });
   const fresh = `${path}.ds9-new`;
-  writeFileSync(fresh, JSON.stringify(config, null, 2) + "\n");
-  renameSync(fresh, path);
+  try {
+    writeFileSync(fresh, JSON.stringify(config, null, 2) + "\n");
+    renameSync(fresh, path);
+  } catch (e) {
+    rmSync(fresh, { force: true });
+    throw e;
+  }
 }
 
 const shownChoice = (c: AgentChoice): string =>
@@ -618,11 +632,12 @@ async function askAgents(prompt: Prompter): Promise<AgentChoice | string> {
   const which = word(await prompt.line(`Which agents will you use: ${AGENTS.join(", ")} or both? `));
   if (which === "") return "no answer";
   const agents = which === "both" ? [...AGENTS] : isAgent(which) ? [which] : undefined;
-  if (agents === undefined) return `"${which}" isn't ${AGENTS.join(", ")} or both`;
+  // What was typed isn't printed back: it may be something pasted at the wrong prompt.
+  if (agents === undefined) return `answer with ${AGENTS.join(", ")} or both`;
   if (agents.length === 1) return { agents, preferred: agents[0]! };
   const preferred = word(await prompt.line(`Which one do you prefer: ${AGENTS.join(" or ")}? `));
   if (preferred === "") return "no answer";
-  if (!isAgent(preferred)) return `"${preferred}" isn't ${AGENTS.join(" or ")}`;
+  if (!isAgent(preferred)) return `answer with ${AGENTS.join(" or ")}`;
   return { agents, preferred };
 }
 

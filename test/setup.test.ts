@@ -1,6 +1,7 @@
 import { test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ProcOptions, Runner } from "../src/proc.ts";
@@ -1031,12 +1032,44 @@ test("agents: an answer DS9 doesn't know, or none, records nothing and leaves th
   rmSync(join(home, ".ds9"), { recursive: true, force: true });
   for (const answers of [["gemini"], [""], ["both", ""], ["both", "gemini"]]) {
     printed = "";
+    // Answers uses up its list, so the words are kept first.
+    const typed = answers.join(",");
     const report = await run(new Answers(answers));
-    assert.equal(agentsStep(report).state, "missing", answers.join(","));
+    assert.equal(agentsStep(report).state, "missing", typed);
     assert.equal(existsSync(configFile()), false);
     assert.equal(report.ok, false);
     assert.match(printed, /Nothing recorded/);
+    // What was typed is never printed back.
+    if (typed.includes("gemini")) assert.doesNotMatch(printed, /gemini/);
   }
+});
+
+test("agents: a config.json DS9 can't write records nothing, and the rest of setup still runs", async () => {
+  rmSync(join(home, ".ds9"), { recursive: true, force: true });
+  mkdirSync(join(home, ".ds9"));
+  chmodSync(join(home, ".ds9"), 0o500);
+  try {
+    const report = await run(new Answers(["claude"]));
+    assert.equal(agentsStep(report).state, "missing");
+    assert.match(printed, /Nothing recorded \(.+\)/);
+    assert.equal(existsSync(configFile()), false);
+    assert.equal(existsSync(configFile() + ".ds9-new"), false);
+    // Later steps were still checked.
+    assert.equal(step(report, "docker-token")?.state, "ok");
+  } finally { chmodSync(join(home, ".ds9"), 0o700); }
+});
+
+test("agents: Ctrl-C at the agents question stops setup with exit 130 and writes nothing", async () => {
+  rmSync(join(home, ".ds9"), { recursive: true, force: true });
+  const prompt: Prompter = { line: () => Promise.reject(new SetupInterrupted()), secret: () => Promise.reject(new SetupInterrupted()) };
+  const err: string[] = [];
+  const code = await main(["setup"], {
+    stdout: () => {}, stderr: s => err.push(s), cwd: dir, env: { USER: "ann", DS9_T3_CLI: t3cli }, runner, home, platform: "darwin", ds9: createDs9({ cloudApi: new FakeCloudApi(), runner, home }), prompt,
+  });
+  assert.equal(code, 130);
+  assert.match(err.join(""), /stopped/);
+  assert.equal(existsSync(join(home, ".ds9")), false);
+  assert.equal(existsSync(skillDir()), false);
 });
 
 test("agents: a re-run reports them and asks whether to change; a no changes nothing, a yes asks again", async () => {
@@ -1086,6 +1119,8 @@ test("agents: a config.json DS9 can't read is never overwritten", async () => {
   assert.equal(agentsStep(report).state, "missing");
   assert.match(agentsStep(report).detail, /can't read/);
   assert.match(agentsStep(report).fix ?? "", /config\.json/);
+  // Setup can't fix it, so the next command is the one that can.
+  assert.equal(report.next, `rm ${configFile()}`);
   assert.deepEqual(prompt.asked, []);
   assert.equal(readFileSync(configFile(), "utf8"), "{ not json");
 });
@@ -1163,6 +1198,31 @@ test("the skill: a copy changed by hand keeps its line, and a symlink is left, w
   assert.equal(readlinkSync(codexSkillDir()), other);
 });
 
+test("the skill: a copy an older DS9 installed, with no preferred line, is updated to name the preferred agent", async () => {
+  writeFileSync(join(source, "SKILL.md"), MARKED);
+  // As an older DS9 left it: the source as it was, and a marker of its hashes.
+  mkdirSync(join(skillDir(), "references"), { recursive: true });
+  writeFileSync(join(skillDir(), "SKILL.md"), MARKED);
+  writeFileSync(join(skillDir(), "references", "flags.md"), "flags\n");
+  const sha = (t: string) => createHash("sha256").update(t).digest("hex");
+  writeFileSync(join(skillDir(), ".ds9-install.json"), JSON.stringify({ files: { "SKILL.md": sha(MARKED), "references/flags.md": sha("flags\n") } }));
+  const report = await run(new Answers([KEEP]));
+  assert.equal(step(report, "skill")?.state, "ok");
+  assert.match(readFileSync(join(skillDir(), "SKILL.md"), "utf8"), /^The user's preferred agent is Claude: pass --agent claude /m);
+  assert.match(printed, /Updated .*\.claude\/skills\/ds9-subagents/);
+});
+
+test("the skill: with no agents chosen, a copy to install or update says to choose them first", async () => {
+  writeFileSync(join(source, "SKILL.md"), MARKED);
+  await installSkill();
+  rmSync(join(home, ".ds9"), { recursive: true, force: true });
+  const report = await run(undefined);
+  for (const id of ["skill", "skill-codex"]) {
+    assert.equal(step(report, id)?.state, "missing", id);
+    assert.match(step(report, id)?.fix ?? "", /[Cc]hoose your agents first/, id);
+  }
+});
+
 test("the skill in this repo has one marked line for the preferred agent, and passes --agent in every create and run", () => {
   const text = readFileSync(new URL("../skills/ds9-subagents/SKILL.md", import.meta.url), "utf8");
   assert.equal((text.match(/<!-- ds9:preferred-agent -->/g) ?? []).length, 1);
@@ -1178,6 +1238,14 @@ test("the README, docs/setup.md and the site pass --agent in every ds9 create an
     for (const m of text.matchAll(/ds9 (create|run) -[^`<\n]*/g)) assert.match(m[0], /--agent( (claude|codex)\b|$)/, `${f}: ${m[0]}`);
     assert.doesNotMatch(text, /ds9 claude (login|status)/, f);
   }
+});
+
+test("the docs offer no API key for Codex, and usage.md's cloud GitHub secret create names its agent", () => {
+  for (const f of ["../README.md", "../docs/setup.md", "../docs/usage.md", "../site/index.html"]) {
+    assert.doesNotMatch(readFileSync(new URL(f, import.meta.url), "utf8"), /secret set openai(?! --oauth)/, f);
+  }
+  const usage = readFileSync(new URL("../docs/usage.md", import.meta.url), "utf8");
+  assert.doesNotMatch(usage, /`ds9 create --cloud --secret github`/);
 });
 
 test("what setup records is the preferred agent ds9 create names when --agent is left out", async () => {

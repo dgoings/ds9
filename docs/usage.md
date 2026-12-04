@@ -418,14 +418,15 @@ account as `docker-sbx:github`. The token is the one
 `gh` holds, so it reaches every repo you can reach.
 
 A sandbox moved to the cloud takes the secret by itself. A sandbox made in
-the cloud takes it only with `ds9 create --cloud --secret github`. With no
+the cloud takes it only with `ds9 create --agent <agent> --cloud --secret github`. With no
 GitHub secret in the account, no cloud sandbox can push.
 
 **An agent sign-in for `sbx`.** `ds9 login claude --cloud` and
 `ds9 login codex --cloud` sign `sbx` in to Claude or Codex in the cloud, in
 the browser. DS9 uses that sign-in for cloud sandboxes of that agent (see
-"Agent sign-ins"). An API key you store with `sbx secret set anthropic` or
-`sbx secret set openai` also counts as `sbx`'s sign-in.
+"Agent sign-ins"). An API key you store with `sbx secret set anthropic` also
+counts as `sbx`'s Claude sign-in. For Codex, only the ChatGPT sign-in
+`ds9 login codex` makes is supported.
 
 ## The Tailscale client
 
