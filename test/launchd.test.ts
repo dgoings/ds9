@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { installSweep, LABEL, plist, uninstallSweep } from "../src/local/launchd.ts";
+import { installSweep, LABEL, plist, stableProgram, uninstallSweep } from "../src/local/launchd.ts";
 import { Ds9Error } from "../src/errors.ts";
 import { FakeRunner } from "./fakes.ts";
 
@@ -106,4 +106,18 @@ test("uninstall boots out and removes the file, and a job that isn't loaded is n
   runner = new FakeRunner([[["launchctl", "print"], { code: 113 }]]);
   await uninstallSweep({ runner: runner.run, home, uid });
   assert.deepEqual(argvs(), [["launchctl", "print", service]]);
+});
+
+// brew upgrade removes the old Cellar folder, so a job pointed into it would stop. opt/ds9 always names the installed version.
+test("a program inside a Homebrew Cellar is pointed at the prefix's opt link, which survives brew upgrade", () => {
+  assert.equal(stableProgram("/opt/homebrew/Cellar/ds9/0.1.0/libexec/bin/ds9"), "/opt/homebrew/opt/ds9/bin/ds9");
+  assert.equal(stableProgram("/usr/local/Cellar/ds9/0.2.1_1/libexec/bin/ds9"), "/usr/local/opt/ds9/bin/ds9");
+  assert.equal(stableProgram("/Users/d/src/ds9/bin/ds9"), "/Users/d/src/ds9/bin/ds9");
+  assert.equal(stableProgram("/opt/homebrew/Cellar/other/1.0/libexec/bin/ds9"), "/opt/homebrew/Cellar/other/1.0/libexec/bin/ds9");
+});
+test("install from a Homebrew Cellar writes the stable path into the plist", async () => {
+  const job = await installSweep({ ...deps(), program: "/opt/homebrew/Cellar/ds9/0.1.0/libexec/bin/ds9" }, { dryRun: true });
+  assert.ok(job.plist.includes("<string>/opt/homebrew/opt/ds9/bin/ds9</string>"));
+  assert.equal(job.plist.includes("Cellar"), false);
+  assert.deepEqual(argvs(), []);
 });

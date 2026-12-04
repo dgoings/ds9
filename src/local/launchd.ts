@@ -43,6 +43,13 @@ ${env}  </dict>
 `;
 }
 
+// A ds9 that Homebrew installed runs from <prefix>/Cellar/ds9/<version>/libexec, which brew upgrade removes. The job
+// points at <prefix>/opt/ds9/bin/ds9 instead: Homebrew keeps that link on whichever version is installed.
+export function stableProgram(program: string): string {
+  const keg = /^(.+)\/Cellar\/ds9\/[^/]+\/libexec\/bin\/ds9$/.exec(program);
+  return keg === null ? program : `${keg[1]}/opt/ds9/bin/ds9`;
+}
+
 const plistPathOf = (home: string): string => join(home, "Library", "LaunchAgents", `${LABEL}.plist`);
 
 async function loaded(runner: Runner, service: string): Promise<boolean> {
@@ -59,7 +66,8 @@ export async function installSweep(
   deps: { runner: Runner; home: string; uid: number; program: string; env: Record<string, string | undefined>; sleep?: (ms: number) => Promise<void> },
   opts: { dryRun?: boolean } = {},
 ): Promise<Job> {
-  const { runner, home, uid, program } = deps;
+  const { runner, home, uid } = deps;
+  const program = stableProgram(deps.program);
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>(done => setTimeout(done, ms)));
   const path = deps.env.PATH;
   if (path === undefined || path === "") throw new Ds9Error("install", "PATH is not set, so the job could not find sbx or node");

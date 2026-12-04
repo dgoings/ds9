@@ -39,7 +39,11 @@ export async function main(argv: string[], io: Io): Promise<number> {
     if (wantsJson) io.stdout(errorJson(new Ds9Error("usage", why ?? "give a command")));
     return 2;
   };
-  const name = flags[0];
+  if (flags.length === 1 && (flags[0] === "--help" || flags[0] === "-h" || flags[0] === "help")) {
+    io.stdout(USAGE);
+    return 0;
+  }
+  const name = flags[0] === "--version" ? "version" : flags[0];
   if (name === undefined || flags.every(f => f === "--json")) return usage();
   const command = Object.hasOwn(commands, name) ? commands[name] : undefined;
   if (command === undefined) return usage(`unknown command "${name}"`);

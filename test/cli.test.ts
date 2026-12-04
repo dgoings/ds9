@@ -1,6 +1,6 @@
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { interruptHandler, interruptible, main, type Io } from "../src/cli/main.ts";
@@ -1641,3 +1641,28 @@ test("thread with a prompt that starts with - says to put it after --", async ()
   assert.equal(await main(["thread", "ds9-a", "-x"], t), 2);
   assert.match(t.err, /A prompt that starts with "-" goes after --/);
 });
+
+// The version is package.json's, so a release tag and the program it installs agree.
+const packageVersion = (JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string }).version;
+for (const argv of [["version"], ["--version"]])
+  test(`ds9 ${argv[0]} prints package.json's version and builds no Ds9`, async () => {
+    const io: Io = { ...t, ds9: undefined };
+    assert.equal(await main(argv, io), 0);
+    assert.equal(t.out, `ds9 ${packageVersion}\n`);
+    assert.equal(t.err, "");
+  });
+test("ds9 version --json prints the version on one line", async () => {
+  assert.equal(await main(["version", "--json"], t), 0);
+  assert.deepEqual(JSON.parse(t.out), { version: packageVersion });
+});
+test("ds9 version takes no arguments", async () => {
+  assert.equal(await main(["version", "x"], t), 2);
+  assert.match(t.err, /version takes no arguments/);
+});
+for (const argv of [["--help"], ["-h"], ["help"]])
+  test(`ds9 ${argv[0]} prints the usage to stdout and succeeds`, async () => {
+    assert.equal(await main(argv, t), 0);
+    assert.equal(t.out, USAGE);
+    assert.equal(t.err, "");
+  });
+test("the usage names version", () => { assert.match(USAGE, /\n {2}ds9 version\n/); });
