@@ -21,6 +21,7 @@ import { sendThread, startThread, threadState, type ThreadRun, type ThreadStartO
 import { CLAUDE_SECRET } from "../signin.ts";
 import { claudeToken } from "./credentials.ts";
 import { ds9Version } from "./version.ts";
+import { setup as runSetup, SetupInterrupted } from "./setup.ts";
 import type { Io } from "./main.ts";
 import { boxTable, entryList, errorJson, lineBreak, moved, refusedLine, removed, runTable, stoppedLine, sweepJobText, sweepText, TRUNCATED, warningLine } from "./output.ts";
 
@@ -872,4 +873,35 @@ const claude: Command = {
   },
 };
 
-export const commands: Record<string, Command> = { claude, create, kit, run, exec, runs, logs, kill, ls, stop, start, rm, net, agent, move, sweep, serve, link: linkCommand, pair: pairCommand, thread, version };
+// ds9 setup: checks the laptop and, in a terminal, walks through what is missing. With --check, --json or no terminal
+// it only reports. Exits 1 while something is missing.
+const setupCommand: Command = {
+  options: { tailnet: { type: "boolean" }, t3: { type: "boolean" }, check: { type: "boolean" }, "replace-skill": { type: "boolean" }, ...json },
+  plan: p => {
+    if (p.positionals.length > 0) throw new UsageError("setup takes no arguments");
+    return {
+      standalone: async () => {
+        const { io, values } = p;
+        const asJson = flag(values, "json");
+        let report;
+        try {
+          report = await runSetup({
+            runner: io.runner ?? spawnRunner, env: io.env, home: io.home ?? homedir(), platform: io.platform ?? process.platform,
+            nodeVersion: process.versions.node, skillSource: fileURLToPath(new URL("../../skills/ds9-subagents", import.meta.url)),
+            ...(io.prompt === undefined || asJson ? {} : { prompt: io.prompt }),
+            out: asJson ? () => {} : io.stdout,
+          }, { tailnet: flag(values, "tailnet"), t3: flag(values, "t3"), check: flag(values, "check") || asJson, replaceSkill: flag(values, "replace-skill") });
+        } catch (e) {
+          // Ctrl-C at a prompt.
+          if (!(e instanceof SetupInterrupted)) throw e;
+          io.stderr("ds9 setup: stopped.\n");
+          return 130;
+        }
+        if (asJson) io.stdout(JSON.stringify(report) + "\n");
+        return report.ok ? 0 : 1;
+      },
+    };
+  },
+};
+
+export const commands: Record<string, Command> = { setup: setupCommand, claude, create, kit, run, exec, runs, logs, kill, ls, stop, start, rm, net, agent, move, sweep, serve, link: linkCommand, pair: pairCommand, thread, version };
