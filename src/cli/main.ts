@@ -11,6 +11,7 @@ import { commands, PROMPT_AFTER, THREAD_PROMPT_AFTER, UsageError, type Values } 
 import { claudeToken, dockerCredentials } from "./credentials.ts";
 import { timed } from "../timing.ts";
 import { errorJson, USAGE } from "./output.ts";
+import { terminalPrompter, type Prompter } from "./setup.ts";
 
 export interface Io {
   stdout: (text: string) => void;
@@ -25,6 +26,8 @@ export interface Io {
   isTTY?: boolean;
   // For ds9 sweep install and uninstall; the user's home folder, user id, `bin/ds9` of this checkout and platform unless given.
   home?: string; uid?: number; program?: string; platform?: string;
+  // For ds9 setup: where it asks, when stdin is a terminal. Absent, setup only reports.
+  prompt?: Prompter;
 }
 
 export async function main(argv: string[], io: Io): Promise<number> {
@@ -132,6 +135,7 @@ if (import.meta.main) {
     cwd: process.cwd(),
     env: process.env,
   };
+  if (process.argv[2] === "setup" && process.stdin.isTTY === true) io.prompt = terminalPrompter(process.stdin, process.stdout);
   // Other commands keep the default: a signal ends them.
   if (interruptible(process.argv[2])) {
     const controller = new AbortController();

@@ -71,16 +71,22 @@ What waits for a later plan, and what to know until then:
 
 ## Installing
 
-DS9 needs Node 26 or newer. With nvm:
-
-```fish
-nvm install 26
+```sh
+brew install docker/tap/sbx
+brew install dgoings/tap/ds9
+ds9 setup
 ```
 
-`bin/ds9` runs the source directly and finds an nvm Node 26 when the default
-Node is older. Put it on your `PATH` or symlink it:
+`ds9 setup` checks what DS9 needs and walks you through what is missing (see
+`ds9 setup` under Commands). The whole setup, and each step by hand, is in
+[setup.md](setup.md).
+
+From a checkout, DS9 needs Node 26 or newer. `bin/ds9` runs the source
+directly and finds an nvm Node 26 when the default Node is older. Put it on
+your `PATH` or symlink it:
 
 ```fish
+npm install
 ln -s (pwd)/bin/ds9 ~/.local/bin/ds9
 ds9 ls
 ```
@@ -95,6 +101,8 @@ username and a personal access token. DS9 looks for them in this order:
 
 1. the environment variables `DS9_DOCKER_USERNAME` and `DS9_DOCKER_TOKEN`;
 2. on macOS, the keychain items `ds9-docker-username` and `ds9-docker-pat`.
+
+`ds9 setup` asks for both and stores them. By hand:
 
 ```fish
 security add-generic-password -s ds9-docker-username -a $USER -w <username>
@@ -115,6 +123,8 @@ in this order:
 1. the environment variable `CLAUDE_CODE_OAUTH_TOKEN`;
 2. on macOS, the keychain item `ds9-claude-token`, read with a 15 second
    limit.
+
+`ds9 setup` asks for it and stores it. By hand:
 
 ```fish
 security add-generic-password -s ds9-claude-token -a $USER -w
@@ -432,7 +442,8 @@ DS9 looks for it in this order, and only when a sandbox needs it:
 2. on macOS, the keychain items `ds9-tailscale-oauth-id` and
    `ds9-tailscale-oauth-secret`, each read with a 15 second limit.
 
-Make them as [setup.md](setup.md) says in "The Tailscale OAuth client": the
+`ds9 setup --tailnet` asks for both and stores them. Make them as
+[setup.md](setup.md) says in "The Tailscale OAuth client": the
 scopes Devices Core (write) and Auth Keys (write), each with the tag
 `tag:sbx`. The tailnet policy needs what "The tailnet policy" there adds:
 `tag:sbx` in `tagOwners`, a grant that lets your devices reach `tag:sbx`
@@ -470,6 +481,49 @@ gives its flag. `create` and `run` are on the laptop unless you give
 `--cloud`. `ds9 move`, `ds9 ls` and `ds9 sweep` take neither: a move finds
 the sandbox on the other side from `--to`, and the other two look at both
 sides.
+
+### `ds9 setup`
+
+```fish
+ds9 setup [--tailnet] [--t3] [--check] [--json]
+```
+
+Checks what DS9 needs on this laptop, in order, and in a terminal walks you
+through what is missing. Each step checks first. A missing one says what to
+do in a line or two, then asks for a value or waits while you do it (type
+`skip` to go on), and checks again. What is in place is left alone, so it is
+safe to run again.
+
+The steps: macOS; Node 26; `sbx`; the Docker CLI with `buildx`; the Git
+identity; `gh`, signed in; `sbx` signed in; the Docker username and token;
+the Claude token; the `ds9-subagents` skill. `--tailnet` adds `tailscale`
+signed in, the tailnet policy and the Tailscale OAuth client. `--t3` adds
+those, the T3 CLI, the T3 app answering, and a note on the Labs setting.
+
+- **`sbx login`, `claude setup-token`, `gh auth login`:** setup says to run
+  them, in another terminal. It never runs them.
+- **Secrets** are read without echo and stored in the keychain items DS9
+  reads, through `security` on stdin, so never on a command line. They are
+  never printed. A keychain item that is already there is replaced only on a
+  yes. An environment variable that takes an item's place counts as in place.
+- **The skill** is copied from the install into
+  `~/.claude/skills/ds9-subagents`, with a file `.ds9-install.json` that
+  records what it copied. A copy that still matches that record is updated
+  without asking. A symlink, or a copy changed since, is named and replaced
+  only on a yes; a symlink's target is never touched.
+- **The tailnet policy** can't be checked from the laptop. While the OAuth
+  client is missing, setup prints the policy from [setup.md](setup.md) and
+  waits while you apply it.
+
+With `--check`, with `--json`, or with no terminal to ask in, setup only
+reports: it asks nothing and changes nothing. It ends with what is in place,
+what is missing, and the next command to try. It exits 1 while something is
+missing and 0 when nothing is; a note (something DS9 can't check, or a skill
+you kept) doesn't count as missing.
+
+Unlike other commands, setup prints as it goes. `--json` prints one line at
+the end: `{"ok", "steps": [{"id", "title", "state", "detail", "fix"}], "next"}`,
+where `state` is `ok`, `missing` or `note`.
 
 ### `ds9 create`
 

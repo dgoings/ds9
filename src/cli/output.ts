@@ -5,6 +5,7 @@ import type { BoxInfo, NetworkEntry, SweepAction, SweepResult, Where } from "../
 
 export const USAGE = `Usage: ds9 <command> [flags]
 
+  ds9 setup [--tailnet] [--t3] [--check]
   ds9 create [--cloud] [--name N] [--base B] [--kit K]... [--repo owner/name] [--ref R] [--upload DIR]
              [--cpus N] [--memory GB] [--ttl 8h] [--on-timeout stop|delete] [--secret S]...
              [--restricted] [--allow HOST]... [--arch arm64|amd64] [--tailnet] [--t3]

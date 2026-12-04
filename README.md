@@ -28,6 +28,8 @@ fish_add_path ~/source/ds9/bin
 ds9 ls
 ```
 
+Then `ds9 setup` checks what DS9 needs and walks you through what is missing.
+
 ## Examples
 
 Run one command in a throwaway sandbox:
