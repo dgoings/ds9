@@ -40,7 +40,7 @@ test("a run that failed or waits for an answer keeps T3's result and exit code",
 
 test("a box without T3 says how to make one", async () => {
   const b = fakeBox([{ exitCode: 127, stdout: "", stderr: "sh: t3: not found" }]);
-  await assert.rejects(startThread(b, { prompt: "p" }), (e: Ds9Error) => e.step === "thread" && /ds9-a has no T3 server\. Make one with ds9 create --t3/.test(e.message));
+  await assert.rejects(startThread(b, { prompt: "p" }), (e: Ds9Error) => e.step === "thread" && /ds9-a has no T3 server\. Make one with ds9 create --agent claude --t3/.test(e.message));
 });
 
 test("a failure without JSON is an error with T3's message", async () => {

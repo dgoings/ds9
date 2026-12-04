@@ -1,10 +1,12 @@
 import type { ExecResult, SpawnOptions } from "../types.ts";
 
-export interface CloudSandbox { id: string; displayName: string; status: string; createdAt?: string; expiresAt?: string } // id is "sandboxes/sbx_..."
+// id is "sandboxes/sbx_...". labels: the sandbox's labels, such as ds9 and ds9-agent; left out when it has none.
+export interface CloudSandbox { id: string; displayName: string; status: string; createdAt?: string; expiresAt?: string; labels?: Record<string, string> }
 export interface CloudCreate {
   displayName: string; kit?: string; image?: string; imageRef?: string; cpus: number; memoryMib: number;
   timeoutMs: number; onTimeout: "stop" | "delete"; arch: "arm64" | "amd64"; secretIds: string[]; allowNetworks?: string[]; labels: Record<string, string>;
   open?: true; // ask for every host by rule ("**"), not by the account's default policy
+  withKit?: string; // the bundled kit a create from a template gets inline: the sandbox's agent's. Claude's when left out
 }
 // serviceType: what the secret is for, such as "github". updatedAt: when its material last changed, as the API says it.
 export interface CloudSecret { id: string; displayName: string; serviceType?: string; updatedAt?: string }
@@ -34,5 +36,6 @@ export interface CloudApi {
   attachedSecrets(id: string): Promise<Attached>; // the account's secrets this sandbox has attached. Rejects when it can't tell
   sandboxPolicy(id: string): Promise<{ policyId: string; hosts: string[] } | undefined>;
   setPolicyHosts(policyId: string, hosts: string[]): Promise<void>;
+  templateName?(template: string): Promise<string | undefined>; // the name of a cloud template ("images/tmpl_…"), as sbx gave it. Undefined: it has none
   forget?(id: string): void; // drops what this process keeps of the sandbox; the next call gets it afresh. An API that keeps nothing leaves it out
 }

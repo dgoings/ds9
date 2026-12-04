@@ -20,8 +20,8 @@ sandbox. `--upload` copies one in.
   GitHub. A clone applies the repo's own `.ds9/sandbox.json`.
 - See the hosts a sandbox reached or was refused, allow more, and save the
   hosts a sandbox used into the project's `.ds9/sandbox.json`.
-- Run a headless Claude session in a sandbox, leave it, and pick it up later
-  (`ds9 agent`).
+- Run a headless Claude or Codex session in a sandbox, leave it, and pick it
+  up later (`ds9 agent`). Each sandbox is made for one agent (`--agent`).
 - Start a long process, read its output, and stop it (`ds9 exec --detach`,
   `ds9 runs`, `ds9 logs`, `ds9 kill`).
 - Move a sandbox between the laptop and the cloud, both ways, with its
@@ -31,7 +31,8 @@ sandbox. `--upload` copies one in.
   (`ds9 create --tailnet`, `ds9 serve`).
 - Run T3 Code in a sandbox, linked to the T3 Code on the laptop, and pair a
   phone with it (`ds9 create --t3`, `ds9 link`, `ds9 pair`). Its threads run
-  Claude: see "Claude in T3 threads".
+  Claude: see "Claude in T3 threads". T3 threads in a Codex sandbox come in
+  a later change.
 - Run sandbox work as a T3 thread you can watch: from a T3 thread with
   `delegate_task`, or from a terminal with `ds9 thread`. See "Sandbox work
   as a T3 thread".
@@ -40,9 +41,9 @@ sandbox. `--upload` copies one in.
 
 What waits for a later plan, and what to know until then:
 
-- **A cloud sandbox signs in to Claude only if it was made after `ds9
-  claude login --cloud`.** The sign-in is attached when the sandbox is made.
-  See "The Claude sign-in".
+- **A cloud sandbox signs in to its agent only if it was made after `ds9
+  login <agent> --cloud`.** The sign-in is attached when the sandbox is made.
+  See "Agent sign-ins".
 
 - **Allowing a host in the cloud needs `sbx` signed in to the token's Docker
   account,** or `--restart`. With `--restart` the sandbox is stopped and
@@ -117,32 +118,42 @@ The token is never printed, logged or put on a command line. To allow a host
 in a cloud sandbox with the laptop on, `sbx` must be signed in to the same
 Docker account as the token.
 
-## The Claude sign-in
+## Agent sign-ins
 
-Claude in a sandbox signs in with a sign-in `sbx` stores. That is Docker's
-own way, and the only one DS9 uses. Docker's proxy adds the sign-in to each
-request to Claude, so the sandbox never holds it. DS9 holds no Claude token,
-and passes none to a sandbox, an agent run or a T3 server. Not even one it
-finds in its own environment.
+A sandbox runs one agent: Claude or Codex. Each signs in with a sign-in
+`sbx` stores. That is Docker's own way, and the only one DS9 uses. Docker's
+proxy adds the sign-in to each request to the agent's service, so the
+sandbox never holds it. DS9 holds no agent token, and passes none to a
+sandbox, an agent run or a T3 server. Not even one it finds in its own
+environment: DS9 drops `CLAUDE_CODE_OAUTH_TOKEN` and `OPENAI_API_KEY` from
+every command it runs.
 
-There is one sign-in per side:
+| Agent | Service | Cloud sign-in name |
+| --- | --- | --- |
+| Claude | `anthropic` | `docker-sbx:anthropic` |
+| Codex (ChatGPT sign-in) | `openai` | `docker-sbx:openai` |
 
-- **On the laptop:** the one `sbx secret ls --service anthropic -q` lists.
+There is one sign-in per agent per side:
+
+- **On the laptop:** the one `sbx secret ls --service <service> -q` lists.
   It reaches every laptop sandbox.
-- **In the cloud:** the one `sbx --cloud secret set anthropic --oauth`
-  stores. The Docker account names it `docker-sbx:anthropic`. It reaches
-  only a sandbox it is attached to. DS9 attaches it at each cloud create.
+- **In the cloud:** the one `sbx --cloud secret set <service> --oauth`
+  stores. It reaches only a sandbox it is attached to. A cloud create
+  attaches the one for the sandbox's agent, and no other.
 
-Make them with `ds9 claude login` and `ds9 claude login --cloud` (see
-"`ds9 claude login`"). `ds9 setup` asks for both. `ds9 claude status` shows
-them.
+Make them with `ds9 login claude`, `ds9 login codex`, and the same with
+`--cloud` (see "`ds9 login`"). `ds9 setup` asks for Claude's. `ds9 login
+status` shows them all.
+
+The rest of this section reads the same for Codex, with `openai` and
+`docker-sbx:openai` in place of `anthropic` and `docker-sbx:anthropic`.
 
 **DS9 checks before each run.** On the laptop, DS9 runs
 `sbx secret ls --service anthropic -q`. With a name listed, the run goes on.
 With none, `ds9 agent <box> "<prompt>"` fails, exit 1:
 
 ```
-ds9 agent: no Claude sign-in: sbx has none on this laptop. Run: ds9 claude login
+ds9 agent: no Claude sign-in: sbx has none on this laptop. Run: ds9 login claude
 ```
 
 When `sbx` can't list them, the run fails too, with `sbx`'s words:
@@ -159,7 +170,7 @@ reads the secrets attached to the sandbox:
   account had no `sbx` sign-in has none, and never gets one:
 
 ```
-ds9 agent: no Claude sign-in: ds9-x has none from sbx attached. A cloud sandbox gets sbx's sign-in when it is made, so run ds9 claude login --cloud if you haven't, then make a new sandbox
+ds9 agent: no Claude sign-in: ds9-x has none from sbx attached. A cloud sandbox gets sbx's sign-in when it is made, so run ds9 login claude --cloud if you haven't, then make a new sandbox
 ```
 
 - Another Claude sign-in attached, DS9's old `ds9-claude` among them: the
@@ -194,13 +205,17 @@ them:
 - the keychain item `ds9-claude-token`. Remove it with
   `security delete-generic-password -s ds9-claude-token`.
 - `ds9-claude` in the Docker cloud account. Remove it with
-  `sbx --cloud secret rm ds9-claude`. Until then, `ds9 claude status` names
+  `sbx --cloud secret rm ds9-claude`. Until then, `ds9 login status` names
   it. DS9 never attaches it. A sandbox that has it attached can't run
   `ds9 agent`.
 
 `ds9 setup` notes both, with these commands.
 
 ## Claude in T3 threads
+
+T3 threads run Claude only, for now. T3 threads in a Codex sandbox come in a
+later change: until then, `--t3` with `--agent codex` makes the sandbox, but
+its threads don't work. Use `ds9 agent` there.
 
 A T3 thread runs Claude in the sandbox, as T3's server starts it. It uses
 the same sign-in as `ds9 agent`: `sbx`'s, on the sandbox's side. The T3
@@ -211,7 +226,7 @@ server holds no token. DS9 never restarts it to give it one.
   none:
 
 ```
-ds9: warning: T3 threads in ds9-x can't sign in to Claude: no Claude sign-in: sbx has none on this laptop. Run: ds9 claude login
+ds9: warning: T3 threads in ds9-x can't sign in to Claude: no Claude sign-in: sbx has none on this laptop. Run: ds9 login claude
 ```
 
 - **In the cloud,** a sandbox made while the account has
@@ -220,8 +235,11 @@ ds9: warning: T3 threads in ds9-x can't sign in to Claude: no Claude sign-in: sb
   `sbx` sign-in in the account, `ds9 create --cloud` still works, and warns:
 
 ```
-ds9: warning: the Docker cloud account has no Claude sign-in from sbx, so Claude can't run in this sandbox. Run ds9 claude login --cloud, then make a new sandbox: a cloud sandbox gets sbx's sign-in when it is made
+ds9: warning: the Docker cloud account has no Claude sign-in from sbx, so Claude can't run in this sandbox. Run ds9 login claude --cloud, then make a new sandbox: a cloud sandbox gets sbx's sign-in when it is made
 ```
+
+A Codex sandbox warns the same way about `docker-sbx:openai`, with
+`ds9 login codex --cloud`.
 
 `ds9 link`, `ds9 pair` and `ds9 thread` check the sandbox's side the same
 way, and warn with the same words when its threads can't sign in. They
@@ -236,8 +254,9 @@ Claude login"):
 
 - Of sandboxes made by a create, it reaches only one made with it attached.
   With it attached, `claude -p` in the sandbox works with no token.
-- DS9 attaches it at each cloud create when the account has it, `--t3` or
-  not. A create that names a Claude sign-in with `--secret` (`anthropic` or
+- DS9 attaches it at each cloud create for Claude when the account has it,
+  `--t3` or not. A create for Codex attaches `docker-sbx:openai` the same
+  way, and never Claude's. A create that names a Claude sign-in with `--secret` (`anthropic` or
   `docker-sbx:anthropic`) gets only that one. When DS9 can't list the
   account's secrets, it attaches none, and warns that no Claude sign-in
   was attached.
@@ -246,53 +265,78 @@ Claude login"):
   about any Claude sign-in in the account that isn't `sbx`'s.
 - DS9 never changes or removes it.
 
-### `ds9 claude login`
+### `ds9 login`
 
 ```fish
-ds9 claude login
-ds9 claude login --cloud
+ds9 login claude
+ds9 login claude --cloud
+ds9 login codex
+ds9 login codex --cloud
+ds9 login status
 ```
 
-Makes `sbx`'s Claude sign-in on one side. It asks you to sign in, so it runs
-in a terminal, and takes no `--json`. First it checks
-`sbx secret ls --service anthropic -q` (with `--cloud`, `sbx --cloud secret
-ls`). When that side has a sign-in, it says so and stops, exit 0.
+`ds9 login <agent>` makes `sbx`'s sign-in for that agent on one side. It
+asks you to sign in, so it runs in a terminal, and takes no `--json`. First
+it checks `sbx secret ls --service <service> -q` (with `--cloud`,
+`sbx --cloud secret ls`). When that side has a sign-in, it says so and
+stops, exit 0:
 
-- **On the laptop,** Claude opens in a throwaway sandbox. In Claude, type
-  `/login`, open the link it prints, and paste the code back. Then type
-  `/exit`. `sbx` keeps the sign-in. DS9 removes the sandbox and its empty
-  folder when you leave, also after Ctrl-C, a closed terminal or a failed
-  run.
-- **With `--cloud`,** `sbx --cloud secret set anthropic --oauth` opens a
-  sign-in in your browser. Sign in there, and come back. `sbx` stores it in
-  the Docker account it is signed in to. Cloud sandboxes DS9 makes use the
-  Docker account of DS9's Docker token, so keep the two the same account.
+```
+sbx already has a Codex sign-in on the laptop. Nothing to do.
+```
+
+- **Claude on the laptop:** Claude opens in a throwaway sandbox. In Claude,
+  type `/login`, open the link it prints, and paste the code back. Then type
+  `/exit`.
+- **Codex on the laptop:** Codex opens in a throwaway sandbox. `sbx` asks
+  `Sign in to ChatGPT now? (y/N)`. Answer `y`, open the link it prints in a
+  browser on this laptop, and sign in. The browser comes back to
+  `localhost:1455`, where `sbx` is waiting. When Codex starts, type `/quit`.
+- **With `--cloud`:** `sbx --cloud secret set <service> --oauth` runs the
+  sign-in in your browser (for Codex it prints the link, and the browser
+  comes back to `localhost:1455`). Sign in there, and come back. `sbx`
+  stores it in the Docker account it is signed in to. Cloud sandboxes DS9
+  makes use the Docker account of DS9's Docker token, so keep the two the
+  same account.
+
+On the laptop, `sbx` keeps the sign-in for every laptop sandbox. DS9 removes
+the throwaway sandbox and its empty folder when you leave, also after
+Ctrl-C, a closed terminal or a failed run.
 
 Then it checks again. It exits 0 when the sign-in is there, and 1 with what
 to try when it is not. Ctrl-C exits 130.
 
-### `ds9 claude status`
-
-```fish
-ds9 claude status
-```
-
-Shows `sbx`'s sign-in on each side, by name, never its value:
+`ds9 login status` shows `sbx`'s sign-in for each agent on each side, by
+name, never its value:
 
 ```
-Laptop: sbx has a Claude sign-in (anthropic). Laptop sandboxes use it.
-Cloud: sbx has a Claude sign-in (docker-sbx:anthropic). Cloud sandboxes DS9 makes use it.
+Claude
+  Laptop: sbx has a Claude sign-in (anthropic). Laptop sandboxes use it.
+  Cloud: sbx has a Claude sign-in (docker-sbx:anthropic). Cloud sandboxes DS9 makes for Claude use it.
+Codex
+  Laptop: sbx has a Codex sign-in (openai). Laptop sandboxes use it.
+  Cloud: sbx has no Codex sign-in. Sign in: ds9 login codex --cloud
 ```
 
-A side without one says `Sign in: ds9 claude login` (or `--cloud`). A side
-it can't check says why. Without the Docker token the cloud line is
-`Cloud: not set up (no Docker token).` It also names any other Claude
-sign-in in the cloud account, and `ds9-claude` with the command to remove
-it. It changes nothing.
+A side without one says how to sign in. A side it can't check says why.
+Without the Docker token the cloud line is `Cloud: not set up (no Docker
+token).` It also names any other sign-in for the agent's service in the
+cloud account, and `ds9-claude` with the command to remove it. It takes no
+`--cloud`, and changes nothing.
 
-With `--json`: `{"laptop":{"names":["anthropic"]},"cloud":{"sbx":true,"others":[],"old":false}}`.
-A side it can't check has `"error"`. `"others"` are the account's Claude
-sign-ins that aren't `sbx`'s. `"old"` is whether `ds9-claude` is among them.
+With `--json`, one key per agent:
+
+```json
+{"claude":{"laptop":{"names":["anthropic"]},"cloud":{"sbx":true,"others":[],"old":false}},
+ "codex":{"laptop":{"names":["openai"]},"cloud":{"sbx":false,"others":[]}}}
+```
+
+A side it can't check has `"error"`. `"others"` are the account's sign-ins
+for that agent's service that aren't `sbx`'s. `"old"` (Claude only) is
+whether `ds9-claude` is among them.
+
+`ds9 claude login` and `ds9 claude status` are gone: use `ds9 login claude`
+and `ds9 login status`.
 
 ## Sandbox work as a T3 thread
 
@@ -303,8 +347,8 @@ to watch; use it for work nobody watches, or for a caller outside T3.
 **From a T3 thread on the laptop.** Make the sandbox and keep the two ids:
 
 ```fish
-ds9 create --t3 --repo owner/name --json
-ds9 create --cloud --t3 --secret github --repo owner/name --json
+ds9 create --agent claude --t3 --repo owner/name --json
+ds9 create --agent claude --cloud --t3 --secret github --repo owner/name --json
 ```
 
 The output has `environmentId` and `projectId` beside `url`. `ds9 link
@@ -377,9 +421,9 @@ A sandbox moved to the cloud takes the secret by itself. A sandbox made in
 the cloud takes it only with `ds9 create --cloud --secret github`. With no
 GitHub secret in the account, no cloud sandbox can push.
 
-**A Claude sign-in for `sbx`.** `ds9 claude login --cloud` signs `sbx` in
+**A Claude sign-in for `sbx`.** `ds9 login claude --cloud` signs `sbx` in
 to Claude in the cloud, in the browser. DS9 uses that sign-in for cloud
-sandboxes (see "The Claude sign-in"). An API key you store with
+sandboxes (see "Agent sign-ins"). An API key you store with
 `sbx secret set anthropic` also counts as `sbx`'s sign-in.
 
 ## The Tailscale client
@@ -452,7 +496,7 @@ safe to run again.
 The steps: macOS; Node 26; `sbx`; the Docker CLI with `buildx`; the Git
 identity; `gh`, signed in; `sbx` signed in; `sbx`'s network policy; the GitHub token for sandboxes;
 the Docker username and token; `sbx`'s Claude sign-in on the laptop and in
-the cloud (see "The Claude sign-in"); the `ds9-subagents` skill. `--tailnet` adds `tailscale`
+the cloud (see "Agent sign-ins"); the `ds9-subagents` skill. `--tailnet` adds `tailscale`
 signed in, the tailnet policy and the Tailscale OAuth client. `--t3` adds
 those, the T3 CLI, the T3 app answering, and a note on the Labs setting.
 
@@ -465,7 +509,7 @@ those, the T3 CLI, the T3 app answering, and a note on the Labs setting.
   it can't read is a note. `--check` only reports, and names the command.
 - **The Claude sign-in** is `sbx`'s, on each side. Setup reads only the
   names `sbx [--cloud] secret ls --service anthropic -q` lists. When a side
-  has none, it asks, then runs `ds9 claude login` for it (`--cloud` for the
+  has none, it asks, then runs `ds9 login claude` for it (`--cloud` for the
   cloud). The cloud side waits for the Docker token, and both wait for
   `sbx login`. `--check` only reports, and names the command. Setup also
   notes a Claude token or sign-in an older DS9 left, with the command to
@@ -506,12 +550,43 @@ where `state` is `ok`, `missing` or `note`.
 ### `ds9 create`
 
 ```fish
-ds9 create --name ds9-demo
-ds9 create --cloud --ttl 4h --restricted --allow example.com --repo octocat/Hello-World
-ds9 create --upload ./my-project --json
+ds9 create --agent claude --name ds9-demo
+ds9 create --agent codex --cloud --ttl 4h --restricted --allow example.com --repo octocat/Hello-World
+ds9 create --agent claude --upload ./my-project --json
 ```
 
-Flags: `--cloud`, `--name`, `--base` (default `claude`), `--kit`, `--repo`,
+`--agent claude|codex` is required: the sandbox runs that agent, and only
+that one, for its life. There is no default. Without it the create is a
+usage error that names both choices, and the preferred agent `ds9 setup`
+recorded in `~/.ds9/config.json`, if there is one:
+
+```
+ds9: give the sandbox's agent: --agent claude or --agent codex (your preferred agent is codex)
+```
+
+The agent picks the base: `sbx`'s `claude` or `codex` kit on the laptop, and
+the SDK's bundled kit of that name in the cloud. A cloud create attaches only
+that agent's sign-in (see "Agent sign-ins"). `--base` can still name a
+template or a kit reference. A bare kit name must be the agent's own:
+
+```
+ds9 create: --agent picks the base: codex runs on sbx's codex kit, so leave --base out, or give a template or a kit reference
+```
+
+A cloud template built for the other agent is refused, when DS9 can tell
+(from the name `sbx` gave it):
+
+```
+ds9 create: images/tmpl_x was built for claude, and this sandbox runs codex. Build a template for codex: ds9 kit build --push --agent codex --kit <folder>
+```
+
+DS9 records the agent: on the laptop it is `sbx`'s own record of the
+sandbox, read back after the create, so a `--base` folder or kit reference
+for another agent shows as that agent; in the cloud it is the label
+`ds9-agent`. A cloud sandbox with no label was made before DS9 recorded one,
+and reads `claude`. `ds9 ls` and `--json` show it.
+
+Flags: `--agent`, `--cloud`, `--name`, `--base`, `--kit`, `--repo`,
 `--ref`, `--upload DIR`, `--cpus`, `--memory GB`, `--ttl`,
 `--on-timeout stop|delete`, `--secret`, `--restricted`, `--allow HOST`,
 `--arch arm64|amd64`, `--tailnet` (see `ds9 serve`) and `--t3` (see
@@ -537,7 +612,7 @@ cloud, a private `--repo` clone needs `--secret github`, and so does the push
 stops, and only `--force`, which loses the work, removes the sandbox.
 
 ```json
-{"name":"ds9-demo","where":"local","network":"open","warnings":[]}
+{"name":"ds9-demo","where":"local","agent":"claude","network":"open","warnings":[]}
 ```
 
 With `DS9_TIMING=1` set, `create` and `run` write one line to stderr for each
@@ -547,12 +622,13 @@ stdout, so `--json` is the same.
 ### `ds9 run`
 
 ```fish
-ds9 run -- uname -a
-ds9 run --cloud --ttl 1h -- npm test
-ds9 run --keep --restricted --allow registry.npmjs.org -- npm ci
+ds9 run --agent claude -- uname -a
+ds9 run --agent codex --cloud --ttl 1h -- npm test
+ds9 run --agent claude --keep --restricted --allow registry.npmjs.org -- npm ci
 ```
 
-Makes a sandbox, runs one command, removes it. The command's output and exit
+Makes a sandbox, runs one command, removes it. It takes `create`'s flags,
+`--agent` among them. The command's output and exit
 code are the command's own. Inside a Git checkout it uploads the current
 folder; `--no-upload` skips that. `--cwd` and `--timeout 90s` shape the
 command (`ds9 exec` says what a timeout does); `--keep` leaves the sandbox.
@@ -696,16 +772,22 @@ ds9 ls
 ```
 
 ```
-NAME              SIDE   STATUS   NETWORK     AGE
-ds9-demo          local  running  open        12m
-ds9-clone-k3x9q   cloud  running  restricted  3h
+NAME              SIDE   AGENT   STATUS   NETWORK     AGE
+ds9-demo          local  claude  running  open        12m
+ds9-clone-k3x9q   cloud  codex   running  restricted  3h
 ```
 
 ```json
-{"boxes":[{"name":"ds9-demo","where":"local","id":"ds9-demo","status":"running","network":"open","createdAt":"2026-11-27T15:00:00.000Z"}],"warnings":[]}
+{"boxes":[{"name":"ds9-demo","where":"local","id":"ds9-demo","status":"running","network":"open","createdAt":"2026-11-27T15:00:00.000Z","agent":"claude"}],"warnings":[]}
 ```
 
-A cloud sandbox also has `expiresAt`. If the cloud can't be listed, the laptop's
+AGENT is the agent the sandbox was made for (see `ds9 create`). A sandbox
+made before DS9 recorded one reads `claude`. So does a laptop sandbox that
+came back from the cloud by a move, which `sbx` records as `shell`. A record
+that names an agent this DS9 doesn't know shows that name; in `--json` that
+row has `agentNamed` in place of `agent`, and `ds9 agent` refuses it:
+`DS9 can't tell which agent <box> runs: its record says "<name>"`. A cloud
+sandbox also has `expiresAt`. If the cloud can't be listed, the laptop's
 list is still shown and the failure is a warning. A `-` under NETWORK means DS9
 couldn't read it: a stopped cloud sandbox, or a cloud sandbox whose rules `sbx`
 has changed (`ds9 net allow` with the laptop on does that).
@@ -819,9 +901,12 @@ ds9 agent ds9-cloud --cloud --detach --ttl 12h "Port the parser to TypeScript"
 ds9 agent ds9-demo --resume 4f1c2a9e-... "Now open a pull request"
 ```
 
-Runs the Claude CLI headless in an existing sandbox, as a run (see "Runs"),
-and follows it. It signs in to Claude with `sbx`'s sign-in on the sandbox's
-side, and refuses to run without one (see "The Claude sign-in"). The
+Runs the sandbox's agent headless in an existing sandbox, as a run (see
+"Runs"), and follows it. The agent is the one the sandbox was made for
+(`ds9 create --agent`): the Claude CLI (`claude -p`), or Codex (`codex exec
+--json --dangerously-bypass-approvals-and-sandbox`). It signs in with
+`sbx`'s sign-in for that agent on the sandbox's side, and refuses to run
+without one (see "Agent sign-ins"). The
 prompt is one argument. A prompt that starts with `-` goes after `--`, the
 only argument there, since otherwise it reads as a flag:
 
@@ -835,18 +920,28 @@ a usage error. So is `--` with `agent status` or `agent attach`.
 **The model** is, in order:
 
 1. `--model`;
-2. the environment variable `DS9_AGENT_MODEL`, when it is set and not empty;
-3. neither: the Claude CLI picks its own default.
+2. the sandbox's agent's own environment variable, when it is set and not
+   empty: `DS9_CLAUDE_MODEL` in a Claude sandbox, `DS9_CODEX_MODEL` in a
+   Codex one. Neither reaches the other agent's sandboxes;
+3. neither: the agent picks its own default.
 
-While following, the first message that names a model prints
-`ds9: model <model>` on stderr, and `agent status --json` has it as `model`.
+`DS9_AGENT_MODEL` is gone: set `DS9_CLAUDE_MODEL` in its place.
+
+While following, `ds9: model <model>` goes to stderr: the model the Claude
+CLI names in its first message, or for Codex, which names none, the one it
+was given. `agent status --json` has it as `model`. For a Codex run given no
+model, DS9 reads it from Codex's session file in the sandbox. A Codex run
+that resumes a session with no `--model` runs on that session's model.
 
 The other flags:
 
 - `--effort E` and `--resume ID` are passed to the CLI as given. `--resume`
-  takes a session id.
-- `--permission-mode P`: `bypassPermissions` unless given. The sandbox is
-  the limit.
+  takes a session id. For Codex, `--effort` is one word (as
+  `model_reasoning_effort=E`), and `--resume` is Codex's thread id: letters,
+  digits and dashes only.
+- `--permission-mode P` (Claude only): `bypassPermissions` unless given. The
+  sandbox is the limit. With a Codex sandbox it is a usage error: Codex
+  always runs with its own checks off.
 - `--cwd DIR`: where the CLI runs, `/home/agent/workspace` unless given. A
   session resumes only from the folder it started in.
 - `--ttl 8h`: for a cloud sandbox, the least time it must have left when the
@@ -862,18 +957,19 @@ to put it there. A prompt over 100,000 bytes is refused, because a
 command line takes about 128 KB: write the task to a file in the sandbox and
 name the file in the prompt.
 
-**Following.** The text of each Claude message goes to stdout. Each tool it
-uses is `ds9: tool <name>` on stderr. When the run ends, stderr gets
+**Following.** The text of each agent message goes to stdout. Each tool it
+uses is `ds9: tool <name>` on stderr (for Codex, the kind of item, such as
+`command_execution`). When the run ends, stderr gets
 `ds9: session <id>`, a line for each host the sandbox was refused during the
 run (as `ds9 exec` prints them), and any warning. The exit code is 0, or 1
 when the run ended in an error, and then `ds9 agent: <error>` is the last
 line. With `--json` nothing is printed until the end, then one line:
 
 ```json
-{"run":"20261128t101500z-ab12","box":"ds9-demo","where":"local","state":"exited","exitCode":0,"sessionId":"4f1c2a9e-...","result":"Done.","isError":false,"blocked":[]}
+{"run":"20261128t101500z-ab12","box":"ds9-demo","where":"local","agent":"claude","state":"exited","exitCode":0,"sessionId":"4f1c2a9e-...","model":"claude-sonnet-5-5","result":"Done.","isError":false,"blocked":[]}
 ```
 
-`error` and `warnings` appear when there are any.
+`model`, `error` and `warnings` appear when there are any.
 
 **Ctrl-C while following** stops the following, not the run. It exits 130
 with `ds9: detached. <run> is still running in <box>: ds9 agent attach <box> <run> --local` (or `--cloud`).
@@ -911,8 +1007,8 @@ The result follows once the run has ended. With `--json` it prints the
 status:
 
 ```json
-{"run":"20261128t101500z-ab12","state":"exited","exitCode":0,"sessionId":"4f1c2a9e-...","result":"Done.","model":"claude-sonnet-5-5","isError":false}
-{"run":"20261128t101500z-ab12","state":"lost","sessionId":"4f1c2a9e-...","isError":true,"error":"the sandbox stopped or moved while this ran"}
+{"run":"20261128t101500z-ab12","agent":"claude","state":"exited","exitCode":0,"sessionId":"4f1c2a9e-...","result":"Done.","model":"claude-sonnet-5-5","isError":false}
+{"run":"20261128t101500z-ab12","agent":"codex","state":"lost","sessionId":"019a...","isError":true,"error":"the sandbox stopped or moved while this ran"}
 ```
 
 `status` exits 0 whatever the state. The text form doesn't show the error of
@@ -1228,7 +1324,7 @@ macOS launchd job`. With `--json` both print
 ### `ds9 create --tailnet` and `ds9 serve <box> <port>`
 
 ```fish
-ds9 create --name ds9-web --tailnet
+ds9 create --agent claude --name ds9-web --tailnet
 ds9 serve ds9-web 3000
 ```
 
@@ -1352,7 +1448,7 @@ node that can't be deleted is a warning, and `rm --json` then has
 ### `ds9 create --t3`
 
 ```fish
-ds9 create --t3 --repo octocat/Hello-World
+ds9 create --agent claude --t3 --repo octocat/Hello-World
 ```
 
 Makes a sandbox that runs T3 Code and shows up in the T3 Code on the laptop,
@@ -1467,7 +1563,7 @@ this for T3's port, but the T3 CLI in the sandbox then fails: its requests to
 `127.0.0.1`. So T3 stays on `127.0.0.1`, and the bypass is kept for its
 port.
 
-**In the cloud.** `ds9 create --cloud --t3 --secret github --repo
+**In the cloud.** `ds9 create --agent claude --cloud --t3 --secret github --repo
 <owner/name>` works. The kits are built into a cloud template on this
 laptop, the sandbox is made from it, and the create links it to the laptop's
 T3 Code as it does for a laptop sandbox. A cloud sandbox made from a
@@ -1542,7 +1638,7 @@ what a T3 thread names the sandbox by (see `ds9 create --t3`). `projectId`
 is left out when the sandbox has no checkout.
 A stopped sandbox is refused with `<box> is stopped. Start it first: ds9
 start <box> --local` (or `--cloud`). One without T3 is refused with `<box>
-has no T3 server. Make one with ds9 create --t3`.
+has no T3 server. Make one with ds9 create --agent <its agent> --t3`.
 
 ### `ds9 pair <box>`
 
@@ -1665,7 +1761,7 @@ plus `error` when there is one.
 A stopped sandbox is refused with `<box> is stopped. Start it first: ds9
 start <box>`: an exec would start a laptop sandbox, but not its T3 server.
 A sandbox without T3 is refused with `<box> has no T3 server. Make one with
-ds9 create --t3`. A start or a send warns when the sandbox's T3 threads
+ds9 create --agent <its agent> --t3`. A start or a send warns when the sandbox's T3 threads
 have no Claude sign-in, as `ds9 pair` does (see "Claude in T3 threads"). A sandbox without a checkout has no project, and T3
 refuses the start with its own message. A thread started this way runs in
 full access. The laptop's T3 server doesn't list it; read it with
@@ -1674,12 +1770,14 @@ full access. The laptop's T3 server doesn't list it; read it with
 ### `ds9 kit build --push`
 
 ```fish
-ds9 kit build --push --kit ./my-kit
-ds9 kit build --push --t3 --name ds9-t3-base --cpus 4 --memory 8
+ds9 kit build --push --agent claude --kit ./my-kit
+ds9 kit build --push --agent codex --t3 --name ds9-t3-base --cpus 4 --memory 8
 ```
 
-Builds kits into a cloud template on this laptop and prints its id. Flags:
-`--kit` (repeatable, a `./` folder found from the folder you run `ds9` in),
+Builds kits into a cloud template on this laptop and prints its id. The
+template is built on the agent's kit, so it is for that agent only: a create
+for the other agent refuses it. Flags: `--agent claude|codex` (required, as
+for `ds9 create`), `--kit` (repeatable, a `./` folder found from the folder you run `ds9` in),
 `--tailnet`, `--t3`, `--name` (the build sandbox is `<name>-kit`), `--cpus N`
 and `--memory GB`. Give at least one of `--kit`,
 `--tailnet` or `--t3`. `--push` is required: a create on the laptop builds
@@ -1732,9 +1830,10 @@ sandbox from it.
   template is first built, and keeps it. Neither `sbx` nor DS9's record
   notices a new T3 release. For a newer T3, remove the template
   (`sbx --cloud template ls`, then `sbx --cloud template rm <id>`), then run
-  `ds9 kit build --push --t3`. A change to a kit file also gives a new build.
-  A newer `claude` base agent or `sbx` is not noticed either: remove the
-  template and run `ds9 kit build --push` for those too.
+  `ds9 kit build --push --agent <agent> --t3`. A change to a kit file also
+  gives a new build. A newer `claude` or `codex` base agent or `sbx` is not
+  noticed either: remove the template and run `ds9 kit build --push --agent
+  <agent>` for those too.
 - `sbx` and the Docker token must be signed in to the same Docker account.
 - A kit that declares its agent context as both `agent-context@1` and `@2` is
   refused in the cloud (`agent-context: selected @1 and @2 requests cannot
@@ -1757,10 +1856,10 @@ sandbox from it.
 Errors that name this:
 
 - `the cloud can't build kits, and this entry has no sbx to build them. On a
-  laptop with sbx, run ds9 kit build --push --kit <folder>, then pass the
-  template it prints as --base`
+  laptop with sbx, run ds9 kit build --push --agent <agent> --kit <folder>,
+  then pass the template it prints as --base`
 - `in the cloud, kits are built on Docker's claude agent, so --base can't be
-  given with kits or a layer that brings them`
+  given with kits or a layer that brings them` (`codex` for a Codex sandbox)
 - `kits are built on this laptop, which makes arm64 templates, so --arch
   amd64 can't be given with kits in the cloud`
 - `give kits to build: --kit, --tailnet or --t3`
@@ -1777,7 +1876,7 @@ agent needs to work).
 
 The usual way to a tight list is to start open, then restrict:
 
-1. Run the work in an open sandbox: `ds9 create --name ds9-try`.
+1. Run the work in an open sandbox: `ds9 create --agent claude --name ds9-try`.
 2. See what it used: `ds9 net ds9-try`.
 3. Save it: `ds9 net save ds9-try` writes `.ds9/sandbox.json` with
    `"network": "restricted"` and the hosts. Commit it.
@@ -2013,6 +2112,7 @@ import { createDs9 } from "ds9";
 
 const ds9 = createDs9({ docker: { username, token } }); // docker is only for the cloud
 const box = await ds9.create({
+  agent: "claude", // or "codex": required, and the sandbox runs only that one
   where: "local",
   network: "restricted",
   allow: ["example.com"],
@@ -2024,7 +2124,12 @@ console.log(await box.network.blocked());
 await box.remove(); // backs up first; { force: true } skips that
 ```
 
-`ds9.run({ where, command, upload, ... })` is create, exec and remove in one.
+`ds9.run({ agent, where, command, upload, ... })` is create, exec and remove
+in one. `ds9.buildKits({ agent, kits, ... })` is `ds9 kit build --push`.
+`box.info.agent` is the sandbox's agent; it is absent for a sandbox made
+before DS9 recorded one, which runs Claude (`agentOf(box.info)` reads it so).
+`ds9` also exports `AGENTS`, `AGENT` (each agent's base, service and cloud
+sign-in name), `isAgent` and the `Agent` type.
 `ds9.list()`, `ds9.get(name, where?)` and `box.files.read/write`,
 `box.stop()`, `box.resume()`, `box.renew("1h")` are the rest. Every failure is
 a `Ds9Error` with the step, the command, and what was left behind.
@@ -2096,8 +2201,8 @@ anything.
 ```ts
 const run = await box.agent({ prompt: "Fix the failing test", token, model: "claude-sonnet-5-5" });
 console.log(run.id, run.warnings);
-for await (const m of run.messages()) console.log(m.type); // the CLI's stream-json lines
-const s = await run.wait(); // { run, state, exitCode, sessionId, result, model, isError }
+for await (const m of run.messages()) console.log(m.type); // the agent's JSON lines
+const s = await run.wait(); // { run, agent, state, exitCode, sessionId, result, model, isError }
 
 // Later, from any client: the newest agent run, or one by id
 const later = await (await ds9.get("ds9-demo")).agentRun(run.id);
@@ -2105,19 +2210,24 @@ console.log(await later.status());
 const next = await box.agent({ prompt: "Now open a pull request", token, resume: s.sessionId });
 ```
 
-`box.agent` takes `prompt` (required), and `model`, `effort`,
-`resume`, `permissionMode`, `cwd`, `label` and `ttl`. With no `model` the
-Claude CLI picks. `ttl` is for a cloud sandbox only. A run signs in with
-`sbx`'s sign-in on the sandbox's side. Without one it is refused with
-`NoClaudeSignIn` (a `Ds9Error`, exported from `ds9`), whose message says
-what to run (see "The Claude sign-in"). A run is refused before anything runs on the grounds `ds9 agent`
+`box.agent` runs the sandbox's own agent. It takes `prompt` (required), and
+`model`, `effort`, `resume`, `permissionMode` (Claude only: refused for
+Codex), `cwd`, `label` and `ttl`. With no `model` the agent picks. `ttl` is
+for a cloud sandbox only. A run signs in with `sbx`'s sign-in for the agent
+on the sandbox's side. Without one it is refused with `NoSignIn` (a
+`Ds9Error`, exported from `ds9`, with the `agent`), whose message says what
+to run (see "Agent sign-ins"). A run is refused before anything runs on the grounds `ds9 agent`
 names (an empty `effort` or `resume` is not refused here, only by the
 command). `run.warnings` holds what went wrong at the start without stopping
 it, such as a refused renewal. `run.proc` is the run's long-process handle.
 
-`status()` reads the run's output: `sessionId` is the last one a line gave,
-`result` and `isError` come from the CLI's `result` line, and `model` from
-its first line. `isError` and `error` appear once the run has ended. With no
+`status()` reads the run's output. For Claude, `sessionId` is the last one a
+line gave, `result` and `isError` come from the CLI's `result` line, and
+`model` from its first line. For Codex, `sessionId` is the thread id of
+`thread.started`, `result` the last `agent_message`, and the run ended with
+`turn.completed` or `turn.failed`. `model` is the one it was given, else the
+one in Codex's session file. `run.shown(m)` turns a message into the text and
+tool lines `ds9 agent` prints. `isError` and `error` appear once the run has ended. With no
 `result` line, `error` is the end of stderr. A lost run has
 `isError: true` and `error: "the sandbox stopped or moved while this ran"`.
 `wait()` waits, then gives the status.
@@ -2153,7 +2263,7 @@ import { createDs9 } from "ds9";
 import { serve } from "ds9/tailnet";
 
 const ds9 = createDs9({ tailnet: { credentials: async () => ({ id, secret }) } });
-const box = await ds9.create({ where: "local", layers: ["tailnet"] });
+const box = await ds9.create({ agent: "claude", where: "local", layers: ["tailnet"] });
 await box.start(["node", "server.js"]); // listens on 3000
 console.log(await serve(box, 3000)); // https://<name>.<tailnet>.ts.net
 await box.remove(); // also deletes its tailnet node
@@ -2173,18 +2283,16 @@ import { createDs9 } from "ds9";
 import { link, pair } from "ds9/t3";
 
 const ds9 = createDs9({ tailnet: { credentials }, t3: { cli: `${home}/.t3/bin/t3` } });
-const box = await ds9.create({ where: "local", repo: "octocat/Hello-World", layers: ["t3"] });
+const box = await ds9.create({ agent: "claude", where: "local", repo: "octocat/Hello-World", layers: ["t3"] });
 ```
 
 The T3 server gets no token. On the laptop, the layer warns at a create,
 start or move when `sbx` has no Claude sign-in (see "Claude in T3
 threads"). `ds9/t3` exports that check as `laptopSignIn(box, runner)`, which
-resolves to warnings and never throws. `ds9.claude.problem(where, box)`
-checks either side, and `ds9.claude.status()` is what `ds9 claude status`
-shows. A layer's `upkeep`
-gets `warn(text)` in its options for what it finds and leaves. The entry
-`createDs9` returns has `claude`, with `store(token)`, `status(token)` and
-`remove()`, what `ds9 claude` runs.
+resolves to warnings and never throws. `ds9.signIns.problem(agent, where,
+box)` checks either side for an agent, and `ds9.signIns.status()` is what
+`ds9 login status` shows. A layer's `upkeep` gets `warn(text)` in its
+options for what it finds and leaves.
 
 `createDs9` has the T3 layer only when it is given `t3`, and `t3` needs
 `tailnet`: without it `createDs9` throws `the t3 layer needs tailnet
@@ -2202,8 +2310,8 @@ skipped. `npm run test:live` runs them for real: it makes sandboxes named
 `ds9-live-<5 characters>` on the laptop and in the cloud (`DS9_LIVE_PREFIX`,
 such as `ds9-live-ab-`, replaces `ds9-live-`), takes a while, and
 needs `sbx` signed in and the Docker token. The agent tests also need
-`sbx`'s Claude sign-in on their side (`ds9 claude login`, and `--cloud` for
-the cloud ones). The tailnet and T3 tests need the Tailscale client and
+`sbx`'s sign-in for their agent on their side (`ds9 login claude` or `ds9
+login codex`, and `--cloud` for the cloud ones). The tailnet and T3 tests need the Tailscale client and
 Tailscale running on the laptop. The T3 tests also need the T3 CLI, with
 `t3 environment list --json` working. Without
 them those tests are skipped, with the reason. Each live test removes what

@@ -4,7 +4,8 @@ import { createHash, randomBytes } from "node:crypto";
 import { lstat, mkdir, readdir, readFile, readlink, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import type { KitTemplates } from "../types.ts";
-import { BUILD_BASE, BUILD_CPUS, BUILD_MEMORY_GB, TEMPLATE } from "./kitset.ts";
+import { BUILD_CPUS, BUILD_MEMORY_GB, TEMPLATE } from "./kitset.ts";
+import { AGENT, type Agent } from "../agents.ts";
 
 export const RECORD_FILE = "kit-templates.json";
 
@@ -87,24 +88,25 @@ async function store(home: string, file: string, record: RecordFile): Promise<vo
 export function kitTemplates(opts: { home: string; account: string }): KitTemplates {
   const file = join(opts.home, RECORD_FILE);
   const platform = TEMPLATE_PLATFORM;
-  const key = (kits: string[], size: { cpus?: number; memoryGb?: number }): Promise<string | undefined> =>
-    kitSetKey({ account: opts.account, base: BUILD_BASE, kits, cpus: size.cpus ?? BUILD_CPUS, memoryGb: size.memoryGb ?? BUILD_MEMORY_GB, platform });
+  // The base is the agent's kit, so a Claude kit set's key is what it was before DS9 had a second agent.
+  const key = (agent: Agent, kits: string[], size: { cpus?: number; memoryGb?: number }): Promise<string | undefined> =>
+    kitSetKey({ account: opts.account, base: AGENT[agent].base, kits, cpus: size.cpus ?? BUILD_CPUS, memoryGb: size.memoryGb ?? BUILD_MEMORY_GB, platform });
   return {
-    async find(kits, size) {
+    async find(agent, kits, size) {
       try {
-        const k = await key(kits, size);
+        const k = await key(agent, kits, size);
         return k === undefined ? undefined : (await load(file)).templates[k]?.template;
       } catch { return undefined; }
     },
-    async save(kits, size, template) {
-      const k = await key(kits, size);
+    async save(agent, kits, size, template) {
+      const k = await key(agent, kits, size);
       if (k === undefined) return;
       const record = await load(file);
       record.templates[k] = { template, kits: kits.map(kit => resolve(kit)), savedAt: new Date().toISOString() };
       await store(opts.home, file, record);
     },
-    async forget(kits, size) {
-      const k = await key(kits, size);
+    async forget(agent, kits, size) {
+      const k = await key(agent, kits, size);
       if (k === undefined) return;
       const record = await load(file);
       if (!Object.hasOwn(record.templates, k)) return;

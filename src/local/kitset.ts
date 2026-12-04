@@ -3,17 +3,24 @@ import { validateName } from "../names.ts";
 import type { Runner } from "../proc.ts";
 import type { CloudApi } from "../cloud/api.ts";
 import type { KitSet } from "../types.ts";
+import { AGENT, isAgent, type Agent } from "../agents.ts";
 import { BUILDER, ensureBuilder } from "./sbx.ts";
 import { timed } from "../timing.ts";
 
 export const BUILD_LIMIT_MS = 30 * 60_000;
 export const TEMPLATE = /^images\/tmpl_[A-Za-z0-9]+$/;
-// What a build makes its template from, and the size it has when none is asked for.
-export const BUILD_BASE = "claude";
+// The size a build's template has when none is asked for. Its base is the agent's (src/agents.ts).
 export const BUILD_CPUS = 2;
 export const BUILD_MEMORY_GB = 4;
 
 const reason = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
+// The agent a template was built for, from the name sbx gives a kit-set template: "<kit>-sbx-kit-set-<base>-<hash>-…"
+// (sbx --cloud template ls, 2026-12-04). Undefined when the name doesn't say, as for a template a move left.
+export function templateAgent(name: string | undefined): Agent | undefined {
+  const base = /-sbx-kit-set-([a-z0-9]+)-[0-9a-f]+-/.exec(name ?? "")?.[1];
+  return isAgent(base) ? base : undefined;
+}
 
 // The throwaway sandbox that builds the kits for `name`: valid whenever `name` is, and at most 39 characters.
 export function buildName(name: string): string {
@@ -24,7 +31,7 @@ export function buildName(name: string): string {
 export async function buildKitSet(
   deps: { runner: Runner; api: CloudApi },
   kits: string[],
-  opts: { name: string; cpus?: number; memoryGb?: number },
+  opts: { name: string; agent: Agent; cpus?: number; memoryGb?: number },
 ): Promise<KitSet> {
   const { runner, api } = deps;
   const build = buildName(opts.name);
@@ -40,7 +47,7 @@ export async function buildKitSet(
   const known = new Set(before.map(s => s.id));
   await timed("kits buildx builder", () => ensureBuilder(runner, "kits"));
   const argv = ["sbx", "--cloud", "create", "--name", build, "--cpus", String(opts.cpus ?? BUILD_CPUS), "--memory", `${opts.memoryGb ?? BUILD_MEMORY_GB}g`,
-    "--ttl", "30m", "--on-timeout", "delete", BUILD_BASE];
+    "--ttl", "30m", "--on-timeout", "delete", AGENT[opts.agent].base];
   for (const kit of kits) argv.push("--kit", kit);
   const command = argv.join(" ");
   const r = await timed("kits sbx cloud create", () => runner(argv, { env: { BUILDX_BUILDER: BUILDER }, input: "", timeoutMs: BUILD_LIMIT_MS }));

@@ -4,13 +4,16 @@ import { generateName, validateName } from "./names.ts";
 import { allowHost, hostName, isLaptop, LAPTOP, parseDuration } from "./units.ts";
 import { newlyBlocked } from "./netlog.ts";
 import { timed } from "./timing.ts";
-import type { Backend, BoxInfo, ClaudeSignIns, CreateSpec, ExecOptions, ExecResult, Network, NetworkEntry, KitSet, KitTemplates, Project, SweepResult, Where } from "./types.ts";
-import { LOGIN_CLOUD, OLD_CLAUDE_SECRET, SBX_CLAUDE_SECRET } from "./claude.ts";
+import type { Backend, BoxInfo, SignIns, CreateSpec, ExecOptions, ExecResult, Network, NetworkEntry, KitSet, KitTemplates, Project, SweepResult, Where } from "./types.ts";
+import { OLD_CLAUDE_SECRET } from "./claude.ts";
+import { AGENT, AGENTS, isAgent, loginCommand, type Agent } from "./agents.ts";
 
 export { WORKDIR };
 
 export interface GitIdentity { name?: string; email: string }
 export interface CreateOptions {
+  // The agent the sandbox runs: it picks the base, and is recorded on the sandbox. There is no default.
+  agent: Agent;
   where: Where; name?: string; base?: string; kits?: string[];
   size?: { cpus?: number; memoryGb?: number }; ttl?: string; onTimeout?: "stop" | "delete"; arch?: "arm64" | "amd64";
   repo?: string; ref?: string; upload?: string; secrets?: string[]; network?: Network; allow?: string[]; labels?: Record<string, string>;
@@ -79,14 +82,16 @@ export interface Deps {
   repoProject?: (repo: string, ref?: string, opts?: { fetch?: boolean }) => Promise<{ project: Project; kits: string[] } | undefined>;
   gitIdentity?: () => Promise<GitIdentity | undefined>;
   saveAllow?: (dir: string, hosts: string[]) => Promise<{ added: string[]; project: Project }>;
-  // Throws NoClaudeSignIn when an agent run on that side has no Claude sign-in it may use. See src/signin.ts.
-  claudeSignIn?: (where: Where, box: { name: string; id: string }) => Promise<void>;
+  // Throws NoSignIn when the agent on that side has no sign-in it may use. See src/signin.ts.
+  signIn?: (agent: Agent, where: Where, box: { name: string; id: string }) => Promise<void>;
+  // The agent a cloud template was built for, when it can tell. A create refuses a template built for the other agent.
+  templateAgent?: (template: string) => Promise<Agent | undefined>;
   // Moves a sandbox to the other side. makeDs9 turns the arrival's info into a Box.
   move?: (box: Box, opts: MoveOptions) => Promise<{ info: BoxInfo; report: MoveReport }>;
   layers?: Record<string, Layer>;
-  // Builds the kits into a cloud template with sbx. name: the sandbox the build is for; the build sandbox is named from it.
-  // cpus and memoryGb: the size the sandbox will have, since a template carries its size.
-  buildKits?: (kits: string[], opts: { name: string; cpus?: number; memoryGb?: number }) => Promise<KitSet>;
+  // Builds the kits into a cloud template with sbx, on the agent's base. name: the sandbox the build is for; the build
+  // sandbox is named from it. cpus and memoryGb: the size the sandbox will have, since a template carries its size.
+  buildKits?: (kits: string[], opts: { name: string; agent: Agent; cpus?: number; memoryGb?: number }) => Promise<KitSet>;
   // The template each kit set was built into. A cloud create with kits uses a recorded one with no build, and records
   // what it builds; a kit build records what it builds. Without it every cloud create with kits builds.
   kitTemplates?: KitTemplates;
@@ -94,7 +99,8 @@ export interface Deps {
 // What to build into a cloud template. name: the build sandbox is named from it; generated ("ds9-kits-xxxxx") when left out.
 // cpus and memoryGb: the size of the sandboxes the template is for, since a template carries its size.
 // signal: once it fires, the build is waited for (it removes its own sandbox), and the call rejects as an interrupt.
-export interface BuildOptions { kits?: string[]; layers?: string[]; name?: string; cpus?: number; memoryGb?: number; signal?: AbortSignal }
+// agent: the base the kits are built on. There is no default.
+export interface BuildOptions { agent: Agent; kits?: string[]; layers?: string[]; name?: string; cpus?: number; memoryGb?: number; signal?: AbortSignal }
 export interface Ds9 {
   create(options: CreateOptions): Promise<Box>;
   // Builds kits, then the chosen layers' kits, into a cloud template. Only an entry on a laptop with sbx can.
@@ -107,11 +113,11 @@ export interface Ds9 {
   sweep(opts?: { dryRun?: boolean }): Promise<SweepResult>;
   // The registered layers, for the sweep.
   layers: Record<string, Layer>;
-  // sbx's Claude sign-ins, the only ones DS9 uses (ds9 claude status). Only createDs9's entry has it.
-  claude?: ClaudeSignIns;
+  // sbx's sign-ins for each agent, the only ones DS9 uses (ds9 login status). Only createDs9's entry has it.
+  signIns?: SignIns;
 }
 
-export const NO_BUILDER = "the cloud can't build kits, and this entry has no sbx to build them. On a laptop with sbx, run ds9 kit build --push --kit <folder>, then pass the template it prints as --base";
+export const NO_BUILDER = "the cloud can't build kits, and this entry has no sbx to build them. On a laptop with sbx, run ds9 kit build --push --agent <agent> --kit <folder>, then pass the template it prints as --base";
 
 const REPO = /^[\w.-]+\/[\w.-]+$/;
 const reason = (e: unknown): string => (e instanceof Error ? e.message : String(e));
@@ -185,35 +191,39 @@ function step<T>(signal: AbortSignal | undefined, p: Promise<T>): Promise<T> {
   });
 }
 
-// The names a create may give a Claude sign-in by: sbx's, or its service.
-const CLAUDE_NAMES = new Set([SBX_CLAUDE_SECRET, "anthropic"]);
-
-// The secrets a cloud create attaches beyond the ones it was given. First sbx's own Claude sign-in, when the create
-// names no Claude sign-in: DS9's only way to sign Claude in (docs/spikes.md, "sbx's own Claude login"). An account
-// without it is a warning, since Claude can't run in the sandbox, and only a sandbox made after the sign-in gets it.
-// Then the chosen layers' secrets the account has. Each layer secret the account hasn't, or all when the list can't be
-// read, is a warning.
-async function cloudSecrets(backend: Backend, chosen: [string, Layer][], given: string[], warnings: string[]): Promise<string[]> {
+// The secrets a cloud create attaches beyond the ones it was given. First sbx's own sign-in for the sandbox's agent, when
+// the create names none for it: DS9's only way to sign the agent in (docs/spikes.md, "sbx's own Claude login", and
+// "Codex as a second agent", 3). Only the agent's own is attached. An account without it is a warning, since the agent
+// can't run in the sandbox, and only a sandbox made after the sign-in gets it. Then the chosen layers' secrets the
+// account has. Each layer secret the account hasn't, or all when the list can't be read, is a warning.
+async function cloudSecrets(backend: Backend, agent: Agent, chosen: [string, Layer][], given: string[], warnings: string[]): Promise<string[]> {
+  const { title, sbxSecret, service } = AGENT[agent];
   const wanted = chosen.flatMap(([, layer]) => layer.secrets ?? []);
-  const named = given.some(n => CLAUDE_NAMES.has(n));
+  const named = given.some(n => n === sbxSecret || n === service);
   if (backend.secretNames === undefined || (wanted.length === 0 && named)) return [];
   let names: string[];
   try { names = await timed("cloud secrets", () => backend.secretNames!()); } catch (e) {
     const failed = `couldn't list the Docker account's secrets (${reason(e)}), so`;
-    if (!named) warnings.push(`${failed} sbx's Claude sign-in (${SBX_CLAUDE_SECRET}) was not attached: Claude can't run in this sandbox. Make a new one once the list works`);
+    if (!named) warnings.push(`${failed} sbx's ${title} sign-in (${sbxSecret}) was not attached: ${title} can't run in this sandbox. Make a new one once the list works`);
     for (const w of wanted) warnings.push(`${failed} ${w.name} was not attached: ${w.missing}`);
     return [];
   }
-  const sbx = !named && names.includes(SBX_CLAUDE_SECRET);
-  const found = sbx ? [SBX_CLAUDE_SECRET] : [];
+  const sbx = !named && names.includes(sbxSecret);
+  const found = sbx ? [sbxSecret] : [];
   if (!named && !sbx) {
-    warnings.push(`the Docker cloud account has no Claude sign-in from sbx, so Claude can't run in this sandbox. Run ${LOGIN_CLOUD}, then make a new sandbox: a cloud sandbox gets sbx's sign-in when it is made`);
+    warnings.push(`the Docker cloud account has no ${title} sign-in from sbx, so ${title} can't run in this sandbox. Run ${loginCommand(agent, true)}, then make a new sandbox: a cloud sandbox gets sbx's sign-in when it is made`);
   }
   for (const w of wanted) {
     if (names.includes(w.name)) found.push(w.name);
     else warnings.push(w.missing);
   }
   return found;
+}
+
+// The agent a create or a build is for: refused when it is missing or isn't one DS9 knows.
+function checkedAgent(step: string, agent: unknown): Agent {
+  if (!isAgent(agent)) throw new Ds9Error(step, `give the sandbox's agent: ${AGENTS.join(" or ")}`);
+  return agent;
 }
 
 // A function, not an inline check, because TypeScript would otherwise keep an earlier check's answer.
@@ -282,7 +292,7 @@ export function makeDs9(deps: Deps): Ds9 {
     return backend;
   };
   const tools: BoxTools = {};
-  if (deps.claudeSignIn !== undefined) tools.claudeSignIn = deps.claudeSignIn;
+  if (deps.signIn !== undefined) tools.signIn = deps.signIn;
   if (deps.move !== undefined) {
     const move = deps.move;
     tools.move = async (b, opts) => { const { info, report } = await move(b, opts); return { box: box(info), report }; };
@@ -325,7 +335,14 @@ export function makeDs9(deps: Deps): Ds9 {
   async function make(options: CreateOptions, keep: boolean): Promise<Box> {
     const { where, signal } = options;
     if (aborted(signal)) throw notMade();
+    const agent = checkedAgent("create", options.agent);
     const backend = side(where, "create");
+    // The agent picks the base: a base without a "/" is a kit of sbx's, which must be the agent's. A template, an image
+    // or a kit reference goes as given.
+    const ownBase = AGENT[agent].base;
+    if (options.base !== undefined && !options.base.includes("/") && !options.base.startsWith(".") && options.base !== ownBase) {
+      throw new Ds9Error("create", `--agent picks the base: ${agent} runs on sbx's ${ownBase} kit, so leave --base out, or give a template or a kit reference`);
+    }
     if (options.repo !== undefined && options.upload !== undefined) {
       throw new Ds9Error("create", "give either a repo to clone or a folder to upload, not both");
     }
@@ -384,16 +401,25 @@ export function makeDs9(deps: Deps): Ds9 {
       const cloudKits = where === "cloud" && kits.length > 0;
       // DS9's old Claude sign-in is no longer attached: an agent run would refuse a sandbox that has it.
       if (where === "cloud" && (options.secrets ?? []).includes(OLD_CLAUDE_SECRET)) {
-        throw new Ds9Error("create", `${OLD_CLAUDE_SECRET} is the Claude sign-in an older DS9 stored, and DS9 no longer uses it: leave it out, and sbx's sign-in (${SBX_CLAUDE_SECRET}) is attached. To remove it from the account: sbx --cloud secret rm ${OLD_CLAUDE_SECRET}`);
+        throw new Ds9Error("create", `${OLD_CLAUDE_SECRET} is the Claude sign-in an older DS9 stored, and DS9 no longer uses it: leave it out, and sbx's sign-in (${AGENT[agent].sbxSecret}) is attached. To remove it from the account: sbx --cloud secret rm ${OLD_CLAUDE_SECRET}`);
       }
       if (cloudKits) {
         if (options.base !== undefined) {
-          throw new Ds9Error("create", "in the cloud, kits are built on Docker's claude agent, so --base can't be given with kits or a layer that brings them");
+          throw new Ds9Error("create", `in the cloud, kits are built on Docker's ${agent} agent, so --base can't be given with kits or a layer that brings them`);
         }
         if (options.arch === "amd64") {
           throw new Ds9Error("create", "kits are built on this laptop, which makes arm64 templates, so --arch amd64 can't be given with kits in the cloud");
         }
         if (deps.buildKits === undefined) throw new Ds9Error("create", NO_BUILDER);
+      }
+      // A template built for the other agent has the other agent's CLI and none of this one's. One DS9 can't tell is let go.
+      if (where === "cloud" && options.base?.startsWith("images/") === true && deps.templateAgent !== undefined) {
+        const base = options.base;
+        const lookUp = deps.templateAgent;
+        const builtFor = await step(signal, timed("template agent", () => lookUp(base).catch(() => undefined)));
+        if (builtFor !== undefined && builtFor !== agent) {
+          throw new Ds9Error("create", `${base} was built for ${builtFor}, and this sandbox runs ${agent}. Build a template for ${agent}: ds9 kit build --push --agent ${agent} --kit <folder>`);
+        }
       }
       if (network === "restricted" && options.repo !== undefined && !allow.includes("github.com:443")) allow.push("github.com:443");
       // A kit's rules don't reach a sandbox the API makes, so the layers' hosts go in its policy.
@@ -454,18 +480,18 @@ export function makeDs9(deps: Deps): Ds9 {
       const record = cloudKits ? deps.kitTemplates : undefined;
       const buildTemplate = async (): Promise<string> => {
         let built: KitSet;
-        try { built = await timed("kit template", () => deps.buildKits!(kits, { name, ...size })); } catch (e) {
+        try { built = await timed("kit template", () => deps.buildKits!(kits, { name, agent, ...size })); } catch (e) {
           if (aborted(signal) && e instanceof Ds9Error && e.leftBehind.length > 0) throw notMade(e.leftBehind);
           throw e;
         }
         if (aborted(signal)) throw notMade(built.warnings);
         warnings.push(...built.warnings);
-        if (record !== undefined) warnings.push(...await noted(() => record.save(kits, size, built.template)));
+        if (record !== undefined) warnings.push(...await noted(() => record.save(agent, kits, size, built.template)));
         return built.template;
       };
       // A template from the record is used with no build. If the cloud says it is gone, it is built again below.
       let template: string | undefined;
-      if (record !== undefined) template = await step(signal, timed("template record", () => record.find(kits, size).catch(() => undefined)));
+      if (record !== undefined) template = await step(signal, timed("template record", () => record.find(agent, kits, size).catch(() => undefined)));
       const recorded = template !== undefined;
       if (cloudKits && template === undefined) template = await buildTemplate();
 
@@ -480,10 +506,10 @@ export function makeDs9(deps: Deps): Ds9 {
       }
 
       const given = options.secrets ?? [];
-      const secrets = once([...given, ...(where === "cloud" ? await step(signal, cloudSecrets(backend, chosen, given, warnings)) : [])]);
+      const secrets = once([...given, ...(where === "cloud" ? await step(signal, cloudSecrets(backend, agent, chosen, given, warnings)) : [])]);
       const local = where === "local";
       const spec: CreateSpec = {
-        name, base: template ?? options.base ?? "claude", kits: template === undefined ? kits : [],
+        name, agent, base: template ?? options.base ?? ownBase, kits: template === undefined ? kits : [],
         cpus: options.size?.cpus ?? (local ? 4 : 2), memoryGb: options.size?.memoryGb ?? (local ? 8 : 4),
         ttlMs: parseDuration(options.ttl ?? "8h"), onTimeout: options.onTimeout ?? "stop", arch: options.arch ?? "arm64",
         secrets, network, allow, labels: options.labels ?? {},
@@ -497,7 +523,7 @@ export function makeDs9(deps: Deps): Ds9 {
         if (!recorded || !isTemplateGone(e) || aborted(signal)) { createFailed = true; throw e; }
         // The recorded template is gone, and the refused create made nothing: forget it, build it again, and try once more.
         made = undefined;
-        warnings.push(...await noted(() => record!.forget(kits, size)));
+        warnings.push(...await noted(() => record!.forget(agent, kits, size)));
         if (aborted(signal)) throw notMade();
         warnings.push(`the recorded template ${spec.base} is gone from the cloud, so the kits were built again`);
         const again: CreateSpec = { ...spec, base: await buildTemplate() };
@@ -760,6 +786,7 @@ export function makeDs9(deps: Deps): Ds9 {
 
   // Kits, then the chosen layers' kits, in make's order, built into a cloud template.
   async function buildKits(options: BuildOptions): Promise<{ template: string; kits: string[]; warnings: string[] }> {
+    const agent = checkedAgent("kits", options.agent);
     side("cloud", "kits");
     const kits = once([...(options.kits ?? []), ...chooseLayers(layers, options.layers ?? [], "kits").flatMap(([, layer]) => layer.kits ?? [])]);
     if (kits.length === 0) throw new Ds9Error("kits", "give kits to build: --kit, --tailnet or --t3");
@@ -770,14 +797,14 @@ export function makeDs9(deps: Deps): Ds9 {
     if (aborted(signal)) throw notMade();
     // Not raced against the signal, as in create: the build must remove its own sandbox, and what it leaves behind is said.
     let built: KitSet;
-    try { built = await deps.buildKits(kits, { name, ...buildSize(options) }); } catch (e) {
+    try { built = await deps.buildKits(kits, { name, agent, ...buildSize(options) }); } catch (e) {
       if (aborted(signal)) throw notMade(e instanceof Ds9Error ? e.leftBehind : []);
       throw e;
     }
     if (aborted(signal)) throw notMade(built.warnings);
     const warnings = [...built.warnings];
     const record = deps.kitTemplates;
-    if (record !== undefined) warnings.push(...await noted(() => record.save(kits, buildSize(options), built.template)));
+    if (record !== undefined) warnings.push(...await noted(() => record.save(agent, kits, buildSize(options), built.template)));
     return { template: built.template, kits, warnings };
   }
 

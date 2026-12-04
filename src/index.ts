@@ -9,14 +9,14 @@ import { findProject, saveAllow } from "./project.ts";
 import { snapshot } from "./snapshot.ts";
 import { makeSweeper } from "./local/sweep.ts";
 import { repoProject } from "./local/repokits.ts";
-import { buildKitSet } from "./local/kitset.ts";
+import { buildKitSet, templateAgent } from "./local/kitset.ts";
 import { kitTemplates } from "./local/kitrecord.ts";
 import { TailscaleApi, type TailscaleCredentials } from "./tailnet/api.ts";
 import { tailnetLayer } from "./tailnet/layer.ts";
 import { t3Layer } from "./t3/layer.ts";
 import { T3 } from "./t3/t3.ts";
 import { Ds9Error } from "./errors.ts";
-import { claudeSignIns, signInCheck } from "./signin.ts";
+import { signIns, signInCheck } from "./signin.ts";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -25,8 +25,8 @@ export interface Ds9Options {
   docker?: { username: string; token: string }; runner?: Runner; cloudApi?: CloudApi;
   // The tailnet layer. The credentials are read only when a layer needs them.
   tailnet?: { credentials: () => Promise<TailscaleCredentials | undefined>; fetch?: typeof fetch };
-  // The T3 layer, with the path of the laptop's T3 CLI. It needs the tailnet layer. Its threads sign in to Claude with
-  // sbx's sign-in, as agent runs do (see src/signin.ts).
+  // The T3 layer, with the path of the laptop's T3 CLI. It needs the tailnet layer. Its threads sign in with sbx's
+  // sign-in, as agent runs do (see src/signin.ts).
   t3?: { cli: string };
   // More layers, added after the built-in ones in this order.
   layers?: Record<string, Layer>;
@@ -97,7 +97,8 @@ export function createDs9(options: Ds9Options = {}): Ds9 {
     project: findProject,
     saveAllow,
     gitIdentity: () => machineGitIdentity(runner),
-    claudeSignIn: (where, box) => signInCheck(signIn, where, box),
+    signIn: (agent, where, box) => signInCheck(signIn, agent, where, box),
+    ...(api?.templateName === undefined ? {} : { templateAgent: async (template: string) => templateAgent(await api.templateName!(template)) }),
     kitPath: (dir, entry) => resolve(dir, entry),
     repoProject: (repo, ref, opts) => repoProject({ runner, home }, repo, ref, opts),
     snapshot: dir => snapshot(dir, runner),
@@ -107,13 +108,14 @@ export function createDs9(options: Ds9Options = {}): Ds9 {
     // A template belongs to one Docker account, so the record is kept only when the account is known.
     ...(api === undefined || options.docker === undefined ? {} : { kitTemplates: kitTemplates({ home, account: options.docker.username }) }),
   });
-  return { ...ds9, sweep: makeSweeper({ ds9, runner, home, closeTailnet: (names, o) => local.closeTailnet(names, o) }), claude: claudeSignIns(signIn) };
+  return { ...ds9, sweep: makeSweeper({ ds9, runner, home, closeTailnet: (names, o) => local.closeTailnet(names, o) }), signIns: signIns(signIn) };
 }
 
-export { Ds9Error, NoClaudeSignIn } from "./errors.ts";
+export { Ds9Error, NoSignIn } from "./errors.ts";
+export { AGENTS, AGENT, agentOf, isAgent, type Agent } from "./agents.ts";
 export type { Ds9, CreateOptions, RunOptions, RunOutcome, GitIdentity, Layer } from "./core.ts";
 export type { Box, BoxTools, MoveOptions, MoveReport, RemoveReport } from "./box.ts";
-export type { ClaudeSignIns, SignInStatus } from "./signin.ts";
+export type { SignIns, SignInStatus, AgentSignIns } from "./signin.ts";
 export type { AgentRun, AgentOptions, AgentStatus, AgentMessage } from "./agent.ts";
 export type { Proc, ProcState, ProcInfo, OutputPage, Signal, StartOptions } from "./runs.ts";
 export type { BoxInfo, SweepAction, SweepResult, ExecOptions, ExecResult, NetworkEntry, NetworkLog, Network, Where, Project } from "./types.ts";

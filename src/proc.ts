@@ -4,18 +4,19 @@ import { Ds9Error } from "./errors.ts";
 // `doneWhen`: the command has said all it has to once its stdout so far passes. It then gets DONE_GRACE_MS to exit by
 // itself, and its own exit code counts if it does. If it doesn't, it is taken as done with code 0, and stopped: for a
 // command that answers, then stays up waiting on something else. Such a command's exit code is never seen.
-// `terminal`: the command gets this process's stdin, stdout and stderr, for a command the user works in (ds9 claude
+// `terminal`: the command gets this process's stdin, stdout and stderr, for a command the user works in (ds9
 // login). Nothing is captured: stdout and stderr come back empty, and `input` and `doneWhen` don't apply.
 export interface ProcOptions { input?: string | Uint8Array; cwd?: string; env?: Record<string, string>; timeoutMs?: number; doneWhen?: (stdout: string) => boolean; terminal?: boolean }
 export interface RunResult { code: number; stdout: string; stderr: string }
 export type Runner = (argv: string[], opts?: ProcOptions) => Promise<RunResult>;
 
-// DS9's only Claude sign-ins are sbx's (src/signin.ts). A Claude token in DS9's own environment is never passed on: no
-// command DS9 runs gets one, from DS9's environment or from the env it is given.
-const NEVER_PASSED = "CLAUDE_CODE_OAUTH_TOKEN";
+// DS9's only agent sign-ins are sbx's (src/signin.ts). A Claude token or an OpenAI key in DS9's own environment is never
+// passed on: no command DS9 runs gets one, from DS9's environment or from the env it is given. sbx would otherwise fall
+// back to a host OPENAI_API_KEY for Codex.
+const NEVER_PASSED = ["CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY"];
 function childEnv(extra?: Record<string, string>): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env, ...extra };
-  delete env[NEVER_PASSED];
+  for (const name of NEVER_PASSED) delete env[name];
   return env;
 }
 

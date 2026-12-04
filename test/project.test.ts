@@ -79,7 +79,7 @@ test("a ./ kit resolves against the folder that holds the project file", async (
   await projectFile(dir, '{"kits":["./.ds9/kit"]}');
   const local = new FakeBackend("local");
   const ds9 = makeDs9({ local, project: findProject, kitPath: (d, e) => resolve(d, e), snapshot: async () => new Uint8Array() });
-  await ds9.create({ where: "local", name: "ds9-a", upload: join(dir, "packages/a") });
+  await ds9.create({ agent: "claude", where: "local", name: "ds9-a", upload: join(dir, "packages/a") });
   const spec = local.calls.find(c => c[0] === "create")![1] as CreateSpec;
   assert.deepEqual(spec.kits, [join(dir, ".ds9/kit")]);
 });

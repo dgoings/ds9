@@ -26,17 +26,17 @@ const lines = (text: string): string[] => text.split("\n").filter(l => l !== "")
 
 test("a create writes no timing without DS9_TIMING", async t => {
   const ds9 = makeDs9({ local: new FakeBackend("local") });
-  assert.equal(await stderrOf(t, undefined, () => ds9.create({ where: "local", name: "ds9-a" })), "");
+  assert.equal(await stderrOf(t, undefined, () => ds9.create({ agent: "claude", where: "local", name: "ds9-a" })), "");
 });
 
 test("a create writes no timing when DS9_TIMING is not 1", async t => {
   const ds9 = makeDs9({ local: new FakeBackend("local") });
-  assert.equal(await stderrOf(t, "0", () => ds9.create({ where: "local", name: "ds9-a" })), "");
+  assert.equal(await stderrOf(t, "0", () => ds9.create({ agent: "claude", where: "local", name: "ds9-a" })), "");
 });
 
 test("with DS9_TIMING=1 a create writes one line per step, the whole create last", async t => {
   const ds9 = makeDs9({ local: new FakeBackend("local"), layers: { extra: { created: async () => [] } } });
-  const text = await stderrOf(t, "1", () => ds9.create({ where: "local", name: "ds9-a", layers: ["extra"], git: { email: "a@b.c" } }));
+  const text = await stderrOf(t, "1", () => ds9.create({ agent: "claude", where: "local", name: "ds9-a", layers: ["extra"], git: { email: "a@b.c" } }));
   const got = lines(text);
   for (const l of got) assert.match(l, /^ds9 timing: .+ \d+ms$/);
   assert.deepEqual(got.map(l => l.replace(/^ds9 timing: /, "").replace(/ \d+ms$/, "")),

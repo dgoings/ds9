@@ -2,6 +2,7 @@
 // linked environment, so this is the way in from a plain terminal. A T3 thread on the laptop uses delegate_task instead.
 import type { Box } from "./box.ts";
 import { Ds9Error } from "./errors.ts";
+import { agentOf } from "./agents.ts";
 
 // The project create --t3 adds: the checkout. A sandbox without one has no project, and T3 refuses the start.
 export const THREAD_PROJECT = "/home/agent/workspace";
@@ -46,7 +47,7 @@ async function t3(box: Box, sub: string, argv: string[], after?: string): Promis
     if (after === undefined) throw e;
     throw new Ds9Error("thread", `${(e instanceof Error ? e.message : String(e)).replace(/[.\s]+$/, "")}. ${after}`, { cause: e });
   }
-  if (r.exitCode === 127) throw new Ds9Error("thread", `${name} has no T3 server. Make one with ds9 create --t3`);
+  if (r.exitCode === 127) throw new Ds9Error("thread", `${name} has no T3 server. Make one with ds9 create --agent ${agentOf(box.info) ?? "<agent>"} --t3`);
   let data: Row | undefined;
   try { data = object(JSON.parse(r.stdout)); } catch { /* not JSON */ }
   if (data === undefined || r.exitCode !== 0 && data["threadId"] === undefined && data["thread"] === undefined) {

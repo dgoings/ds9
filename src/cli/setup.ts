@@ -11,7 +11,8 @@ import { hasItem, itemAccount, storable, storeItem } from "../keychain.ts";
 import { T3, t3Cli } from "../t3/t3.ts";
 import { TAILSCALE_ITEMS } from "../tailnet/credentials.ts";
 import { DOCKER_ITEMS } from "./credentials.ts";
-import { claudeLogin, loginFix, place as side, sbxHasClaude } from "./login.ts";
+import { agentLogin, place as side, sbxHas } from "./login.ts";
+import { loginCommand } from "../agents.ts";
 import { OLD_CLAUDE_SECRET } from "../claude.ts";
 import { POLICY_INIT, POLICY_WHY, policyUnset } from "../local/sbx.ts";
 
@@ -22,7 +23,7 @@ export interface Prompter {
   secret(question: string): Promise<string | undefined>;
   // Ends the session: the terminal goes back to how it was. Setup calls it once, at the end.
   close?(): void;
-  // Gives the terminal back until the next question, for a program the user works in (ds9 claude login's sign-in).
+  // Gives the terminal back until the next question, for a program the user works in (ds9 login's sign-in).
   pause?(): void;
 }
 
@@ -148,7 +149,7 @@ async function steps(deps: SetupDeps, opts: SetupOptions): Promise<SetupReport> 
     if (step.id === "macos" && found.state === "missing") break;
   }
   const ok = reports.every(r => r.state !== "missing");
-  next ??= opts.t3 ? "ds9 create --t3 --repo <owner/name>" : opts.tailnet ? "ds9 create --tailnet" : "ds9 run -- uname -a";
+  next ??= opts.t3 ? "ds9 create --agent claude --t3 --repo <owner/name>" : opts.tailnet ? "ds9 create --agent claude --tailnet" : "ds9 run --agent claude -- uname -a";
   say("\n" + summary(reports, ok, next));
   return { ok, steps: reports, next };
 }
@@ -382,13 +383,13 @@ function plan(deps: SetupDeps, opts: SetupOptions, interactive: boolean): Step[]
       },
     },
     {
-      // sbx's own Claude sign-ins, which ds9 claude login makes, and the only ones DS9 uses. An older DS9 used a Claude
+      // sbx's own Claude sign-ins, which ds9 login claude makes, and the only ones DS9 uses. An older DS9 used a Claude
       // token; what is left of it is named, with the command to remove it, and never removed.
       id: "claude-signin", title: "Claude sign-in",
       check: async () => {
         if (!sbxThere) return { state: "missing", detail: "sbx isn't installed", fix: `Install sbx first: ${SBX_INSTALL}`, next: SBX_INSTALL, wait: false };
         const sides = await Promise.all([false, true].map(async cloud => {
-          try { return { cloud, has: await sbxHasClaude(runner, cloud) }; } catch { return { cloud, has: undefined }; }
+          try { return { cloud, has: await sbxHas(runner, "claude", cloud) }; } catch { return { cloud, has: undefined }; }
         }));
         const lacking = sides.filter(x => x.has !== true).map(x => x.cloud);
         if (lacking.length === 0) {
@@ -401,11 +402,11 @@ function plan(deps: SetupDeps, opts: SetupOptions, interactive: boolean): Step[]
         // A side can be signed in now once sbx is signed in, and the cloud once the Docker token is in.
         const blocked = (cloud: boolean): string | undefined => !sbxIn ? "Sign sbx in first: sbx login"
           : cloud && !dockerOk ? "Cloud sandboxes need the Docker token first (the step above)" : undefined;
-        const lines = lacking.map(cloud => blocked(cloud) === undefined ? loginFix(cloud) : `${loginFix(cloud)}  (${blocked(cloud)})`);
+        const lines = lacking.map(cloud => blocked(cloud) === undefined ? loginCommand("claude", cloud) : `${loginCommand("claude", cloud)}  (${blocked(cloud)})`);
         const ready = lacking.filter(cloud => blocked(cloud) === undefined);
         const old = await leftovers();
         return {
-          state: "missing", detail, next: loginFix(lacking[0]!),
+          state: "missing", detail, next: loginCommand("claude", lacking[0]!),
           fix: `To sign in ${lacking.map(side).join(" and ")}, run:\n${lines.join("\n")}${old.map(l => `\n${l}`).join("")}`,
           ...(interactive && ready.length > 0 ? {
             act: async () => {
@@ -493,7 +494,7 @@ function plan(deps: SetupDeps, opts: SetupOptions, interactive: boolean): Step[]
         id: "t3-labs", title: "T3 linked environments",
         check: async () => ({
           state: "note", detail: "DS9 can't check this setting",
-          fix: "In the T3 Code app, turn on Settings, Labs, Linked environments.\nT3 threads in cloud sandboxes use sbx's cloud Claude sign-in: ds9 claude login --cloud.",
+          fix: "In the T3 Code app, turn on Settings, Labs, Linked environments.\nT3 threads in cloud sandboxes use sbx's cloud Claude sign-in: ds9 login claude --cloud.",
         }),
       },
     );
@@ -504,17 +505,17 @@ function plan(deps: SetupDeps, opts: SetupOptions, interactive: boolean): Step[]
 const place = side;
 const setGithub = (cloud: boolean): string[] => ["sbx", ...(cloud ? ["--cloud"] : []), "secret", "set", "github"];
 
-// ds9 claude login's sign-in, for one side, with what it found said in setup's indented lines.
+// ds9 login claude's sign-in, for one side, with what it found said in setup's indented lines.
 async function signIn(deps: SetupDeps, cloud: boolean): Promise<"interrupted" | undefined> {
   const say = (text: string): void => deps.out(indent(text.replace(/\n$/, "")));
   let r;
-  try { r = await claudeLogin({ runner: deps.runner, out: say, terminal: true }, cloud); } catch (e) {
+  try { r = await agentLogin({ runner: deps.runner, out: say, terminal: true }, "claude", cloud); } catch (e) {
     say(e instanceof Error ? e.message : String(e));
     return;
   }
   if (r.state === "signed-in" || r.state === "already") say(`sbx has a Claude sign-in ${side(cloud)} now.`);
   else if (r.state === "not-signed-in") {
-    say(`sbx has no Claude sign-in ${side(cloud)} (${r.interrupted ? "interrupted" : r.why}). To try again later: ${loginFix(cloud)}`);
+    say(`sbx has no Claude sign-in ${side(cloud)} (${r.interrupted ? "interrupted" : r.why}). To try again later: ${loginCommand("claude", cloud)}`);
     if (r.interrupted) return "interrupted";
   }
   return undefined;

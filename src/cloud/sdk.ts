@@ -65,23 +65,28 @@ export function launchOptions(input: CloudCreate): KitLaunchOptions {
 
 type KitInput = NonNullable<ClientCreateOptions["kits"]>[number];
 
-// Docker's bundled claude kit, exactly as kits.launch("claude") sends it. The SDK keeps the kit's bytes private
-// and launch refuses an image, so this calls launch once against a stand-in client that hands back its input.
-let claude: KitInput | undefined;
-export function claudeKit(): KitInput {
-  claude ??= (ClientKits.prototype.launch.call({ client: { create: (x: unknown) => x } } as never, "claude", {}) as unknown as { kits: KitInput[] }).kits[0]!;
-  return claude;
+// One of Docker's bundled kits ("claude", "codex"), exactly as kits.launch(name) sends it. The SDK keeps the kit's
+// bytes private and launch refuses an image, so this calls launch once against a stand-in client that hands back its input.
+const bundled = new Map<string, KitInput>();
+export function bundledKit(name: string): KitInput {
+  let kit = bundled.get(name);
+  if (kit === undefined) {
+    kit = (ClientKits.prototype.launch.call({ client: { create: (x: unknown) => x } } as never, name, {}) as unknown as { kits: KitInput[] }).kits[0]!;
+    bundled.set(name, kit);
+  }
+  return kit;
 }
+export const claudeKit = (): KitInput => bundledKit("claude");
 
 // A create from an image or an imageRef; a kit goes through kits.launch instead.
-// A cloud template ("images/tmpl_…") gets the claude kit inline, since an image alone has no kit applied and no
-// Claude credential handling (docs/spikes.md, S3). It gets no size either: the API refuses cpus with a template,
-// which carries its own shape (plan 2026-12-02-ds9-cloud-kits, Task 1 L4).
+// A cloud template ("images/tmpl_…") gets the agent's bundled kit inline (withKit, else claude's), since an image alone
+// has no kit applied and no credential handling for the agent (docs/spikes.md, S3). It gets no size either: the API
+// refuses cpus with a template, which carries its own shape (plan 2026-12-02-ds9-cloud-kits, Task 1 L4).
 export function createInput(input: CloudCreate): ClientCreateOptions {
   const opts = launchOptions(input);
   if (input.image !== undefined) {
     const { resources: _resources, ...rest } = opts;
-    return { ...rest, image: input.image, kits: [claudeKit()] };
+    return { ...rest, image: input.image, kits: [bundledKit(input.withKit ?? "claude")] };
   }
   return { ...opts, ...(input.imageRef === undefined ? {} : { imageRef: input.imageRef }) };
 }
@@ -239,6 +244,8 @@ export function sdkApiOn(client: Sandboxes): CloudApi {
       for await (const s of client.allSandboxes({ query: { pageSize: 50 } })) {
         const row: CloudSandbox = { id: s.name, displayName: s.displayName ?? "", status: String(s.core?.status ?? "") };
         if (s.core?.createdAt) row.createdAt = isoTime(s.core.createdAt);
+        const labels = s.core?.labels;
+        if (labels !== undefined && labels !== null && Object.keys(labels).length > 0) row.labels = { ...labels };
         if (s.effectiveFeatures?.timeouts?.expiresAt) row.expiresAt = isoTime(s.effectiveFeatures.timeouts.expiresAt);
         out.push(row);
       }
@@ -355,6 +362,12 @@ export function sdkApiOn(client: Sandboxes): CloudApi {
 
     forget(id) {
       drop(id);
+    },
+
+    async templateName(template) {
+      const image = await client.images.get(template);
+      const name = (image as { displayName?: unknown }).displayName;
+      return typeof name === "string" && name !== "" ? name : undefined;
     },
 
     async sandboxPolicy(id) {

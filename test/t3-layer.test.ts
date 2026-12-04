@@ -829,7 +829,7 @@ test("the T3 layer names its kits' hosts", () => {
 // ---- the Claude sign-in of T3 threads: sbx's, as for agent runs (src/signin.ts). The T3 server holds no token, and DS9
 // never gives it one or restarts it for one. On the laptop a create, start or move warns when sbx has no sign-in.
 
-const NO_LAPTOP = "T3 threads in ds9-a can't sign in to Claude: no Claude sign-in: sbx has none on this laptop. Run: ds9 claude login";
+const NO_LAPTOP = "T3 threads in ds9-a can't sign in to Claude: no Claude sign-in: sbx has none on this laptop. Run: ds9 login claude";
 const noTokenAnywhere = (runner: FakeRunner) => {
   const all = JSON.stringify([backend.calls, starts, runner.calls]);
   assert.equal(/CLAUDE_CODE_OAUTH_TOKEN|sk-ant-/.test(all), false, all);

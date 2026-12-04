@@ -32,14 +32,14 @@ const stillThere = interrupted("interrupted: ds9-a is still there", ["ds9-a"]);
 
 test("create aborted before it is called makes nothing", async () => {
   ctl.abort();
-  await assert.rejects(ds9.create({ where: "local", name: "ds9-a", signal: ctl.signal }), interrupted("interrupted before a sandbox was made", []));
-  await assert.rejects(ds9.run({ where: "local", name: "ds9-a", command: ["npm", "test"], signal: ctl.signal }), interrupted("interrupted before a sandbox was made", []));
+  await assert.rejects(ds9.create({ agent: "claude", where: "local", name: "ds9-a", signal: ctl.signal }), interrupted("interrupted before a sandbox was made", []));
+  await assert.rejects(ds9.run({ agent: "claude", where: "local", name: "ds9-a", command: ["npm", "test"], signal: ctl.signal }), interrupted("interrupted before a sandbox was made", []));
   assert.deepEqual(local.calls, []);
 });
 
 test("create aborted while the backend's create is in flight waits for it, then removes once", async () => {
   const h = local.hold("create");
-  const p = ds9.create({ where: "local", name: "ds9-a", signal: ctl.signal });
+  const p = ds9.create({ agent: "claude", where: "local", name: "ds9-a", signal: ctl.signal });
   await h.reached;
   ctl.abort();
   await tick();
@@ -56,7 +56,7 @@ const box = (name: string) => ({ name, where: "local" as const, id: name, status
 
 test("a backend create that rejects after the abort, with no sandbox listed, made nothing and removes nothing", async () => {
   const h = local.hold("create");
-  const p = ds9.create({ where: "local", name: "ds9-a", signal: ctl.signal });
+  const p = ds9.create({ agent: "claude", where: "local", name: "ds9-a", signal: ctl.signal });
   await h.reached;
   ctl.abort();
   h.release(new Error("sbx create exited 130"));
@@ -66,7 +66,7 @@ test("a backend create that rejects after the abort, with no sandbox listed, mad
 
 test("the same with keep: made nothing, and nothing is named", async () => {
   const h = local.hold("create");
-  const p = ds9.run({ where: "local", name: "ds9-a", command: ["npm", "test"], keep: true, signal: ctl.signal });
+  const p = ds9.run({ agent: "claude", where: "local", name: "ds9-a", command: ["npm", "test"], keep: true, signal: ctl.signal });
   await h.reached;
   ctl.abort();
   h.release(new Error("sbx create exited 130"));
@@ -76,7 +76,7 @@ test("the same with keep: made nothing, and nothing is named", async () => {
 
 test("a given name whose create rejects after the abort, while a sandbox of that name is listed, is not removed", async () => {
   const h = local.hold("create");
-  const p = ds9.create({ where: "local", name: "ds9-a", signal: ctl.signal });
+  const p = ds9.create({ agent: "claude", where: "local", name: "ds9-a", signal: ctl.signal });
   await h.reached;
   local.boxes.push(box("ds9-a"));   // another call made it
   ctl.abort();
@@ -88,7 +88,7 @@ test("a given name whose create rejects after the abort, while a sandbox of that
 
 test("a generated name whose create rejects after the abort, while that name is listed, is removed", async () => {
   const h = local.hold("create");
-  const p = ds9.create({ where: "local", signal: ctl.signal });
+  const p = ds9.create({ agent: "claude", where: "local", signal: ctl.signal });
   await h.reached;
   const name = createdName();
   local.boxes.push(box(name));   // half made by this call
@@ -100,7 +100,7 @@ test("a generated name whose create rejects after the abort, while that name is 
 
 test("a given name whose create rejects after the abort, when the list can't be read, is not removed", async () => {
   const h = local.hold("create");
-  const p = ds9.create({ where: "local", name: "ds9-a", signal: ctl.signal });
+  const p = ds9.create({ agent: "claude", where: "local", name: "ds9-a", signal: ctl.signal });
   await h.reached;
   local.fail.list = new Error("sbx ls failed");
   ctl.abort();
@@ -112,7 +112,7 @@ test("a given name whose create rejects after the abort, when the list can't be 
 
 test("a generated name whose create rejects after the abort, when the list can't be read, is still removed", async () => {
   const h = local.hold("create");
-  const p = ds9.create({ where: "local", signal: ctl.signal });
+  const p = ds9.create({ agent: "claude", where: "local", signal: ctl.signal });
   await h.reached;
   const name = createdName();
   local.fail.list = new Error("sbx ls failed");
@@ -124,7 +124,7 @@ test("a generated name whose create rejects after the abort, when the list can't
 
 test("create aborted during the clone removes at once, without waiting for the clone", async () => {
   const h = local.hold("exec", isClone);
-  const p = ds9.create({ where: "local", name: "ds9-a", repo: "a/b", signal: ctl.signal });
+  const p = ds9.create({ agent: "claude", where: "local", name: "ds9-a", repo: "a/b", signal: ctl.signal });
   await h.reached;
   ctl.abort();
   await assert.rejects(p, removed);   // the clone is still held here
@@ -137,7 +137,7 @@ test("create aborted during the clone removes at once, without waiting for the c
 test("a clone that fails at the same moment as the abort is an interrupt, and the sandbox is removed once", async () => {
   local.execAnswers = [ok, { exitCode: 130, stdout: "", stderr: "killed" }];
   const h = local.hold("exec", isClone);
-  const p = ds9.create({ where: "local", name: "ds9-a", repo: "a/b", signal: ctl.signal });
+  const p = ds9.create({ agent: "claude", where: "local", name: "ds9-a", repo: "a/b", signal: ctl.signal });
   await h.reached;
   h.release();
   ctl.abort();
@@ -148,7 +148,7 @@ test("a clone that fails at the same moment as the abort is an interrupt, and th
 
 test("run aborted while the command runs removes the sandbox, even when the command then resolves", async () => {
   const h = local.hold("exec", isCommand);
-  const p = ds9.run({ where: "local", name: "ds9-a", command: ["npm", "test"], signal: ctl.signal });
+  const p = ds9.run({ agent: "claude", where: "local", name: "ds9-a", command: ["npm", "test"], signal: ctl.signal });
   await h.reached;
   ctl.abort();
   h.release();
@@ -158,7 +158,7 @@ test("run aborted while the command runs removes the sandbox, even when the comm
 
 test("run whose command resolves at the moment of the abort is still interrupted", async () => {
   const h = local.hold("exec", isCommand);
-  const p = ds9.run({ where: "local", name: "ds9-a", command: ["npm", "test"], signal: ctl.signal });
+  const p = ds9.run({ agent: "claude", where: "local", name: "ds9-a", command: ["npm", "test"], signal: ctl.signal });
   await h.reached;
   h.release();
   ctl.abort();
@@ -168,7 +168,7 @@ test("run whose command resolves at the moment of the abort is still interrupted
 
 test("run aborted after the command, while the sandbox is being removed, rejects and removes once", async () => {
   const h = local.hold("remove");
-  const p = ds9.run({ where: "local", name: "ds9-a", command: ["npm", "test"], signal: ctl.signal });
+  const p = ds9.run({ agent: "claude", where: "local", name: "ds9-a", command: ["npm", "test"], signal: ctl.signal });
   await h.reached;
   ctl.abort();
   h.release();
@@ -178,7 +178,7 @@ test("run aborted after the command, while the sandbox is being removed, rejects
 
 test("run with keep aborted removes nothing and names the sandbox", async () => {
   const h = local.hold("exec", isCommand);
-  const p = ds9.run({ where: "local", name: "ds9-a", command: ["npm", "test"], keep: true, signal: ctl.signal });
+  const p = ds9.run({ agent: "claude", where: "local", name: "ds9-a", command: ["npm", "test"], keep: true, signal: ctl.signal });
   await h.reached;
   ctl.abort();
   await assert.rejects(p, stillThere);
@@ -189,7 +189,7 @@ test("run with keep aborted removes nothing and names the sandbox", async () => 
 test("an interrupted run whose removal fails names the sandbox as still there", async () => {
   local.fail.remove = new Error("busy");
   const h = local.hold("exec", isCommand);
-  const p = ds9.run({ where: "local", name: "ds9-a", command: ["npm", "test"], signal: ctl.signal });
+  const p = ds9.run({ agent: "claude", where: "local", name: "ds9-a", command: ["npm", "test"], signal: ctl.signal });
   await h.reached;
   ctl.abort();
   await assert.rejects(p, stillThere);
@@ -198,7 +198,7 @@ test("an interrupted run whose removal fails names the sandbox as still there", 
 
 test("a removal that fails because the sandbox is already gone counts as removed", async () => {
   const h = local.hold("exec", isCommand);
-  const p = ds9.run({ where: "local", name: "ds9-a", command: ["npm", "test"], signal: ctl.signal });
+  const p = ds9.run({ agent: "claude", where: "local", name: "ds9-a", command: ["npm", "test"], signal: ctl.signal });
   await h.reached;
   local.boxes = [];
   local.fail.remove = new Error("no sandbox named ds9-a");
@@ -213,7 +213,7 @@ test("a step left behind by an interrupt that rejects later is not an unhandled 
   process.on("unhandledRejection", note);
   try {
     const clone = local.hold("exec", isClone);
-    const p = ds9.create({ where: "local", name: "ds9-a", repo: "a/b", signal: ctl.signal });
+    const p = ds9.create({ agent: "claude", where: "local", name: "ds9-a", repo: "a/b", signal: ctl.signal });
     await clone.reached;
     ctl.abort();
     await assert.rejects(p, removed);
@@ -222,7 +222,7 @@ test("a step left behind by an interrupt that rejects later is not an unhandled 
     const run = new AbortController();
     local.execAnswers = [ok, hasIdentity];
     const cmd = local.hold("exec", isCommand);
-    const q = ds9.run({ where: "local", name: "ds9-b", command: ["npm", "test"], signal: run.signal });
+    const q = ds9.run({ agent: "claude", where: "local", name: "ds9-b", command: ["npm", "test"], signal: run.signal });
     await cmd.reached;
     run.abort();
     await assert.rejects(q, interrupted("interrupted: ds9-b was removed", []));
@@ -237,6 +237,6 @@ test("a step left behind by an interrupt that rejects later is not an unhandled 
 });
 
 test("without a signal nothing changes", async () => {
-  const out = await ds9.run({ where: "local", name: "ds9-a", command: ["true"] });
+  const out = await ds9.run({ agent: "claude", where: "local", name: "ds9-a", command: ["true"] });
   assert.equal(out.kept, false);
 });

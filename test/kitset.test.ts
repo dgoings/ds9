@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildKitSet, buildName, BUILD_LIMIT_MS } from "../src/local/kitset.ts";
+import { buildKitSet, buildName, BUILD_LIMIT_MS, templateAgent } from "../src/local/kitset.ts";
 import { validateName } from "../src/names.ts";
 import { Ds9Error } from "../src/errors.ts";
 import { createDs9 } from "../src/index.ts";
@@ -26,7 +26,7 @@ const sbxCall = (r: FakeRunner) => r.calls.find(c => c.argv[0] === "sbx")!;
 test("a build creates with sbx in the cloud on the claude agent with each kit, reads the template and removes the sandbox", async () => {
   const { api, runner, deps } = setup();
   api.images["sandboxes/s1"] = "images/tmpl_abc";
-  const set = await buildKitSet(deps, ["/k/base", "/k/t3"], { name: "ds9-a" });
+  const set = await buildKitSet(deps, ["/k/base", "/k/t3"], { name: "ds9-a", agent: "claude" });
   assert.deepEqual(set, { template: "images/tmpl_abc", warnings: [] });
   const call = sbxCall(runner);
   assert.deepEqual(call.argv, ["sbx", "--cloud", "create", "--name", "ds9-a-kit", "--cpus", "2", "--memory", "4g",
@@ -40,7 +40,7 @@ test("a build creates with sbx in the cloud on the claude agent with each kit, r
 test("a build asked for 4 CPUs and 8 GB passes --cpus 4 --memory 8g", async () => {
   const { api, runner, deps } = setup();
   api.images["sandboxes/s1"] = "images/tmpl_abc";
-  await buildKitSet(deps, ["/k/base"], { name: "ds9-a", cpus: 4, memoryGb: 8 });
+  await buildKitSet(deps, ["/k/base"], { name: "ds9-a", agent: "claude", cpus: 4, memoryGb: 8 });
   const argv = sbxCall(runner).argv;
   assert.equal(argv.slice(argv.indexOf("--cpus"), argv.indexOf("--cpus") + 4).join(" "), "--cpus 4 --memory 8g");
 });
@@ -48,12 +48,12 @@ test("a build asked for 4 CPUs and 8 GB passes --cpus 4 --memory 8g", async () =
 test("the builder is made when it is missing, and not when it is there", async () => {
   const missing = setup([[["docker", "buildx", "inspect"], { code: 1 }]]);
   missing.api.images["sandboxes/s1"] = "images/tmpl_abc";
-  await buildKitSet(missing.deps, ["/k/base"], { name: "ds9-a" });
+  await buildKitSet(missing.deps, ["/k/base"], { name: "ds9-a", agent: "claude" });
   assert.deepEqual(missing.runner.calls.slice(0, 2).map(c => c.argv.join(" ")),
     ["docker buildx inspect ds9-builder", "docker buildx create --name ds9-builder --driver docker-container"]);
   const there = setup();
   there.api.images["sandboxes/s1"] = "images/tmpl_abc";
-  await buildKitSet(there.deps, ["/k/base"], { name: "ds9-a" });
+  await buildKitSet(there.deps, ["/k/base"], { name: "ds9-a", agent: "claude" });
   assert.deepEqual(there.runner.calls.map(c => c.argv[0] + " " + c.argv[1]), ["docker buildx", "sbx --cloud"]);
 });
 
@@ -63,7 +63,7 @@ test("a failed sbx create removes the sandbox it made", async () => {
     api.sandboxes.push({ id: "sandboxes/s1", displayName: argv[argv.indexOf("--name") + 1]!, status: "running" });
     return { code: 1, stderr: "boom" };
   }]]);
-  await assert.rejects(buildKitSet({ runner: runner.run, api }, ["/k/base"], { name: "ds9-a" }), (e: Ds9Error) => {
+  await assert.rejects(buildKitSet({ runner: runner.run, api }, ["/k/base"], { name: "ds9-a", agent: "claude" }), (e: Ds9Error) => {
     assert.equal(e.step, "kits");
     assert.equal(e.message, "sbx could not build the kits: boom");
     assert.deepEqual(e.leftBehind, []);
@@ -75,7 +75,7 @@ test("a failed sbx create removes the sandbox it made", async () => {
 
 test("a failed sbx create that made nothing removes nothing", async () => {
   const { api, deps } = setup([[BUILD, { code: 1, stdout: "no stderr here" }]]);
-  await assert.rejects(buildKitSet(deps, ["/k/base"], { name: "ds9-a" }), /sbx could not build the kits: no stderr here/);
+  await assert.rejects(buildKitSet(deps, ["/k/base"], { name: "ds9-a", agent: "claude" }), /sbx could not build the kits: no stderr here/);
   assert.deepEqual(removes(api), []);
 });
 
@@ -86,7 +86,7 @@ test("a build sandbox that can't be removed after a failure is left behind by na
     api.sandboxes.push({ id: "sandboxes/s1", displayName: "ds9-a-kit", status: "running" });
     return { code: 1, stderr: "boom" };
   }]]);
-  await assert.rejects(buildKitSet({ runner: runner.run, api }, ["/k/base"], { name: "ds9-a" }), (e: Ds9Error) => {
+  await assert.rejects(buildKitSet({ runner: runner.run, api }, ["/k/base"], { name: "ds9-a", agent: "claude" }), (e: Ds9Error) => {
     assert.equal(e.step, "kits");
     assert.deepEqual(e.leftBehind, ["cloud sandbox ds9-a-kit"]);
     return true;
@@ -96,21 +96,21 @@ test("a build sandbox that can't be removed after a failure is left behind by na
 test("an image that isn't a cloud template is an error, and the sandbox is removed", async () => {
   const { api, deps } = setup();
   api.images["sandboxes/s1"] = "docker/sandbox-templates:claude-code";
-  await assert.rejects(buildKitSet(deps, ["/k/base"], { name: "ds9-a" }), (e: Ds9Error) => {
+  await assert.rejects(buildKitSet(deps, ["/k/base"], { name: "ds9-a", agent: "claude" }), (e: Ds9Error) => {
     assert.equal(e.step, "kits");
     assert.equal(e.message, "ds9-a-kit runs from docker/sandbox-templates:claude-code, not a cloud template, so the kits' template is not known");
     return true;
   });
   assert.deepEqual(removes(api), [["remove", "sandboxes/s1"]]);
   const none = setup();
-  await assert.rejects(buildKitSet(none.deps, ["/k/base"], { name: "ds9-a" }), /runs from no image, not a cloud template/);
+  await assert.rejects(buildKitSet(none.deps, ["/k/base"], { name: "ds9-a", agent: "claude" }), /runs from no image, not a cloud template/);
 });
 
 test("a good build whose sandbox can't be removed gives the template and a warning", async () => {
   const { api, deps } = setup();
   api.images["sandboxes/s1"] = "images/tmpl_abc";
   api.fail.remove = new Error("denied");
-  const set = await buildKitSet(deps, ["/k/base"], { name: "ds9-a" });
+  const set = await buildKitSet(deps, ["/k/base"], { name: "ds9-a", agent: "claude" });
   assert.deepEqual(set, { template: "images/tmpl_abc", warnings: ["couldn't remove the build sandbox ds9-a-kit (denied). Remove it: ds9 rm ds9-a-kit --force --cloud"] });
 });
 
@@ -128,7 +128,7 @@ test("buildName keeps a name valid and ending in -kit", () => {
 
 test("a good build with no listed sandbox is an error", async () => {
   const { api, deps } = setup([], false);
-  await assert.rejects(buildKitSet(deps, ["/k/base"], { name: "ds9-a" }), (e: Ds9Error) => {
+  await assert.rejects(buildKitSet(deps, ["/k/base"], { name: "ds9-a", agent: "claude" }), (e: Ds9Error) => {
     assert.equal(e.step, "kits");
     assert.match(e.message, /made no sandbox named ds9-a-kit/);
     return true;
@@ -139,7 +139,7 @@ test("a good build with no listed sandbox is an error", async () => {
 test("an image that can't be read removes the sandbox and says why", async () => {
   const { api, deps } = setup();
   api.fail.image = new Error("api down");
-  await assert.rejects(buildKitSet(deps, ["/k/base"], { name: "ds9-a" }), (e: Ds9Error) => {
+  await assert.rejects(buildKitSet(deps, ["/k/base"], { name: "ds9-a", agent: "claude" }), (e: Ds9Error) => {
     assert.equal(e.step, "kits");
     assert.match(e.message, /api down/);
     assert.deepEqual(e.leftBehind, []);
@@ -152,7 +152,7 @@ test("an image that can't be read, with a sandbox that can't be removed, leaves 
   const { api, deps } = setup();
   api.fail.image = new Error("api down");
   api.fail.remove = new Error("denied");
-  await assert.rejects(buildKitSet(deps, ["/k/base"], { name: "ds9-a" }), (e: Ds9Error) => {
+  await assert.rejects(buildKitSet(deps, ["/k/base"], { name: "ds9-a", agent: "claude" }), (e: Ds9Error) => {
     assert.deepEqual(e.leftBehind, ["cloud sandbox ds9-a-kit"]);
     return true;
   });
@@ -162,7 +162,7 @@ test("a list that fails after a failed build keeps the sbx error and leaves the 
   const api = new FakeCloudApi();
   const runner = new FakeRunner([[BUILD, () => { api.fail.list = new Error("api down"); return { code: 1, stderr: "boom" }; }]]);
   const deps = { runner: runner.run, api };
-  await assert.rejects(buildKitSet(deps, ["/k/base"], { name: "ds9-a" }), (e: Ds9Error) => {
+  await assert.rejects(buildKitSet(deps, ["/k/base"], { name: "ds9-a", agent: "claude" }), (e: Ds9Error) => {
     assert.equal(e.step, "kits");
     assert.equal(e.message, "sbx could not build the kits: boom");
     assert.deepEqual(e.leftBehind, ["cloud sandbox ds9-a-kit"]);
@@ -174,7 +174,7 @@ test("a list that fails after a good build is an error that leaves the sandbox b
   const api = new FakeCloudApi();
   const runner = new FakeRunner([[BUILD, () => { api.fail.list = new Error("api down"); return {}; }]]);
   const deps = { runner: runner.run, api };
-  await assert.rejects(buildKitSet(deps, ["/k/base"], { name: "ds9-a" }), (e: Ds9Error) => {
+  await assert.rejects(buildKitSet(deps, ["/k/base"], { name: "ds9-a", agent: "claude" }), (e: Ds9Error) => {
     assert.equal(e.step, "kits");
     assert.equal(e.message, "could not list cloud sandboxes to find ds9-a-kit: api down");
     assert.deepEqual(e.leftBehind, ["cloud sandbox ds9-a-kit"]);
@@ -184,7 +184,7 @@ test("a list that fails after a good build is an error that leaves the sandbox b
 
 test("a failed build with no output says the exit code", async () => {
   const { deps } = setup([[BUILD, { code: 3 }]]);
-  await assert.rejects(buildKitSet(deps, ["/k/base"], { name: "ds9-a" }), /sbx could not build the kits: exit 3/);
+  await assert.rejects(buildKitSet(deps, ["/k/base"], { name: "ds9-a", agent: "claude" }), /sbx could not build the kits: exit 3/);
 });
 
 test("the Docker token never reaches sbx or a build error", async () => {
@@ -192,7 +192,7 @@ test("the Docker token never reaches sbx or a build error", async () => {
   const runner = new FakeRunner([[BUILD, { code: 1, stderr: "boom" }]]);
   const ds9 = createDs9({ docker: { username: "u", token: "dckr_pat_SECRET" }, cloudApi: api, runner: runner.run });
   let error: unknown;
-  await assert.rejects(ds9.buildKits({ kits: ["/k/base"], name: "ds9-a" }), (e: unknown) => { error = e; return e instanceof Ds9Error && e.step === "kits"; });
+  await assert.rejects(ds9.buildKits({ agent: "claude", kits: ["/k/base"], name: "ds9-a" }), (e: unknown) => { error = e; return e instanceof Ds9Error && e.step === "kits"; });
   assert.equal(runner.calls.some(c => c.argv[0] === "sbx"), true);
   assert.equal(JSON.stringify(runner.calls).includes("dckr_pat_SECRET"), false);
   const e = error as Ds9Error;
@@ -202,7 +202,7 @@ test("the Docker token never reaches sbx or a build error", async () => {
 test("a build name that is already taken in the cloud is refused before sbx runs, and nothing is removed", async () => {
   const { api, runner, deps } = setup();
   api.sandboxes.push({ id: "sandboxes/users-own", displayName: "ds9-a-kit", status: "running" });
-  await assert.rejects(buildKitSet(deps, ["/k/base"], { name: "ds9-a" }), (e: Ds9Error) => {
+  await assert.rejects(buildKitSet(deps, ["/k/base"], { name: "ds9-a", agent: "claude" }), (e: Ds9Error) => {
     assert.equal(e.step, "kits");
     assert.equal(e.message, "a cloud sandbox named ds9-a-kit already exists, and a kit build needs that name. Remove it or give another --name");
     assert.deepEqual(e.leftBehind, []);
@@ -216,7 +216,7 @@ test("a build name that is already taken in the cloud is refused before sbx runs
 test("a list that fails before the build is refused before sbx runs", async () => {
   const { api, runner, deps } = setup();
   api.fail.list = new Error("api down");
-  await assert.rejects(buildKitSet(deps, ["/k/base"], { name: "ds9-a" }), (e: Ds9Error) => {
+  await assert.rejects(buildKitSet(deps, ["/k/base"], { name: "ds9-a", agent: "claude" }), (e: Ds9Error) => {
     assert.equal(e.step, "kits");
     assert.equal(e.message, "could not list cloud sandboxes to check that ds9-a-kit is free: api down");
     assert.deepEqual(e.leftBehind, []);
@@ -241,20 +241,20 @@ function renamedDuringBuild(code: number, make: boolean) {
 
 test("a row that was there before the build is never removed, when the build fails", async () => {
   const { api, deps } = renamedDuringBuild(1, false);
-  await assert.rejects(buildKitSet(deps, ["/k/base"], { name: "ds9-a" }), /sbx could not build the kits: boom/);
+  await assert.rejects(buildKitSet(deps, ["/k/base"], { name: "ds9-a", agent: "claude" }), /sbx could not build the kits: boom/);
   assert.deepEqual(removes(api), []);
   const made = renamedDuringBuild(1, true);
-  await assert.rejects(buildKitSet(made.deps, ["/k/base"], { name: "ds9-a" }), /sbx could not build the kits: boom/);
+  await assert.rejects(buildKitSet(made.deps, ["/k/base"], { name: "ds9-a", agent: "claude" }), /sbx could not build the kits: boom/);
   assert.deepEqual(removes(made.api), [["remove", "sandboxes/s1"]]);
 });
 
 test("a row that was there before the build is never removed, when the build succeeds", async () => {
   const { api, deps } = renamedDuringBuild(0, true);
-  assert.deepEqual(await buildKitSet(deps, ["/k/base"], { name: "ds9-a" }), { template: "images/tmpl_abc", warnings: [] });
+  assert.deepEqual(await buildKitSet(deps, ["/k/base"], { name: "ds9-a", agent: "claude" }), { template: "images/tmpl_abc", warnings: [] });
   assert.deepEqual(removes(api), [["remove", "sandboxes/s1", { wait: false }]]);
   assert.equal(api.calls.some(c => c[0] === "image" && c[1] === "sandboxes/users-own"), false);
   const none = renamedDuringBuild(0, false);
-  await assert.rejects(buildKitSet(none.deps, ["/k/base"], { name: "ds9-a" }), /made no sandbox named ds9-a-kit/);
+  await assert.rejects(buildKitSet(none.deps, ["/k/base"], { name: "ds9-a", agent: "claude" }), /made no sandbox named ds9-a-kit/);
   assert.deepEqual(removes(none.api), []);
 });
 
@@ -273,22 +273,37 @@ test("createDs9 keeps the record in DS9_HOME: kit build --push fills it, and a c
     const { api, runner } = setup();
     api.images["sandboxes/s1"] = "images/tmpl_abc";
     // With a cloud API but no Docker account, nothing is recorded.
-    await createDs9({ cloudApi: api, runner: runner.run }).buildKits({ kits: [kit], name: "ds9-a" });
+    await createDs9({ cloudApi: api, runner: runner.run }).buildKits({ agent: "claude", kits: [kit], name: "ds9-a" });
     assert.equal(existsSync(home), false);
 
     const again = setup();
     again.api.images["sandboxes/s1"] = "images/tmpl_abc";
     const ds9 = createDs9({ docker: { username: "acct-a", token: "t" }, cloudApi: again.api, runner: again.runner.run });
-    await ds9.buildKits({ kits: [kit], name: "ds9-a" });
+    await ds9.buildKits({ agent: "claude", kits: [kit], name: "ds9-a" });
     const record = JSON.parse(readFileSync(join(home, "kit-templates.json"), "utf8"));
     assert.deepEqual(Object.values(record.templates).map(e => (e as { template: string }).template), ["images/tmpl_abc"]);
     const builds = () => again.runner.calls.filter(c => c.argv.slice(0, 3).join(" ") === "sbx --cloud create").length;
     assert.equal(builds(), 1);
-    await ds9.create({ where: "cloud", name: "ds9-b", kits: [kit], git: { email: "a@b.c" } });
+    await ds9.create({ agent: "claude", where: "cloud", name: "ds9-b", kits: [kit], git: { email: "a@b.c" } });
     assert.equal(builds(), 1);
     const create = again.api.calls.find(c => c[0] === "create")![1] as { image?: string };
     assert.equal(create.image, "images/tmpl_abc");
   } finally {
     if (saved === undefined) delete process.env.DS9_HOME; else process.env.DS9_HOME = saved;
   }
+});
+
+test("a build for Codex is made on the codex base", async () => {
+  const { api, deps, runner } = setup();
+  api.images["sandboxes/s1"] = "images/tmpl_abc";
+  await buildKitSet(deps, ["/k/base"], { name: "ds9-a", agent: "codex" });
+  assert.deepEqual(sbxCall(runner).argv.slice(12, 15), ["delete", "codex", "--kit"]);
+});
+// sbx names a kit-set template after the base it was built on (sbx --cloud template ls, 2026-12-04).
+test("a template's agent is read from the name sbx gave it, when it says", () => {
+  assert.equal(templateAgent("kit3src-sbx-kit-set-claude-8a1e80200563-linux-arm64-2c4096m"), "claude");
+  assert.equal(templateAgent("t3-sbx-kit-set-codex-70ffb94503ae-linux-arm64-4c8192m"), "codex");
+  assert.equal(templateAgent("moved-ds9-a-1234"), undefined);
+  assert.equal(templateAgent("x-sbx-kit-set-gemini-70ffb94503ae-linux-arm64-4c8192m"), undefined);
+  assert.equal(templateAgent(undefined), undefined);
 });

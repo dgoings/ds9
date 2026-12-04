@@ -1,9 +1,9 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Ds9, BuildOptions, CreateOptions, RunOptions } from "../core.ts";
-import type { AgentMessage, AgentOptions, AgentRun } from "../agent.ts";
+import type { AgentOptions, AgentRun } from "../agent.ts";
 import type { Box } from "../box.ts";
 import type { Proc, Signal } from "../runs.ts";
 import { Ds9Error } from "../errors.ts";
@@ -18,12 +18,13 @@ import { T3, t3Cli } from "../t3/t3.ts";
 import { encode, render } from "../t3/qr.ts";
 import { parseDuration } from "../units.ts";
 import { sendThread, startThread, threadState, type ThreadRun, type ThreadStartOptions } from "../thread.ts";
-import { OLD_CLAUDE_SECRET, SBX_CLAUDE_SECRET, type SignInStatus } from "../signin.ts";
+import { OLD_CLAUDE_SECRET, type AgentSignIns, type SignInStatus } from "../signin.ts";
+import { AGENT, AGENTS, agentChoice, agentOf, isAgent, loginCommand, unknownAgent, type Agent } from "../agents.ts";
 import { ds9Version } from "./version.ts";
 import { dockerCredentials } from "./credentials.ts";
 import { createDs9 } from "../index.ts";
 import { setup as runSetup, SetupInterrupted } from "./setup.ts";
-import { claudeLogin, loginFix, place } from "./login.ts";
+import { agentLogin, laptopAgain, place } from "./login.ts";
 import type { Io } from "./main.ts";
 import { boxTable, entryList, errorJson, lineBreak, moved, refusedLine, removed, runTable, stoppedLine, sweepJobText, sweepText, TRUNCATED, warningLine } from "./output.ts";
 
@@ -43,7 +44,7 @@ const cloud = { cloud: { type: "boolean" } } as const satisfies Options;
 // Picks the copy of an existing sandbox: the one in the cloud, or the one on the laptop.
 const side = { ...cloud, local: { type: "boolean" } } as const satisfies Options;
 const createFlags = {
-  ...cloud, name: { type: "string" }, base: { type: "string" }, kit: { type: "string", multiple: true }, repo: { type: "string" },
+  ...cloud, agent: { type: "string" }, name: { type: "string" }, base: { type: "string" }, kit: { type: "string", multiple: true }, repo: { type: "string" },
   ref: { type: "string" }, upload: { type: "string" }, cpus: { type: "string" }, memory: { type: "string" }, ttl: { type: "string" },
   "on-timeout": { type: "string" }, secret: { type: "string", multiple: true }, restricted: { type: "boolean" },
   allow: { type: "string", multiple: true }, arch: { type: "string" },
@@ -83,6 +84,24 @@ function command(p: Parsed): string[] {
   return p.rest;
 }
 
+// The agent ds9 setup recorded as preferred, from DS9's folder (DS9_HOME, else ~/.ds9), for the usage error only: a
+// command never falls back to it. Undefined when there is none or it can't be read.
+function preferredAgent(io: Io): string | undefined {
+  const dir = io.env.DS9_HOME ?? join(io.home ?? homedir(), ".ds9");
+  try {
+    const v = (JSON.parse(readFileSync(join(dir, "config.json"), "utf8")) as { preferredAgent?: unknown }).preferredAgent;
+    return typeof v === "string" ? v : undefined;
+  } catch { return undefined; }
+}
+
+// --agent, which every command that makes a sandbox needs. There is no default.
+function agentFlag(p: Parsed): Agent {
+  const text = str(p.values, "agent");
+  if (text === undefined) throw new UsageError(agentChoice(preferredAgent(p.io)));
+  if (!isAgent(text)) throw new UsageError(`--agent is one of ${AGENTS.join(", ")}, not "${text}"`);
+  return text;
+}
+
 // --kit values, with a ./ or ../ folder resolved against the folder ds9 runs in, as sbx would: the library then gets the
 // folder sbx builds, and can tell it from a project file's ./ kit. A reference or an absolute path is passed as written.
 function kitFlags(p: Parsed): string[] | undefined {
@@ -92,7 +111,7 @@ function kitFlags(p: Parsed): string[] | undefined {
 // A flag that isn't given leaves its option out.
 function createOptions(p: Parsed): CreateOptions {
   const v = p.values;
-  const o: CreateOptions = { where: flag(v, "cloud") ? "cloud" : "local" };
+  const o: CreateOptions = { agent: agentFlag(p), where: flag(v, "cloud") ? "cloud" : "local" };
   const name = str(v, "name"); if (name !== undefined) o.name = name;
   const base = str(v, "base"); if (base !== undefined) o.base = base;
   const kits = kitFlags(p); if (kits !== undefined) o.kits = kits;
@@ -155,6 +174,7 @@ const create: Command = {
       }
       const b = await ds9.create(options);
       const { name, where, network } = b.info;
+      const agent = b.info.agent ?? options.agent;
       let url: string | undefined;
       // What a T3 thread names the sandbox by to start a thread there (delegate_task's target). Only in --json, which
       // is where a caller reads them. The environment id is the one the layer's link found. No project: no checkout.
@@ -170,7 +190,7 @@ const create: Command = {
           ids = { ...(environmentId === undefined ? {} : { environmentId }), ...(projectId === undefined ? {} : { projectId }) };
         }
       }
-      out(p.io, p.values, { name, where, ...(network === undefined ? {} : { network }), warnings: b.warnings, ...(url === undefined ? {} : { url }), ...ids },
+      out(p.io, p.values, { name, where, agent, ...(network === undefined ? {} : { network }), warnings: b.warnings, ...(url === undefined ? {} : { url }), ...ids },
         `${name}  ${where}  ${network ?? "-"}\n` + (url === undefined ? "" : `T3: ${url}\n`));
       warn(p.io, p.values, b.warnings);
       return 0;
@@ -179,13 +199,13 @@ const create: Command = {
 };
 
 const kit: Command = {
-  options: { kit: { type: "string", multiple: true }, tailnet: { type: "boolean" }, t3: { type: "boolean" }, name: { type: "string" },
+  options: { agent: { type: "string" }, kit: { type: "string", multiple: true }, tailnet: { type: "boolean" }, t3: { type: "boolean" }, name: { type: "string" },
     cpus: { type: "string" }, memory: { type: "string" }, push: { type: "boolean" }, ...json },
   plan: p => {
-    if (p.positionals.length !== 1 || p.positionals[0] !== "build") throw new UsageError("give a kit command: ds9 kit build --push");
+    if (p.positionals.length !== 1 || p.positionals[0] !== "build") throw new UsageError("give a kit command: ds9 kit build --push --agent claude|codex");
     if (!flag(p.values, "push")) throw new UsageError("kit build needs --push: a create on the laptop builds its kits itself");
     const v = p.values;
-    const options: BuildOptions = {};
+    const options: BuildOptions = { agent: agentFlag(p) };
     const kits = kitFlags(p); if (kits !== undefined) options.kits = kits;
     const layers = [...(flag(v, "tailnet") ? ["tailnet"] : []), ...(flag(v, "t3") ? ["t3"] : [])];
     if (layers.length > 0) options.layers = layers;
@@ -388,27 +408,19 @@ function blockedWatcher(b: Box): { read: () => Promise<NetworkEntry[]>; failed: 
   };
 }
 
-// The text of an assistant message, and the tools it uses, in order.
-function* blocks(m: AgentMessage): Iterable<{ text: string } | { tool: string }> {
-  const content = (m.message as { content?: unknown } | undefined)?.content;
-  if (!Array.isArray(content)) return;
-  for (const c of content as { type?: unknown; text?: unknown; name?: unknown }[]) {
-    if (c.type === "text" && typeof c.text === "string") yield { text: c.text };
-    else if (c.type === "tool_use" && typeof c.name === "string") yield { tool: c.name };
-  }
-}
-
 // Follows a run to its end (its start warnings are already on stderr, or go in the JSON here): the text on stdout, the tools on stderr, then the session, the refused hosts and the error.
 async function follow(p: Parsed, b: Box, run: AgentRun, before: NetworkEntry[], watch: ReturnType<typeof blockedWatcher>): Promise<number> {
   const quiet = flag(p.values, "json");
   const name = b.info.name;
+  // The model the CLI names in its stream, else the one the run was given (Codex names none).
   let named = false;
+  const given = run.givenModel;
   const signal = p.io.signal;
   for await (const m of run.messages(signal === undefined ? {} : { signal })) {
     if (quiet) continue;
     if (!named && typeof m.model === "string") { named = true; p.io.stderr(`ds9: model ${m.model}\n`); }
-    if (m.type !== "assistant") continue;
-    for (const part of blocks(m)) {
+    if (!named && given !== undefined) { named = true; p.io.stderr(`ds9: model ${given}\n`); }
+    for (const part of run.shown(m)) {
       if ("text" in part) p.io.stdout(part.text + "\n");
       else p.io.stderr(`ds9: tool ${part.tool}\n`);
     }
@@ -424,10 +436,10 @@ async function follow(p: Parsed, b: Box, run: AgentRun, before: NetworkEntry[], 
   const warnings = watch.failed() ? [`couldn't read ${name}'s network log, so the refused hosts may be missing`] : [];
   const isError = status.isError === true;
   if (quiet) {
-    const { run: id, state, exitCode, sessionId, result, error } = status;
+    const { run: id, agent, state, exitCode, sessionId, result, error, model } = status;
     p.io.stdout(JSON.stringify({
-      run: id, box: name, where: b.info.where, state,
-      ...(exitCode === undefined ? {} : { exitCode }), ...(sessionId === undefined ? {} : { sessionId }),
+      run: id, box: name, where: b.info.where, agent, state,
+      ...(exitCode === undefined ? {} : { exitCode }), ...(sessionId === undefined ? {} : { sessionId }), ...(model === undefined ? {} : { model }),
       ...(result === undefined ? {} : { result }), isError, ...(error === undefined ? {} : { error }),
       blocked, ...(run.warnings.length + warnings.length > 0 ? { warnings: [...run.warnings, ...warnings] } : {}),
     }) + "\n");
@@ -440,11 +452,12 @@ async function follow(p: Parsed, b: Box, run: AgentRun, before: NetworkEntry[], 
   return isError ? 1 : 0;
 }
 
-// The model is --model, else DS9_AGENT_MODEL when it is not empty, else none.
+// The model is --model. Without it, the agent's own variable (DS9_CLAUDE_MODEL or DS9_CODEX_MODEL) is added once the
+// sandbox's agent is known; with neither the agent picks, and a Codex resume keeps its session's.
 function agentOptions(p: Parsed, prompt: string): AgentOptions {
   const v = p.values;
   const o: AgentOptions = { prompt };
-  const model = str(v, "model") ?? (p.io.env.DS9_AGENT_MODEL === "" ? undefined : p.io.env.DS9_AGENT_MODEL);
+  const model = str(v, "model");
   if (model !== undefined) o.model = model;
   const effort = str(v, "effort"); if (effort !== undefined) o.effort = effort;
   const resume = str(v, "resume"); if (resume !== undefined) o.resume = resume;
@@ -493,8 +506,16 @@ const agent: Command = {
     const options = agentOptions(p, prompt);
     const detach = flag(p.values, "detach");
     return async ds9 => {
-      // Claude signs in with sbx's sign-in: the library refuses a run without one (NoClaudeSignIn), saying how to sign in.
+      // The agent signs in with sbx's sign-in: the library refuses a run without one (NoSignIn), saying how to sign in.
       const b = await ds9.get(first, w);
+      const runs = agentOf(b.info);
+      // A sandbox whose agent DS9 doesn't know is refused by b.agent, with why.
+      if (options.permissionMode !== undefined && runs !== undefined && runs !== "claude") {
+        throw new UsageError(`--permission-mode is Claude's, and ${first} runs ${runs}: leave it out`);
+      }
+      // The agent's own model variable, when set and not empty, when --model isn't given.
+      const envModel = runs === undefined ? undefined : p.io.env[AGENT[runs].modelVar];
+      if (options.model === undefined && envModel !== undefined && envModel !== "") options.model = envModel;
       const watch = blockedWatcher(b);
       const before = detach ? [] : await watch.read();
       const run = await b.agent(options);
@@ -701,15 +722,17 @@ const serve: Command = {
 };
 
 
-// T3 threads sign in to Claude with sbx's sign-in on the sandbox's side, as agent runs do: a warning when they have none
-// they may use. Nothing is changed.
+// T3 threads sign in with sbx's sign-in for the sandbox's agent on its side, as agent runs do: a warning when they have
+// none they may use. Nothing is changed.
 async function threadSignIn(ds9: Ds9, b: Box): Promise<string[]> {
-  if (ds9.claude === undefined) return [];
+  if (ds9.signIns === undefined) return [];
+  const agent = agentOf(b.info);
+  if (agent === undefined) return [`T3 threads in ${b.info.name} may not run: ${unknownAgent(b.info)}`];
   try {
-    const problem = await ds9.claude.problem(b.info.where, b.info);
+    const problem = await ds9.signIns.problem(agent, b.info.where, b.info);
     return problem === undefined ? [] : [threadsWarning(b.info.name, problem)];
   } catch (e) {
-    return [`couldn't check the Claude sign-in of the T3 threads in ${b.info.name}: ${e instanceof Error ? e.message : String(e)}`];
+    return [`couldn't check the ${AGENT[agent].title} sign-in of the T3 threads in ${b.info.name}: ${e instanceof Error ? e.message : String(e)}`];
   }
 }
 
@@ -830,60 +853,70 @@ function printRun(p: Parsed, name: string, w: Where, r: ThreadRun & { link?: str
   return 0;
 }
 
-// sbx's Claude sign-ins, the only ones DS9 uses (src/signin.ts): ds9 claude login makes them, ds9 claude status shows
+// sbx's sign-ins for each agent, the only ones DS9 uses (src/signin.ts): ds9 login makes them, ds9 login status shows
 // them.
-function statusText(s: SignInStatus): string {
-  const laptop = "error" in s.laptop ? `Laptop: DS9 couldn't check sbx for a Claude sign-in (${s.laptop.error}).`
-    : s.laptop.names.length > 0 ? `Laptop: sbx has a Claude sign-in (${s.laptop.names.join(", ")}). Laptop sandboxes use it.`
-      : "Laptop: sbx has no Claude sign-in. Sign in: ds9 claude login";
+function agentStatusText(agent: Agent, s: AgentSignIns): string[] {
+  const { title, sbxSecret } = AGENT[agent];
+  const laptop = "error" in s.laptop ? `Laptop: DS9 couldn't check sbx for a ${title} sign-in (${s.laptop.error}).`
+    : s.laptop.names.length > 0 ? `Laptop: sbx has a ${title} sign-in (${s.laptop.names.join(", ")}). Laptop sandboxes use it.`
+      : `Laptop: sbx has no ${title} sign-in. Sign in: ${loginCommand(agent)}`;
   const cloud = "error" in s.cloud ? `Cloud: can't tell (${s.cloud.error}).` : "none" in s.cloud ? "Cloud: not set up (no Docker token)."
-    : s.cloud.sbx ? `Cloud: sbx has a Claude sign-in (${SBX_CLAUDE_SECRET}). Cloud sandboxes DS9 makes use it.`
-      : "Cloud: sbx has no Claude sign-in. Sign in: ds9 claude login --cloud";
-  const lines = [laptop, cloud];
+    : s.cloud.sbx ? `Cloud: sbx has a ${title} sign-in (${sbxSecret}). Cloud sandboxes DS9 makes for ${title} use it.`
+      : `Cloud: sbx has no ${title} sign-in. Sign in: ${loginCommand(agent, true)}`;
+  const lines = [title, `  ${laptop}`, `  ${cloud}`];
   // DS9's old one has its own line, below.
   const others = "others" in s.cloud ? s.cloud.others.filter(n => n !== OLD_CLAUDE_SECRET) : [];
   if (others.length > 0) {
-    lines.push(`Not sbx's: ${others.join(", ")}. DS9 never attaches one at create, but a sandbox moved to the cloud may take it (not measured). ds9 agent won't run in a sandbox that has it attached.`);
+    lines.push(`  Not sbx's: ${others.join(", ")}. DS9 never attaches one at create, but a sandbox moved to the cloud may take it (not measured). ds9 agent won't run in a sandbox that has it attached.`);
   }
-  if ("old" in s.cloud && s.cloud.old) lines.push(OLD_SECRET_NOTE);
+  return lines;
+}
+function statusText(s: SignInStatus): string {
+  const lines = AGENTS.flatMap(agent => agentStatusText(agent, s[agent]));
+  if ("old" in s.claude.cloud && s.claude.cloud.old === true) lines.push(OLD_SECRET_NOTE);
   return lines.join("\n") + "\n";
 }
 export const OLD_SECRET_NOTE = `${OLD_CLAUDE_SECRET} is the Claude sign-in an older DS9 stored. DS9 no longer uses it. To remove it: sbx --cloud secret rm ${OLD_CLAUDE_SECRET}`;
-const claude: Command = {
+const LOGIN_FORMS = "ds9 login claude|codex [--cloud], or ds9 login status";
+const login: Command = {
   options: { ...json, ...cloud },
   plan: p => {
     const [sub, ...extra] = p.positionals;
-    if (sub !== "login" && sub !== "status") throw new UsageError("give a claude command: ds9 claude login|status");
-    if (extra.length > 0) throw new UsageError(`claude ${sub} takes no arguments`);
-    if (sub === "login") return loginJob(p);
-    if (flag(p.values, "cloud")) throw new UsageError(`claude ${sub} takes no --cloud`);
-    return async ds9 => {
-      if (ds9.claude === undefined) throw new Ds9Error("claude", "this entry can't check Claude sign-ins");
-      const s = await ds9.claude.status();
-      out(p.io, p.values, s, statusText(s));
-      return 0;
-    };
+    if (sub === "status") {
+      if (extra.length > 0) throw new UsageError("login status takes no arguments");
+      if (flag(p.values, "cloud")) throw new UsageError("login status takes no --cloud: it shows both sides");
+      return async ds9 => {
+        if (ds9.signIns === undefined) throw new Ds9Error("login", "this entry can't check sign-ins");
+        const s = await ds9.signIns.status();
+        out(p.io, p.values, s, statusText(s));
+        return 0;
+      };
+    }
+    if (!isAgent(sub)) throw new UsageError(`give an agent to sign in to, or status: ${LOGIN_FORMS}`);
+    if (extra.length > 0) throw new UsageError(`login ${sub} takes no other arguments`);
+    return loginJob(p, sub);
   },
 };
 
-// ds9 claude login [--cloud]: sbx's own Claude sign-in on that side (src/cli/login.ts). It asks the user to sign in, so
-// it needs a terminal and takes no --json; a side that already has one needs neither.
-function loginJob(p: Parsed): Standalone {
-  if (flag(p.values, "json")) throw new UsageError("claude login asks you to sign in: run it in a terminal, without --json");
+// ds9 login <agent> [--cloud]: sbx's own sign-in for the agent on that side (src/cli/login.ts). It asks the user to
+// sign in, so it needs a terminal and takes no --json; a side that already has one needs neither.
+function loginJob(p: Parsed, agent: Agent): Standalone {
+  if (flag(p.values, "json")) throw new UsageError(`login ${agent} asks you to sign in: run it in a terminal, without --json`);
   const side = flag(p.values, "cloud");
+  const { title } = AGENT[agent];
   return {
     standalone: async () => {
-      const r = await claudeLogin({ runner: p.io.runner ?? spawnRunner, out: p.io.stdout, terminal: p.io.terminal === true }, side);
-      if (r.state === "already") { p.io.stdout(`sbx already has a Claude sign-in ${place(side)}. Nothing to do.\n`); return 0; }
-      if (r.state === "no-terminal") throw new UsageError("claude login asks you to sign in: run it in a terminal");
+      const r = await agentLogin({ runner: p.io.runner ?? spawnRunner, out: p.io.stdout, terminal: p.io.terminal === true }, agent, side);
+      if (r.state === "already") { p.io.stdout(`sbx already has a ${title} sign-in ${place(side)}. Nothing to do.\n`); return 0; }
+      if (r.state === "no-terminal") throw new UsageError(`login ${agent} asks you to sign in: run it in a terminal`);
       if (r.state === "signed-in") {
-        p.io.stdout(`sbx has a Claude sign-in ${place(side)} now. ${side ? "Cloud sandboxes DS9 makes from now on use it." : "Laptop sandboxes use it."}\n`);
+        p.io.stdout(`sbx has a ${title} sign-in ${place(side)} now. ${side ? `Cloud sandboxes DS9 makes for ${title} from now on use it.` : "Laptop sandboxes use it."}\n`);
         return 0;
       }
-      const again = side ? `Run ${loginFix(true)} again and finish the sign-in in the browser.`
-        : `Run ${loginFix(false)} again: in Claude, type /login, open the link it prints, and paste the code back.`;
-      if (r.interrupted) throw new Ds9Error("interrupted", `interrupted: sbx has no Claude sign-in ${place(side)}. ${again}`);
-      throw new Ds9Error("claude", `sbx has no Claude sign-in ${place(side)} (${r.why}). ${again}`);
+      const again = side ? `Run ${loginCommand(agent, true)} again and finish the sign-in in the browser.`
+        : `Run ${loginCommand(agent)} again: ${laptopAgain(agent)}`;
+      if (r.interrupted) throw new Ds9Error("interrupted", `interrupted: sbx has no ${title} sign-in ${place(side)}. ${again}`);
+      throw new Ds9Error("login", `sbx has no ${title} sign-in ${place(side)} (${r.why}). ${again}`);
     },
   };
 }
@@ -897,8 +930,8 @@ async function oldSignIns(io: Io): Promise<string[]> {
     if (docker === undefined) return [];
     ds9 = createDs9({ docker, runner });
   }
-  const s = await ds9.claude?.status();
-  return s !== undefined && "others" in s.cloud ? s.cloud.others : [];
+  const s = await ds9.signIns?.status();
+  return s !== undefined && "others" in s.claude.cloud ? s.claude.cloud.others : [];
 }
 
 // ds9 setup: checks the laptop and, in a terminal, walks through what is missing. With --check, --json or no terminal
@@ -933,4 +966,4 @@ const setupCommand: Command = {
   },
 };
 
-export const commands: Record<string, Command> = { setup: setupCommand, claude, create, kit, run, exec, runs, logs, kill, ls, stop, start, rm, net, agent, move, sweep, serve, link: linkCommand, pair: pairCommand, thread, version };
+export const commands: Record<string, Command> = { setup: setupCommand, login, create, kit, run, exec, runs, logs, kill, ls, stop, start, rm, net, agent, move, sweep, serve, link: linkCommand, pair: pairCommand, thread, version };
