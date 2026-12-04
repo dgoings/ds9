@@ -12,6 +12,13 @@ interface SbxRow { name: string; id: string; status: string; created_at?: string
 interface PolicyRule { applies_to?: string; decision?: string; resources?: string[] }
 interface LogRow { host: string; count: number; reason?: string }
 
+// sbx's laptop ("global") network policy is set once, before any sandbox; `sbx create` refuses until it is. DS9 opens or
+// restricts each sandbox on top of it, and is built and tested against balanced. ds9 setup sets it.
+export const POLICY_INIT = "sbx policy init balanced";
+export const POLICY_WHY = "DS9 opens or restricts each sandbox on top of it";
+// What sbx 0.55 says when it isn't set: create says "has not been initialized", and the daemon "is not initialized".
+export const policyUnset = (text: string): boolean => /global network policy (has not been|is not) initialized/i.test(text);
+
 const rulesOf = (open: boolean, hosts: Iterable<string>): Rules => ({ open, hosts: [...new Set(hosts)].filter(h => h !== "**").sort() });
 
 // What `sbx --cloud policy ls <box> --format json` prints: {mode, allow_networks, deny_networks}.
@@ -65,7 +72,15 @@ export class SbxBackend implements Backend {
     if (spec.kits.length > 0) await timed("sbx buildx builder", () => ensureBuilder(this.runner, "create"));
     const argv = ["sbx", "create", "--name", spec.name, "--cpus", String(spec.cpus), "--memory", `${spec.memoryGb}g`, spec.base];
     for (const kit of spec.kits) argv.push("--kit", kit);
-    await timed("sbx create", () => check(this.runner, "create", argv, { env: { BUILDX_BUILDER: BUILDER }, input: "", timeoutMs: 30 * MINUTE }));
+    try {
+      await timed("sbx create", () => check(this.runner, "create", argv, { env: { BUILDX_BUILDER: BUILDER }, input: "", timeoutMs: 30 * MINUTE }));
+    } catch (e) {
+      if (!(e instanceof Ds9Error) || !policyUnset(e.message)) throw e;
+      throw new Ds9Error("create", `${e.message}\nsbx's laptop network policy isn't set. Run ds9 setup, or set it by hand: ${POLICY_INIT}`, {
+        ...(e.command === undefined ? {} : { command: e.command }),
+        cause: e,
+      });
+    }
     try {
       await timed("sbx network rules", async () => {
         await denyTailnet(this.runner, "network", spec.name, await this.tailnet());

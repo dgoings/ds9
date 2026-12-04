@@ -25,6 +25,12 @@ interface World {
   secretSetFails?: string;
   // Whether the user finishes a Claude sign-in that setup starts, and whether they press Ctrl-C in it.
   loginSigns: boolean; loginInterrupt?: boolean;
+  // sbx's laptop network policy, as `sbx policy ls --format json` answers. set: local-policy has its balanced rules.
+  // unset: sbx says it isn't initialized. empty: the listing has no local network rule. fails: the listing fails for
+  // another reason. garbled: it isn't JSON.
+  policy: "set" | "unset" | "empty" | "fails" | "garbled";
+  // What sbx says when `sbx policy init balanced` fails. Undefined: it succeeds.
+  policyInitFails?: string;
 }
 const DOCKER_TOKEN = "dckr_pat_abcdef0123456789";
 const CLAUDE_TOKEN = "sk-ant-oat01-secretsecretsecret";
@@ -43,8 +49,22 @@ const fullWorld = (): World => ({
   sbx: true, signedIn: true, buildx: true, gitName: "Ann Example", gitEmail: "ann@example.com", gh: true, ghAuth: true,
   keychain: new Map([["ds9-docker-username", "ann"], ["ds9-docker-pat", DOCKER_TOKEN]]),
   tailscale: true, tailscaleUp: true, t3Answers: true, accounts: new Map(), localGithub: true, cloudGithub: true, localClaude: true, cloudClaude: true, sbxVersion: "v0.55.0",
-  loginSigns: true,
+  loginSigns: true, policy: "set",
 });
+
+// Rules as sbx 0.55 lists them: the implicit fallback, which is there before init, and the filesystem defaults.
+const FALLBACK = { id: "default-deny-all", name: "default-deny-all", policy_name: "default-deny-all", scope: "global", applies_to: "all", resource_type: "network", decision: "deny", resources: ["**"], origin: "local", reason: "Implicit fallback when no applicable policy decides the request." };
+const FS_READ = { id: "default-fs-read-allow-all", policy_id: "local-policy", scope: "global", applies_to: "all", resource_type: "filesystem:read", decision: "allow", resources: ["**"], origin: "local", provenance: { created_via: "default" } };
+const BALANCED = { id: "default-ai-services", policy_id: "local-policy", scope: "global", applies_to: "all", resource_type: "network", decision: "allow", resources: ["api.anthropic.com:443"], origin: "local", provenance: { created_via: "default" } };
+const policyListing = (w: World): { code: number; stdout: string; stderr: string } => {
+  switch (w.policy) {
+    case "set": return { code: 0, stdout: JSON.stringify({ rules: [BALANCED, FS_READ, FALLBACK] }), stderr: "" };
+    case "empty": return { code: 0, stdout: JSON.stringify({ rules: [FS_READ, FALLBACK] }), stderr: "" };
+    case "unset": return { code: 1, stdout: "", stderr: "error: the global network policy is not initialized\n  try: sbx policy init <allow-all|balanced|deny-all>\n" };
+    case "fails": return { code: 1, stdout: "", stderr: "error: cannot connect to sandboxd\n" };
+    case "garbled": return { code: 0, stdout: "POLICY  SOURCE\n", stderr: "" };
+  }
+};
 
 const missing = (program: string): never => { throw new Error(`could not start ${program}: spawn ${program} ENOENT`); };
 const runner: Runner = async (argv, opts) => {
@@ -78,6 +98,12 @@ const runner: Runner = async (argv, opts) => {
         return ok();
       }
       if (args[0] === "rm" && args[1] === "--force") return ok();
+      if (a === "policy ls --format json") return policyListing(world);
+      if (a === "policy init balanced") {
+        if (world.policyInitFails !== undefined) return fail(1, world.policyInitFails);
+        world.policy = "set";
+        return ok("Global network policy initialized: balanced\n");
+      }
       if (a === "diagnose --format json") {
         return ok(JSON.stringify({ checks: [{ id: "daemon", status: "pass" }, { id: "authentication", status: world.signedIn ? "pass" : "fail", message: world.signedIn ? "authenticated" : "not authenticated" }] }));
       }
@@ -833,4 +859,93 @@ test("sbx 0.55.0 and newer, nightly builds included, are in place", async () => 
     assert.equal(step.state, "ok", v);
     assert.equal(step.detail, v);
   }
+});
+
+// sbx's laptop network policy: set once, before any sandbox. DS9 opens or restricts each sandbox on top of it.
+const policyStep = (r: { steps: StepReport[] }) => r.steps.find(s => s.id === "sbx-policy")!;
+const inits = () => calls.filter(c => c.argv[0] === "sbx" && c.argv[1] === "policy" && c.argv[2] !== "ls");
+
+test("the sbx network policy: set, the step is in place, comes after the sbx sign-in, and nothing is asked or run", async () => {
+  const prompt = new Answers([]);
+  const report = await run(prompt);
+  const ids = report.steps.map(s => s.id);
+  assert.equal(ids.indexOf("sbx-policy"), ids.indexOf("sbx-login") + 1);
+  assert.equal(policyStep(report).state, "ok");
+  assert.equal(policyStep(report).title, "sbx network policy");
+  assert.deepEqual(prompt.asked, []);
+  assert.deepEqual(inits(), []);
+  assert.ok(ran("sbx", "policy", "ls", "--format", "json"));
+});
+
+test("the sbx network policy: unset, a yes runs sbx policy init balanced and checks again", async () => {
+  world.policy = "unset";
+  const prompt = new Answers([""]);
+  const report = await run(prompt);
+  assert.match(prompt.asked[0]!.question, /network policy.*\[Y\/n\]/);
+  assert.deepEqual(inits().map(c => c.argv.join(" ")), ["sbx policy init balanced"]);
+  assert.equal(policyStep(report).state, "ok");
+  assert.match(printed, /sbx policy init balanced/);
+  assert.match(printed, /DS9 opens or restricts each sandbox on top of it/);
+  assert.equal(report.ok, true);
+});
+
+test("the sbx network policy: a listing with no local network rule counts as unset", async () => {
+  world.policy = "empty";
+  const report = await run(new Answers(["y"]));
+  assert.deepEqual(inits().map(c => c.argv.join(" ")), ["sbx policy init balanced"]);
+  assert.equal(policyStep(report).state, "ok");
+});
+
+test("the sbx network policy: a no runs nothing and leaves the step missing", async () => {
+  world.policy = "unset";
+  const report = await run(new Answers(["n"]));
+  assert.deepEqual(inits(), []);
+  assert.equal(policyStep(report).state, "missing");
+  assert.equal(report.ok, false);
+});
+
+test("the sbx network policy: --check and a run with no terminal report it missing with the command, and run nothing", async () => {
+  world.policy = "unset";
+  for (const prompt of [undefined, new Answers([])]) {
+    printed = ""; calls = [];
+    const report = await run(prompt, { check: prompt !== undefined });
+    const step = policyStep(report);
+    assert.equal(step.state, "missing");
+    assert.match(step.fix ?? "", /sbx policy init balanced/);
+    assert.match(step.fix ?? "", /DS9 opens or restricts each sandbox on top of it/);
+    assert.equal(report.next, "sbx policy init balanced");
+    assert.deepEqual(inits(), []);
+  }
+});
+
+test("the sbx network policy: a failed init prints sbx's words and leaves the step missing", async () => {
+  world.policy = "unset";
+  world.policyInitFails = "error: sandboxd is not running";
+  const report = await run(new Answers([""]));
+  assert.match(printed, /sbx policy init balanced exited 1: error: sandboxd is not running/);
+  assert.equal(policyStep(report).state, "missing");
+});
+
+test("the sbx network policy: a listing that fails or isn't JSON is a note, never missing, and nothing is run", async () => {
+  for (const policy of ["fails", "garbled"] as const) {
+    world = fullWorld(); world.policy = policy;
+    printed = ""; calls = [];
+    const prompt = new Answers([]);
+    const report = await run(prompt);
+    const step = policyStep(report);
+    assert.equal(step.state, "note", policy);
+    assert.match(step.detail, /couldn't read/);
+    assert.match(step.fix ?? "", /sbx policy ls/);
+    assert.deepEqual(prompt.asked, []);
+    assert.deepEqual(inits(), []);
+  }
+});
+
+test("the sbx network policy: with no sbx it isn't checked, and isn't waited for", async () => {
+  world.sbx = false;
+  const report = await run(undefined);
+  const step = policyStep(report);
+  assert.equal(step.state, "missing");
+  assert.match(step.fix ?? "", /brew install docker\/tap\/sbx/);
+  assert.equal(ran("sbx", "policy"), false);
 });
