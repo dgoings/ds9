@@ -1,4 +1,5 @@
 import { test, beforeEach } from "node:test";
+import { SIGN_IN_DAYS } from "../src/signin.ts";
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -1468,9 +1469,11 @@ test("claude store --json stores the OAuth kind in the cloud account and prints 
 
 test("claude store says where the sign-in went, in words", async () => {
   const c = claudeIo();
+  // The store dates the sign-in by the real clock, so the day it lasts until is worked out the same way.
+  const until = new Date(Date.now() + SIGN_IN_DAYS * 24 * 3600 * 1000).toISOString().slice(0, 10);
   assert.equal(await main(["claude", "store"], c.io), 0);
   assert.match(c.out(), /Stored the Claude sign-in ds9-claude in the Docker cloud account/);
-  assert.match(c.out(), /2027-09-29/);
+  assert.ok(c.out().includes(`lasts until ${until}`), c.out());
   assert.match(c.out(), /laptop/);
   assert.equal(c.leaks(), false);
   rmSync(c.home, { recursive: true, force: true });
