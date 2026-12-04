@@ -2,7 +2,7 @@
 // laptop's T3 Code.
 import type { Box } from "../box.ts";
 import type { Layer } from "../core.ts";
-import { Ds9Error } from "../errors.ts";
+import { Ds9Error, usageDoc } from "../errors.ts";
 import type { Runner } from "../proc.ts";
 import { ensureService, serve, startService } from "../tailnet/layer.ts";
 import type { ExecResult } from "../types.ts";
@@ -42,7 +42,7 @@ export const SERVER_HAS_TOKEN = `${PORT_FNS}; [ -n "$(inodes "$1")" ] || exit 2;
 // "$1" is the port. Stops the process listening on it, and waits up to 10 seconds for the port to be free.
 export const SERVER_STOP = `${PORT_FNS}; p=$(pids "$1"); [ -n "$(inodes "$1")" ] || exit 0; [ -n "$p" ] || { echo "no process found on port $1" >&2; exit 1; }; kill $p; for i in $(seq 1 50); do [ -n "$(inodes "$1")" ] || exit 0; sleep 0.2; done; kill -9 $p 2>/dev/null; sleep 0.5; [ -z "$(inodes "$1")" ] || { echo "port $1 is still held" >&2; exit 1; }`;
 const NO_TOKEN = (name: string): string =>
-  `T3 threads in ${name} can't sign in to Claude: there is no Claude token on this laptop (see The Claude token in docs/usage.md). `
+  `T3 threads in ${name} can't sign in to Claude: there is no Claude token on this laptop (see ${usageDoc("the-claude-token")}). `
   + `Store one, then run ds9 stop ${name} and ds9 start ${name}`;
 const WITHOUT_TOKEN = (name: string): string =>
   `T3 threads in ${name} can't sign in to Claude: its T3 server runs without the Claude token, as after a restart DS9 didn't do. `
@@ -239,7 +239,7 @@ export function t3Layer(deps: {
     let token: string | undefined;
     try { token = await deps.claudeToken!(); } catch { token = undefined; }
     if (token === undefined || token === "") {
-      warn(`the T3 server runs without the Claude token, and DS9 can't read the Claude token on this laptop, so T3 threads can't sign in to Claude (see The Claude token in docs/usage.md). Store it, then: ${fix.charAt(0).toLowerCase()}${fix.slice(1)}`);
+      warn(`the T3 server runs without the Claude token, and DS9 can't read the Claude token on this laptop, so T3 threads can't sign in to Claude (see ${usageDoc("the-claude-token")}). Store it, then: ${fix.charAt(0).toLowerCase()}${fix.slice(1)}`);
       return [];
     }
     let running: boolean | undefined;

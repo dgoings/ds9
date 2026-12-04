@@ -1670,3 +1670,16 @@ for (const argv of [["--help"], ["-h"], ["help"]])
     assert.equal(t.err, "");
   });
 test("the usage names version", () => { assert.match(USAGE, /\n {2}ds9 version\n/); });
+// --json may come anywhere, as it does for every other command.
+for (const argv of [["--json", "--version"], ["--version", "--json"], ["--json", "version"]])
+  test(`ds9 ${argv.join(" ")} prints the version as JSON`, async () => {
+    assert.equal(await main(argv, t), 0);
+    assert.deepEqual(JSON.parse(t.out), { version: packageVersion });
+    assert.equal(t.err, "");
+  });
+for (const argv of [["-h", "--json"], ["--json", "--help"], ["--json", "help"]])
+  test(`ds9 ${argv.join(" ")} prints the usage and succeeds`, async () => {
+    assert.equal(await main(argv, t), 0);
+    assert.equal(t.out, USAGE);
+    assert.equal(t.err, "");
+  });

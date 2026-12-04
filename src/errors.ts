@@ -12,6 +12,9 @@ export class Ds9Error extends Error {
   }
 }
 
+// A section of docs/usage.md on GitHub. Messages link it there, since a brew install has no docs/.
+export const usageDoc = (anchor: string): string => `https://github.com/dgoings/ds9/blob/main/docs/usage.md#${anchor}`;
+
 // The cloud refused a create because the template it names isn't there (docs/spikes.md, "A create from a missing template").
 export class TemplateGone extends Error {
   constructor(message: string, opts?: { cause?: unknown }) {
