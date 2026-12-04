@@ -922,6 +922,8 @@ test("with no Claude token on the laptop the create goes on, and warns that thre
   assert.equal(warnings.length, 1);
   assert.match(warnings[0]!, /T3 threads in ds9-a can't sign in to Claude/);
   assert.match(warnings[0]!, /ds9 stop ds9-a/);
+  // A brew install has no docs/, so the warning links the doc on GitHub.
+  assert.ok(warnings[0]!.includes("https://github.com/dgoings/ds9/blob/main/docs/usage.md#the-claude-token"), warnings[0]);
   assert.deepEqual(starts, []);
   assert.equal(argvs().some(a => a.join(" ") === HAS.join(" ")), false);
 });
@@ -1058,6 +1060,7 @@ test("upkeep warns, and restarts nothing, when a thread runs, the threads can't 
   w = warned();
   await layer.upkeep!(box, { now: NOW, dryRun: false, warn: w.warn });
   assert.match(w.all[0]!, /can't read the Claude token on this laptop/);
+  assert.ok(w.all[0]!.includes("https://github.com/dgoings/ds9/blob/main/docs/usage.md#the-claude-token"), w.all[0]);
   assert.deepEqual(argvs(), [HAS]);
   assert.deepEqual(starts, []);
   assert.equal(JSON.stringify(w.all).includes(TOKEN), false);

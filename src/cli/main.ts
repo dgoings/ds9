@@ -11,6 +11,7 @@ import { commands, PROMPT_AFTER, THREAD_PROMPT_AFTER, UsageError, type Values } 
 import { claudeToken, dockerCredentials } from "./credentials.ts";
 import { timed } from "../timing.ts";
 import { errorJson, USAGE } from "./output.ts";
+import { terminalPrompter, type Prompter } from "./setup.ts";
 
 export interface Io {
   stdout: (text: string) => void;
@@ -25,12 +26,14 @@ export interface Io {
   isTTY?: boolean;
   // For ds9 sweep install and uninstall; the user's home folder, user id, `bin/ds9` of this checkout and platform unless given.
   home?: string; uid?: number; program?: string; platform?: string;
+  // For ds9 setup: where it asks, when stdin is a terminal. Absent, setup only reports.
+  prompt?: Prompter;
 }
 
 export async function main(argv: string[], io: Io): Promise<number> {
   // Everything after the first `--` is the command to run, untouched.
   const split = argv.indexOf("--");
-  const flags = split === -1 ? argv : argv.slice(0, split);
+  let flags = split === -1 ? argv : argv.slice(0, split);
   const rest = split === -1 ? undefined : argv.slice(split + 1);
   // Read from the raw arguments, since the parse may be what failed.
   const wantsJson = flags.includes("--json");
@@ -39,6 +42,13 @@ export async function main(argv: string[], io: Io): Promise<number> {
     if (wantsJson) io.stdout(errorJson(new Ds9Error("usage", why ?? "give a command")));
     return 2;
   };
+  // Help and the version take --json anywhere, as every command does.
+  const bare = flags.filter(f => f !== "--json");
+  if (bare.length === 1 && (bare[0] === "--help" || bare[0] === "-h" || bare[0] === "help")) {
+    io.stdout(USAGE);
+    return 0;
+  }
+  if (bare[0] === "--version" || bare[0] === "version") flags = ["version", ...bare.slice(1), ...(wantsJson ? ["--json"] : [])];
   const name = flags[0];
   if (name === undefined || flags.every(f => f === "--json")) return usage();
   const command = Object.hasOwn(commands, name) ? commands[name] : undefined;
@@ -132,6 +142,7 @@ if (import.meta.main) {
     cwd: process.cwd(),
     env: process.env,
   };
+  if (process.argv[2] === "setup" && process.stdin.isTTY === true) io.prompt = terminalPrompter(process.stdin, process.stdout);
   // Other commands keep the default: a signal ends them.
   if (interruptible(process.argv[2])) {
     const controller = new AbortController();

@@ -1,0 +1,36 @@
+#!/bin/sh
+# Build ds9-<version>.tar.gz, the one tarball the Homebrew formula installs on every Mac.
+# Usage: scripts/release-tarball [out-dir]   (default: ./release)
+# It holds bin/, src/ without tests, kits/, skills/, package.json, README.md, LICENSE if
+# there is one, and the production node_modules. src/ and kits/ stay side by side:
+# src/index.ts finds the kits at ../kits. It prints the tarball's path.
+# It packs the committed tree (HEAD), so edits not yet committed never ship.
+set -eu
+
+root=$(cd "$(dirname "$0")/.." && pwd -P)
+out=${1:-$root/release}
+version=$(git -C "$root" show HEAD:package.json | node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(0, "utf8")).version)')
+name=ds9-$version
+
+work=$(mktemp -d "${TMPDIR:-/tmp}/ds9-release.XXXXXX")
+trap 'rm -rf "$work"' EXIT HUP INT TERM
+stage=$work/$name
+mkdir -p "$stage"
+
+# Only what HEAD has, so nothing local (node_modules, .ds9, editor files, uncommitted edits) slips in.
+paths=
+for path in bin src kits skills package.json package-lock.json README.md LICENSE; do
+    if git -C "$root" cat-file -e "HEAD:$path" 2>/dev/null; then paths="$paths $path"; fi
+done
+# shellcheck disable=SC2086 # the paths have no spaces, and each is one argument
+git -C "$root" archive --format=tar HEAD -- $paths | (cd "$stage" && tar -xf -)
+find "$stage/src" -name '*.test.ts' -exec rm -f {} +
+
+# The production dependencies, from the lockfile. They are plain JavaScript, so one copy serves arm64 and Intel.
+(cd "$stage" && npm ci --omit=dev --ignore-scripts --no-audit --no-fund --loglevel=error >&2)
+
+mkdir -p "$out"
+out=$(cd "$out" && pwd -P)
+# No AppleDouble files or extended attributes in the archive.
+COPYFILE_DISABLE=1 tar -C "$work" -czf "$out/$name.tar.gz" "$name"
+echo "$out/$name.tar.gz"

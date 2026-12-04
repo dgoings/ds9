@@ -12,7 +12,7 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Attached, CloudApi, CloudSecret, OAuthSecretInput } from "./cloud/api.ts";
-import { Ds9Error, isSandboxGone } from "./errors.ts";
+import { Ds9Error, isSandboxGone, usageDoc } from "./errors.ts";
 import type { Runner } from "./proc.ts";
 import type { ClaudeSignIns, SignInStatus, StoreReport, Where } from "./types.ts";
 
@@ -183,7 +183,7 @@ export function claudeSignIns(deps: SignInDeps): ClaudeSignIns {
   const now = deps.now ?? (() => new Date());
   const cloud = (): CloudApi => {
     if (deps.api === undefined) {
-      throw new Ds9Error("claude", "the cloud isn't set up: DS9 stores the Claude sign-in in the Docker cloud account, and needs the Docker token for it (see The Docker token in docs/usage.md)");
+      throw new Ds9Error("claude", `the cloud isn't set up: DS9 stores the Claude sign-in in the Docker cloud account, and needs the Docker token for it (see ${usageDoc("the-docker-token")})`);
     }
     return deps.api;
   };

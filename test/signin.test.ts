@@ -100,7 +100,8 @@ test("an API failure is an error with no token in it, and no record is written",
 
 test("store without the cloud says the cloud isn't set up", async () => {
   const s = claudeSignIns({ home, runner: new FakeRunner().run, now: () => NOW });
-  await assert.rejects(s.store(TOKEN), (e: Ds9Error) => e.step === "claude" && /Docker token/.test(e.message));
+  await assert.rejects(s.store(TOKEN), (e: Ds9Error) => e.step === "claude" && /Docker token/.test(e.message)
+    && e.message.includes("https://github.com/dgoings/ds9/blob/main/docs/usage.md#the-docker-token"));
 });
 
 test("the record: a match, another token, none, and a corrupt one that counts as none", async () => {

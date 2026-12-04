@@ -17,8 +17,19 @@ watch it from there or from a phone. An hourly sweep stops and removes what is i
 
 ## Install
 
-Node 26, `sbx`, `gh`, and a Docker account that can use Docker Sandboxes.
-The whole setup, step by step, is in [docs/setup.md](docs/setup.md).
+On a Mac with Homebrew:
+
+```fish
+brew install dgoings/tap/ds9
+brew install docker/tap/sbx
+ds9 setup
+```
+
+`ds9 setup` signs you in and checks your accounts. You need a Docker account
+that can use Docker Sandboxes. The whole setup, step by step, is in
+[docs/setup.md](docs/setup.md).
+
+To run from a checkout instead, you need Node 26, `sbx` and `gh`:
 
 ```fish
 git clone https://github.com/dgoings/ds9.git ~/source/ds9
@@ -27,6 +38,8 @@ npm install
 fish_add_path ~/source/ds9/bin
 ds9 ls
 ```
+
+Then `ds9 setup` checks what DS9 needs and walks you through what is missing.
 
 ## Examples
 
