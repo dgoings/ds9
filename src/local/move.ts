@@ -235,7 +235,12 @@ export function makeMover(deps: {
     // 13. Rules back. A restricted sandbox must not go on open.
     // Rules that couldn't be read still close the tailnet on the laptop: there, restore always does.
     const back = rules ?? (to === "local" ? { open: false, hosts: [] } : undefined);
-    if (back !== undefined) await after("putting its network rules back", () => there.restore(name, back));
+    if (back !== undefined) {
+      const put = await after("putting its network rules back", () => there.restore(name, back));
+      if (put?.restarted === true) {
+        warnings.push(`${name} was restarted once ${at(to)} to put its network rules back: under Docker governance a cloud sandbox's rules can't be changed and applied at once while it runs. Nothing had started in it since the move`);
+      }
+    }
     const info = await after("checking its network", async () => {
       const row = await listed();
       if (row === undefined) throw new Error(`it is no longer listed ${at(to)}`);

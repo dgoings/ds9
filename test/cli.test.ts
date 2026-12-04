@@ -9,7 +9,7 @@ import type { AgentMessage, AgentOptions, AgentStatus } from "../src/agent.ts";
 import { Ds9Error, NoClaudeSignIn } from "../src/errors.ts";
 import type { Box, MoveOptions, MoveReport, RemoveReport } from "../src/box.ts";
 import type { BuildOptions, CreateOptions, Ds9, RunOptions, RunOutcome } from "../src/core.ts";
-import type { BoxInfo, ClaudeSignIns, ExecOptions, ExecResult, NetworkEntry, SweepResult, Where } from "../src/types.ts";
+import type { AllowOptions, BoxInfo, ClaudeSignIns, ExecOptions, ExecResult, NetworkEntry, SweepResult, Where } from "../src/types.ts";
 import { makeDs9 } from "../src/core.ts";
 import { makeMover } from "../src/local/move.ts";
 import { FakeBackend, FakeCloudApi, FakeRunner } from "./fakes.ts";
@@ -81,7 +81,7 @@ class FakeDs9 {
   got: [string, Where | undefined][] = [];
   execed: [string[], ExecOptions][] = [];
   removed: ({ force?: boolean } | undefined)[] = [];
-  allowed: [string[], { restart?: boolean } | undefined][] = [];
+  allowed: [string[], AllowOptions | undefined][] = [];
   saved: string[] = [];
   stopped: string[] = [];
   started: string[] = [];
@@ -125,7 +125,7 @@ class FakeDs9 {
       network: {
         reached: async () => self.reachedAnswer,
         blocked: async () => { if (self.blockedFails) throw new Error("log unreadable"); return self.blockedAnswers.shift() ?? []; },
-        allow: async (hosts: string[], opts?: { restart?: boolean }) => { self.allowed.push([hosts, opts]); },
+        allow: async (hosts: string[], opts?: AllowOptions) => { self.allowed.push([hosts, opts]); },
       },
       start: async (argv: string[], o?: { cwd?: string }) => {
         self.startedProcs.push([argv, o]);
@@ -428,7 +428,17 @@ test("net lists reached and refused hosts", async () => {
 });
 test("net, net allow and net save", async () => {
   await main(["net", "allow", "ds9-a", "pypi.org", "x.io", "--restart"], t);
-  assert.deepEqual(t.ds9.allowed[0], [["pypi.org", "x.io"], { restart: true }]);
+  const [hosts, opts] = t.ds9.allowed[0]!;
+  assert.deepEqual(hosts, ["pypi.org", "x.io"]);
+  assert.equal(opts?.restart, true);
+  // A wait for the cloud is said on stderr, and the command's signal can stop it.
+  opts?.waiting?.("waiting for the cloud");
+  assert.equal(t.err, "ds9: waiting for the cloud\n");
+  t.err = "";
+  const controller = new AbortController();
+  await main(["net", "allow", "ds9-a", "y.io"], { ...t, signal: controller.signal });
+  assert.equal(t.ds9.allowed[1]![1]?.signal, controller.signal);
+  assert.equal(t.ds9.allowed[1]![1]?.restart, undefined);
   await main(["net", "save", "ds9-a", "--dir", "/src/app"], t);
   assert.equal(t.ds9.saved[0], "/src/app");
   assert.match(t.out, /pypi\.org:443\nWrote \.ds9\/sandbox\.json \(network: restricted\)\. Commit it\.\n$/);

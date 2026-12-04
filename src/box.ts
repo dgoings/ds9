@@ -3,7 +3,7 @@ import { backUp } from "./backup.ts";
 import { Ds9Error } from "./errors.ts";
 import { allowHost, hostName, LAPTOP, parseDuration } from "./units.ts";
 import { getProc, listProcs, RUNS, startProc, type Proc, type ProcInfo, type StartOptions, type Target } from "./runs.ts";
-import type { Backend, BoxInfo, ExecOptions, ExecResult, NetworkEntry, Where } from "./types.ts";
+import type { AllowOptions, Backend, BoxInfo, ExecOptions, ExecResult, NetworkEntry, Where } from "./types.ts";
 
 export const WORKDIR = "/home/agent/workspace";
 
@@ -107,7 +107,7 @@ export class Box {
   readonly network = {
     reached: async (): Promise<NetworkEntry[]> => (await this.backend.networkLog(this.info.name)).reached,
     blocked: async (): Promise<NetworkEntry[]> => (await this.backend.networkLog(this.info.name)).blocked,
-    allow: async (hosts: string[], opts?: { restart?: boolean }): Promise<void> => {
+    allow: async (hosts: string[], opts?: AllowOptions): Promise<void> => {
       const { name, where, network } = this.info;
       if (hosts.length === 0) return;
       const wanted = hosts.map(allowHost);

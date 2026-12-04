@@ -4092,3 +4092,133 @@ refuses when the account holds another Claude sign-in; it names it. A move
 to the cloud warns while the account holds one, since the moved sandbox may
 take it.
 
+
+## Cloud network rules under Docker governance (2026-12-04)
+
+`sbx` 0.55.0 came out with "Cloud network policy is managed through Docker
+governance". The full live suite then failed 5 of 32 tests, all at
+`sbx --cloud policy allow network --sandbox <box> <hosts>`:
+
+```
+error: this account's network policy is in Docker governance, where a sandbox's own rules are set when it is created
+  try: sbx --cloud create --help
+```
+
+Four were moves to the cloud (DS9 puts the rules back after a move, see S4
+and S8), and one was `ds9 net allow` on a running cloud sandbox. Run with
+`sbx` 0.55.0 and `@docker/sandboxes` 0.53.0 (0.54.0, two days old, has no
+new network call either). Script: `spikes/ts/s15-governance.ts`. Sandboxes:
+`ds9-spike-gov-o` (open) and `ds9-spike-gov-r` (restricted, `--allow
+example.com`), made on the laptop with `ds9 create`, and `ds9-spike-gov-a`
+(restricted, `--allow example.com`), made in the cloud with `ds9 create
+--cloud`.
+
+### 1. What `sbx` offers now
+
+- `sbx --cloud create` takes `--allow-network` and `--deny-network`. Its
+  help says to list or remove a deny later with `sbx --cloud policy rm
+  network --sandbox`, but that is refused too (below).
+- `sbx --cloud policy` has `allow`, `deny`, `init`, `log`, `ls`, `reset`
+  and `rm`. With `--sandbox`, `allow`, `deny`, `rm` and `init` all give the
+  error above. `ls` and `log` still work.
+- `sbx move` has no flag for rules. Its help: "Moving to cloud applies the
+  kit's network rules when possible."
+- The account's own policy (`sbx --cloud policy ls`) reads `mode:
+  allow-all` with no rules: the migration kept it open.
+
+### 2. What a sandbox moved to the cloud arrives with
+
+Both moves took 48 s. Both arrived the same, open or restricted:
+
+- `sbx --cloud policy ls <box>`: `mode: deny-all`, and only the claude
+  kit's eight hosts (`api.anthropic.com:443` … `dhi.io:80`).
+- example.com, example.org and github.com all failed from inside (curl
+  exit 56). Not the account's allow-all default, and not the laptop rules.
+- The API's `networkPolicies.get()` agrees: `denyAll`, the eight hosts
+  with layer `attached`, all from one source policy `pol_…`.
+- **New on 0.55: a moved sandbox has a policy of its own in the account.**
+  `governance.policies.list()` has `sandbox sbx_… network policy 1`, with
+  the kit's hosts in `allowlist.rules[0].resources`, `scope:
+  {boundTargetsOnly: true}` and `lifecycleManagedBy:
+  POLICY_LIFECYCLE_MANAGER_RESOURCE`. S8 (`sbx` 0.54) found none.
+
+### 3. Setting the rules some other way
+
+| Route | Result |
+|---|---|
+| A flag on `sbx move` | None. |
+| `sbx --cloud policy allow/deny/rm/init --sandbox` | Refused, as above. |
+| `governance.policies.update` on the sandbox's own policy, no restart | Accepted in 0.1 s. In force later, with no restart. Five samples: the two moved sandboxes within 60 s (the first check was at 30 s); `ds9-spike-gov-a` after 126 s, about 300 s, and 128 s. |
+| The same, then a stop and a start through the API | Stop 56 s, start 8 s. The host answered 200 at once. Files in `/home/agent` were still there. |
+
+- **What the API reads as the rules in force changes at the same time as
+  the proxy.** In the third sample `networkPolicies.get()` gained the host in
+  the same 12 s window in which the request first answered 200. Before
+  that, the governance policy already listed the host. So "the effective
+  rules list the host" is a sound sign that an allow is in force.
+- After the edit, `sbx --cloud policy ls <box>` shows the new hosts, and
+  `ds9 ls` shows an open copy (with `**`) as open and a restricted one as
+  restricted.
+- The no-restart route keeps what runs. The restart stops it.
+
+### 4. Moving back to the laptop
+
+`ds9 rm --force --local` of the stopped laptop copy, then `sbx move
+ds9-spike-gov-r --to local`: 48 s. The arrival has only the kit's rule row
+on the laptop, as before: example.com and example.org 403, github.com 200
+(`sbx`'s own global list allows it). `sbx policy allow network --sandbox`
+works on the laptop as before: example.com then 200. Nothing changed on the
+laptop side.
+
+### 5. Is governance an account setting someone could change?
+
+Not by a switch, from what Docker documents
+(docs.docker.com/ai/sandboxes/cloud/network-policy/):
+
+- "Cloud commands automatically migrate legacy cloud network policy to
+  Docker governance." No way back is documented. Until a migration
+  completes, cloud policy commands use the legacy store.
+- "Set sandbox-specific rules at creation with --allow-network and
+  --deny-network. The CLI rejects later edits with --sandbox."
+- Account-level `sbx --cloud policy` commands edit the user's governance
+  policy, "which also applies to local sandboxes". It can also be edited at
+  app.docker.com. An organization's policy can't be edited with `sbx`.
+- `sbx --cloud policy reset` sets the governance rules to allow every
+  host; sandbox-specific policies stay.
+
+No account or admin setting was changed.
+
+### Decision
+
+- **A move to the cloud** tries `sbx` first, for accounts `sbx` still
+  manages. On the governance refusal it adds the rules (`**` for an open
+  sandbox) to the arrival's own policy and restarts the arrival through the
+  API. The move has already stopped every run, so the restart costs about a
+  minute and stops nothing of the user's. The report says it restarted.
+  Waiting instead would take 0.5 to 5 minutes and give no fixed end.
+- **`ds9 net allow` in the cloud** tries `sbx` first. On the refusal it adds
+  the hosts to the sandbox's own policy and waits, polling the effective
+  rules every 10 s, until they list every host. No restart, so a running
+  agent keeps running. After 8 minutes it stops waiting with an error that
+  says the hosts are saved and that `--restart` applies them at once.
+- `--restart` is unchanged: the policy edit, then a stop and a start.
+- `createCloud` (no `sbx`) still refuses an allow without `restart`: without
+  `sbx` DS9 can't tell a governance account from one `sbx` manages, where
+  the API edit would not take. Under governance it could now allow with the
+  laptop off and no restart. Left for a later story.
+
+### Cleanup
+
+`ds9-spike-gov-o`, `ds9-spike-gov-r` and `ds9-spike-gov-a` removed by name
+on both sides, and the laptop template the move back made. The two cloud
+templates the moves to the cloud made (`moved-ds9-spike-gov-o-…` and
+`moved-ds9-spike-gov-r-…`) were left for `ds9 sweep`, which removes move
+templates whose sandbox is gone.
+
+### The live tests, after the change
+
+`DS9_LIVE=1 node --test --test-name-pattern …`, sandboxes `ds9-live-gov-…`:
+the five that failed and the two cloud network tests around them, 7 of 7
+passed. `cloud: allow a host on a restricted sandbox while it runs` took
+215 s, most of it the wait for the cloud. Each move to the cloud took about
+a minute longer for the restart.
