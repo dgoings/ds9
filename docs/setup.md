@@ -80,7 +80,8 @@ check.
 - **Node 26 or newer.** The DS9 formula depends on Homebrew's `node`, which
   is new enough. With nvm: `nvm install 26`. From a checkout, `bin/ds9` finds
   an nvm Node 26 by itself when the default Node is older.
-- **`sbx`** (Docker Sandboxes): `brew install docker/tap/sbx`. And the Docker
+- **`sbx`** (Docker Sandboxes) 0.55 or newer: `brew install docker/tap/sbx`,
+  or `brew upgrade --cask docker/tap/sbx` for an older one. And the Docker
   CLI with `buildx`. Kits are built on the laptop with a builder named
   `ds9-builder`, which `ds9 create` makes when it is missing.
 - **`gh`**, the GitHub CLI: `brew install gh`.

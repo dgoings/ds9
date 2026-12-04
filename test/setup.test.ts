@@ -15,6 +15,8 @@ interface World {
   accounts: Map<string, string>;
   // sbx's github secret, on the laptop and in the cloud. `undefined`: listing it fails.
   localGithub: boolean | undefined; cloudGithub: boolean | undefined;
+  // What `sbx version` prints after "sbx version ".
+  sbxVersion: string;
   // What sbx says when storing a secret fails. Undefined: it succeeds.
   secretSetFails?: string;
 }
@@ -34,7 +36,7 @@ let printed: string;
 const fullWorld = (): World => ({
   sbx: true, signedIn: true, buildx: true, gitName: "Ann Example", gitEmail: "ann@example.com", gh: true, ghAuth: true,
   keychain: new Map([["ds9-docker-username", "ann"], ["ds9-docker-pat", DOCKER_TOKEN], ["ds9-claude-token", CLAUDE_TOKEN]]),
-  tailscale: true, tailscaleUp: true, t3Answers: true, accounts: new Map(), localGithub: true, cloudGithub: true,
+  tailscale: true, tailscaleUp: true, t3Answers: true, accounts: new Map(), localGithub: true, cloudGithub: true, sbxVersion: "v0.55.0",
 });
 
 const missing = (program: string): never => { throw new Error(`could not start ${program}: spawn ${program} ENOENT`); };
@@ -47,7 +49,7 @@ const runner: Runner = async (argv, opts) => {
   switch (program) {
     case "sbx":
       if (!world.sbx) return missing("sbx");
-      if (a === "version") return ok("sbx version v0.54.1 abc\n");
+      if (a === "version") return ok(`sbx version ${world.sbxVersion} abc (build 1.1)\n`);
       if (a === "secret ls --service github -q") return world.localGithub === undefined ? fail(1, "cannot list secrets") : ok(world.localGithub ? "github\n" : "");
       if (a === "--cloud secret ls --service github -q") return world.cloudGithub === undefined ? fail(1, "cannot list secrets") : ok(world.cloudGithub ? "github\n" : "");
       if (a === "secret set github" || a === "--cloud secret set github") {
@@ -638,4 +640,25 @@ test("--json includes the github step", async () => {
   const report = JSON.parse(out.join(""));
   assert.equal(report.steps.find((s: { id: string }) => s.id === "github-secret").state, "missing");
   assert.deepEqual(secretSets(), []);
+});
+
+test("an sbx older than 0.55 is missing, with the upgrade to run", async () => {
+  world.sbxVersion = "v0.54.1";
+  const report = await run(new Answers([]), { check: true });
+  const step = report.steps.find(s => s.id === "sbx")!;
+  assert.equal(step.state, "missing");
+  assert.match(step.detail, /0\.54\.1 is too old: DS9 needs 0\.55\.0 or newer/);
+  assert.match(step.fix ?? "", /brew upgrade --cask docker\/tap\/sbx/);
+  // The later sbx steps still run against the old sbx.
+  assert.equal(report.steps.find(s => s.id === "sbx-login")?.state, "ok");
+});
+
+test("sbx 0.55.0 and newer, nightly builds included, are in place", async () => {
+  for (const v of ["v0.55.0", "v0.56.2", "v1.0.0", "v0.55.1-nightly.3"]) {
+    world.sbxVersion = v;
+    const report = await run(new Answers([]), { check: true });
+    const step = report.steps.find(s => s.id === "sbx")!;
+    assert.equal(step.state, "ok", v);
+    assert.equal(step.detail, v);
+  }
 });

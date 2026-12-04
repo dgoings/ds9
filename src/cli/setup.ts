@@ -56,6 +56,21 @@ interface Step { id: string; title: string; check: () => Promise<Found> }
 const SKILL = "ds9-subagents";
 const MARKER = ".ds9-install.json";
 const SBX_INSTALL = "brew install docker/tap/sbx";
+// The oldest sbx DS9 is checked against. 0.55 changed how rm, host folders and secret headers behave.
+const SBX_MIN = "0.55.0";
+const SBX_UPGRADE = "brew upgrade --cask docker/tap/sbx";
+// Whether a version such as "v0.54.1" or "v0.55.1-nightly.3" is older than min ("0.55.0"), by its first three numbers.
+// One DS9 can't read is not called old.
+function olderThan(version: string, min: string): boolean {
+  const parts = (v: string): number[] | undefined => {
+    const m = /^v?(\d+)\.(\d+)\.(\d+)/.exec(v);
+    return m === null ? undefined : [Number(m[1]), Number(m[2]), Number(m[3])];
+  };
+  const a = parts(version), b = parts(min)!;
+  if (a === undefined) return false;
+  for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i]! < b[i]!;
+  return false;
+}
 const DOCKER_TOKENS_URL = "https://app.docker.com/settings/personal-access-tokens";
 
 // The policy docs/setup.md gives in "The tailnet policy". Keep the two the same.
@@ -212,8 +227,12 @@ function plan(deps: SetupDeps, opts: SetupOptions, interactive: boolean): Step[]
       check: async () => {
         const r = await answers(runner, ["sbx", "version"]);
         sbxThere = r !== undefined && r.code === 0;
-        return sbxThere ? { state: "ok", detail: r!.stdout.trim().split("\n")[0]!.replace(/^sbx version /, "").split(" ")[0]! }
-          : { state: "missing", detail: "not installed", fix: `Install it: ${SBX_INSTALL}`, next: SBX_INSTALL };
+        if (!sbxThere) return { state: "missing", detail: "not installed", fix: `Install it: ${SBX_INSTALL}`, next: SBX_INSTALL };
+        const version = r!.stdout.trim().split("\n")[0]!.replace(/^sbx version /, "").split(" ")[0]!;
+        if (olderThan(version, SBX_MIN)) {
+          return { state: "missing", detail: `${version.replace(/^v/, "")} is too old: DS9 needs ${SBX_MIN} or newer`, fix: `Upgrade it: ${SBX_UPGRADE}`, next: SBX_UPGRADE };
+        }
+        return { state: "ok", detail: version };
       },
     },
     {
