@@ -13,6 +13,7 @@ import { TAILSCALE_ITEMS } from "../tailnet/credentials.ts";
 import { DOCKER_ITEMS } from "./credentials.ts";
 import { claudeLogin, loginFix, place as side, sbxHasClaude } from "./login.ts";
 import { OLD_CLAUDE_SECRET } from "../claude.ts";
+import { POLICY_INIT, POLICY_WHY, policyUnset } from "../local/sbx.ts";
 
 export interface Prompter {
   // A line the user types, shown as typed. Undefined at the end of input.
@@ -303,6 +304,33 @@ function plan(deps: SetupDeps, opts: SetupOptions, interactive: boolean): Step[]
       },
     },
     {
+      // sbx's laptop network policy, set once before any sandbox: sbx create refuses until it is.
+      id: "sbx-policy", title: "sbx network policy",
+      check: async () => {
+        if (!sbxThere) return { state: "missing", detail: "sbx isn't installed", fix: `Install sbx first: ${SBX_INSTALL}`, next: SBX_INSTALL, wait: false };
+        const policy = await globalPolicy(runner);
+        if (policy === "set") return { state: "ok", detail: "set" };
+        if (policy !== "unset") {
+          return {
+            state: "note", detail: `DS9 couldn't read sbx's network policy (${policy.unread})`,
+            fix: `Check by hand: sbx policy ls. If sbx says the global network policy isn't initialized, set it: ${POLICY_INIT}`,
+          };
+        }
+        const why = `sbx needs its laptop network policy set once, before any sandbox.\n${POLICY_WHY}.`;
+        return {
+          state: "missing", detail: "not set, so sbx can't create a sandbox", next: POLICY_INIT,
+          fix: interactive ? `${why}\nDS9 can set it to balanced: ${POLICY_INIT}` : `${why}\nRun ds9 setup to set it, or by hand: ${POLICY_INIT}`,
+          ...(interactive ? {
+            act: async () => {
+              const answer = await deps.prompt!.line("Set sbx's network policy to balanced now? [Y/n] ");
+              if (answer === undefined || !/^\s*(y(es)?)?\s*$/i.test(answer)) return;
+              await initPolicy(runner, deps.out);
+            },
+          } : {}),
+        };
+      },
+    },
+    {
       id: "github-secret", title: "GitHub token for sandboxes",
       check: async () => {
         if (!sbxThere) return { state: "missing", detail: "sbx isn't installed", fix: `Install sbx first: ${SBX_INSTALL}`, next: SBX_INSTALL, wait: false };
@@ -499,6 +527,43 @@ async function githubSecret(runner: Runner, cloud: boolean): Promise<boolean | u
   const r = await answers(runner, ["sbx", ...(cloud ? ["--cloud"] : []), "secret", "ls", "--service", "github", "-q"]);
   if (r === undefined || r.code !== 0) return undefined;
   return r.stdout.split("\n").some(l => l.trim() !== "");
+}
+
+// Whether sbx's laptop network policy is set, from `sbx policy ls --format json`. sbx 0.55 has no field that says so.
+// The listing has a default-deny-all fallback and the filesystem rules even before init, but no network rule of
+// local-policy: init writes those (balanced its allow list), and sbx refuses to add one before init. So a network rule of
+// local-policy means it is set. sbx saying it isn't initialized, or a listing with no such rule, means it isn't. A
+// listing that fails otherwise, or isn't JSON, can't tell.
+async function globalPolicy(runner: Runner): Promise<"set" | "unset" | { unread: string }> {
+  const r = await answers(runner, ["sbx", "policy", "ls", "--format", "json"]);
+  if (r === undefined) return { unread: "sbx didn't answer" };
+  if (r.code !== 0) {
+    const said = (r.stderr.trim() !== "" ? r.stderr : r.stdout).trim();
+    if (policyUnset(said)) return "unset";
+    return { unread: `sbx policy ls exited ${r.code}${said === "" ? "" : `: ${said.split("\n")[0]!.slice(0, 200)}`}` };
+  }
+  let rules: unknown;
+  try { rules = (JSON.parse(r.stdout) as { rules?: unknown }).rules; } catch { return { unread: "its listing isn't JSON" }; }
+  if (!Array.isArray(rules)) return { unread: "its listing has no rules" };
+  const local = rules.some(x => typeof x === "object" && x !== null
+    && (x as { policy_id?: unknown }).policy_id === "local-policy" && (x as { resource_type?: unknown }).resource_type === "network");
+  return local ? "set" : "unset";
+}
+
+// Sets sbx's laptop network policy to balanced. What sbx says, when it fails, is printed.
+async function initPolicy(runner: Runner, out: (text: string) => void): Promise<void> {
+  const argv = POLICY_INIT.split(" ");
+  let r;
+  try { r = await runner(argv, { input: "", timeoutMs: 60_000 }); } catch {
+    out(`    Could not run ${POLICY_INIT}.\n`);
+    return;
+  }
+  if (r.code !== 0) {
+    const said = (r.stderr.trim() !== "" ? r.stderr : r.stdout).trim().slice(-300);
+    out(`    ${POLICY_INIT} exited ${r.code}${said === "" ? "" : `: ${said}`}\n`);
+    return;
+  }
+  out("    Set sbx's network policy to balanced.\n");
 }
 
 // gh's token, into sbx's github secret on each side that lacks one. The token goes from gh's stdout to sbx's stdin, and

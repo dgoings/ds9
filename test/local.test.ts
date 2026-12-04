@@ -51,6 +51,23 @@ test("a failed create throws with step create and leaves nothing", async () => {
   setup([[["sbx", "create"], { code: 1, stderr: "no space" }]]);
   await assert.rejects(backend.create(spec({})), (e: Ds9Error) => e.step === "create" && e.leftBehind.length === 0 && e.message.includes("no space"));
 });
+test("a create sbx refuses for an unset network policy keeps sbx's words and says to run ds9 setup or sbx policy init balanced", async () => {
+  setup([[["sbx", "create"], { code: 1, stderr: "error: global network policy has not been initialized\n  try: sbx policy init <allow-all|balanced|deny-all>\n" }]]);
+  await assert.rejects(backend.create(spec({})), (e: Ds9Error) => {
+    assert.equal(e.step, "create");
+    assert.equal(e.leftBehind.length, 0);
+    assert.match(e.message, /global network policy has not been initialized/);
+    assert.match(e.message, /try: sbx policy init <allow-all\|balanced\|deny-all>/);
+    assert.match(e.message, /ds9 setup/);
+    assert.match(e.message, /sbx policy init balanced/);
+    return true;
+  });
+  assert.deepEqual(argvs(fake), ["sbx create --name ds9-a --cpus 4 --memory 8g claude"]);
+});
+test("other create failures don't mention the network policy", async () => {
+  setup([[["sbx", "create"], { code: 1, stderr: "no space" }]]);
+  await assert.rejects(backend.create(spec({})), (e: Ds9Error) => !e.message.includes("policy init") && !e.message.includes("ds9 setup"));
+});
 test("when the network rule fails, the new sandbox is removed", async () => {
   setup([[["sbx", "policy", "allow"], { code: 1, stderr: "denied" }]]);
   await assert.rejects(backend.create(spec({})), (e: Ds9Error) => e.step === "network" && e.leftBehind.length === 0);
