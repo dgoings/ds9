@@ -4564,7 +4564,64 @@ was not run.
 ### Still open
 
 - The T3 kit's hook in a cloud template built on the codex base (needs
-  `BUILD_BASE` and the inline kit to follow the agent).
+  `BUILD_BASE` and the inline kit to follow the agent). Done in Codex 2:
+  see "Codex 2: T3 threads".
 - Whether `docker-sbx:openai` renews itself over days, as the Claude one
   did on first use. Its `updatedAt` hadn't moved after the first runs.
-- The move back, cloud to laptop, for a codex sandbox (not run).
+- The move back, cloud to laptop, for a codex sandbox (not run). Run in
+  Codex 2: see "Codex 2: the agent across a move".
+
+## Codex 2: the agent across a move (2026-12-04)
+
+Story DS9-01M918PJRXJ6SK4AWHKFRZ2KQ2. `sbx` 0.55.0, `@docker/sandboxes`
+0.53.0. Sandboxes `ds9-spike-cx2a`, `-c`, `-r`, `-t` and `-u`, all removed
+by name. The cloud record was read through the SDK; only the agent, the
+labels and the image were printed.
+
+- **A laptop sandbox moved to the cloud by `sbx move`** (`-a`, made with
+  `ds9 create --agent codex`): its cloud record has `core.agent: "codex"`,
+  no labels, and a `moved-…` template as its image. So the `ds9-agent`
+  label is missing on every sandbox `sbx` moves to the cloud, and the API
+  can't add one later: its update takes a display name and nothing else.
+- **Moved back to the laptop, it read `codex`** in `sbx ls --json`, not
+  `shell`. `sbx` carries the cloud's `core.agent` to the laptop.
+- **A cloud sandbox DS9 made** (`-c`, `kits.launch("codex")`) has the
+  labels but no `core.agent`. `kits.launch` refuses an agent ("A named kit
+  supplies its image and agent"), and the kit alone doesn't set it. That is
+  why a cloud sandbox DS9 made came back as `shell`.
+- **The same create with `agent: "codex"`** (`-r`: `client.create` with the
+  bundled kit inline, as `kits.launch` sends it, plus `agent`) was accepted
+  and ran. `core.agent` read `codex`. `ds9 agent` ran Codex in it. Moved to the laptop, `sbx ls --json` said `codex`, and
+  the move template's flavor was `codex-docker`.
+- **Decision.** A cloud create sends the agent that way, beside the
+  `ds9-agent` label. The cloud listing reads the label, else `core.agent`.
+  On the laptop, `shell` is now an agent DS9 doesn't know: it can only come
+  from a cloud sandbox an older DS9 made. A move whose arrival reads another
+  agent than its source warns.
+- **Sign-ins on arrival.** The account holds `ds9-claude` as well as
+  `docker-sbx:anthropic` and `docker-sbx:openai`. The live Codex moves check
+  that the cloud arrival has no Claude sign-in `sbx` didn't store attached
+  (see the live tests); the move's warning about `ds9-claude` is gone.
+
+## Codex 2: T3 threads (2026-12-04)
+
+- **T3 needs a model with a provider.** `t3 thread start --provider codex`
+  alone: "--provider and --model go together". `t3 project add` has no
+  default-model flag. So DS9 names one.
+- **Codex's own default.** `codex debug models` prints the model catalog as
+  JSON (about 840 KB; `{models: [{slug, priority, visibility, …}]}`). The
+  first `visibility: "list"` model by `priority` is `gpt-6.2-sol` on Codex
+  0.174, which is the default the spike measured. DS9 takes that one when no
+  `--model` is given.
+- **A cloud `--t3` Codex sandbox** (`ds9 create --agent codex --cloud --t3`,
+  82 s, first build): the kit set is built on `sbx`'s codex base, so the
+  template has Codex 0.174, like the laptop, not the cloud kit's 0.165. Its
+  template: `images/tmpl_001m91bqmb5exqrztqden7ccxkr`. DS9 starts the T3
+  server there itself, as for Claude, so the kit's start hook is not used.
+- **Threads.** On the laptop and in the cloud, `--provider codex --model
+  gpt-6.2-sol --option reasoningEffort=low` replied, and a `t3 thread send`
+  follow-up kept the context (the word from the first turn).
+- **Hosts.** In the laptop T3 sandbox, Codex reached `chatgpt.com` and
+  `releases.openai.com` (its update check). The codex kit allows both, with
+  `api.openai.com`, `auth.openai.com`, `files.openai.com` and `openai.com`.
+  So `T3_HOSTS` and `kits/base` need nothing for Codex.

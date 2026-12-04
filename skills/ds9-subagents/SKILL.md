@@ -86,11 +86,11 @@ Use this when you run in a T3 thread (you have `delegate_task`) and the user wan
 1. **Create the sandbox with `--t3`.**
    On the laptop: `ds9 create --agent <agent> --t3 --repo owner/name --json`.
    For work that must outlast the laptop: `ds9 create --agent <agent> --cloud --t3 --secret github --repo owner/name --json`. The first cloud build takes about 90 s.
-   Keep `name`, `environmentId` and `projectId` from the output. If either id is missing, run `ds9 link <box> [--cloud] --json`: it prints both.
+   Keep `name`, `environmentId`, `projectId` and `model` from the output. If an id is missing, run `ds9 link <box> [--cloud] --json`: it prints them all.
    With no `--repo` or `--upload` there is no project, and no thread can start. Always give one.
    If the create warns that threads can't sign in, stop and tell the user what it says.
 2. **Start the work with `delegate_task`.** `target: {environmentId, projectId, model}`, and the task text from "The task text", with its line for a T3 thread.
-   Always name the model: the sandbox's project has no default. Use the one the user or the task names. Else, in a Claude sandbox, `claude-opus-5-5`; in a Codex sandbox, ask the user which Codex model.
+   Always name the model: the sandbox's project has no default. Use the one the user or the task names. Else use `model` from the create's output (or from `ds9 link <box> [--cloud] --json`): `claude-opus-5-5` in a Claude sandbox, and in a Codex sandbox the model Codex there runs by default, such as `gpt-6.2-sol`.
    Pass no `runtimeMode`. The thread runs in yours.
    Keep `remoteChild.threadId` from the result. `childThreadId` is null for a thread in a sandbox. `t3_thread_read` takes that id with the `environmentId`.
 3. **Tell the user where it is**, in one short message: the sandbox name, that the thread is the sub-agent card in this thread (its link opens the sandbox's thread, where they can watch and write), and whether it is on the laptop or in the cloud.
@@ -270,7 +270,7 @@ You are a T3 thread on the laptop. The user: "Fix the failing date test in acme/
 
 ```
 ds9 create --agent claude --t3 --repo acme/shop --json
-  -> {"name":"ds9-shop-q8w2r","where":"local",...,"environmentId":"0f24…","projectId":"3831…"}
+  -> {"name":"ds9-shop-q8w2r","where":"local",...,"environmentId":"0f24…","projectId":"3831…","model":"claude-opus-5-5"}
 delegate_task: target {environmentId "0f24…", projectId "3831…", model "claude-opus-5-5"}, and the task text from the recipe
   -> running, remoteChild {environmentId "0f24…", threadId "mcp:launch:80b5…"}
 ```
