@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>DS9: Claude Code agents in Docker sandboxes</title>
-<meta name="description" content="DS9 runs Claude Code agents in Docker sandboxes, on your laptop or in Docker's cloud. Set it up with Homebrew and ds9 setup.">
+<title>DS9: Claude and Codex agents in Docker sandboxes</title>
+<meta name="description" content="DS9 runs Claude or Codex agents in Docker sandboxes, on your laptop or in Docker's cloud. Set it up with Homebrew and ds9 setup.">
 <link rel="icon" type="image/png" href="assets/ds9-logo.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -289,7 +289,7 @@
     <div class="wrap">
       <div>
         <h1>DS9</h1>
-        <p class="lede">Run Claude Code agents in Docker sandboxes, on your laptop or in Docker's cloud.</p>
+        <p class="lede">Run Claude or Codex agents in Docker sandboxes, on your laptop or in Docker's cloud.</p>
         <dl class="promises">
           <div>
             <dt>It can't touch your machine.</dt>
@@ -317,24 +317,24 @@
     <div class="wrap">
       <h2 id="how-title">How it works</h2>
       <div class="intro">
-        <p>DS9 is a command line, <code>ds9</code>, and a skill for Claude Code. You can type the commands yourself. Mostly Claude does: the skill tells it when a task belongs in a sandbox, and how to run one.</p>
-        <p>A sandbox is a small virtual machine from Docker Sandboxes. It gets a clone of a repo or a copy of a folder. A headless Claude agent runs in it, and you read the result later.</p>
+        <p>DS9 is a command line, <code>ds9</code>, and a skill for Claude Code and Codex. You can type the commands yourself. Mostly your agent does: the skill tells it when a task belongs in a sandbox, and how to run one.</p>
+        <p>A sandbox is a small virtual machine from Docker Sandboxes. It gets a clone of a repo or a copy of a folder. A headless agent runs in it, Claude or Codex, and you read the result later. You pick the agent for each sandbox, and setup records the one you prefer.</p>
       </div>
 
       <!-- Workflow 1 -->
       <div class="flow">
         <figure>
           <svg class="d d1" viewBox="0 0 600 300" role="img" aria-labelledby="d1-title d1-desc">
-            <title id="d1-title">Claude Code hands a task to a sandbox</title>
-            <desc id="d1-desc">On the left, Claude Code on your laptop. An arrow labeled ds9 agent carries the task to a Docker sandbox on the right, where an agent works on a clone of the repo. A second arrow brings the result back while you keep working.</desc>
+            <title id="d1-title">Your agent hands a task to a sandbox</title>
+            <desc id="d1-desc">On the left, Claude Code or Codex on your laptop. An arrow labeled ds9 agent carries the task to a Docker sandbox on the right, where a Claude or Codex agent works on a clone of the repo. A second arrow brings the result back while you keep working.</desc>
             <defs>
               <marker id="ah1" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
                 <path class="arrowhead" d="M0 0 L10 5 L0 10 z"/>
               </marker>
             </defs>
-            <!-- Claude Code window -->
+            <!-- The agent's window: Claude Code or Codex -->
             <rect class="frame" x="16" y="48" width="200" height="196" rx="10"/>
-            <text x="32" y="80" font-weight="700">Claude Code</text>
+            <text x="32" y="80" font-weight="700">Your agent</text>
             <rect class="textline" x="32" y="100" width="150" height="9" rx="4"/>
             <rect class="textline" x="32" y="120" width="120" height="9" rx="4"/>
             <rect class="textline" x="32" y="148" width="160" height="9" rx="4" opacity="0.6"/>
@@ -355,7 +355,7 @@
             <path class="bay-head" d="M384 46 a10 10 0 0 1 10 -10 h180 a10 10 0 0 1 10 10 v24 h-200 z"/>
             <text class="bay-title" x="398" y="60">Docker sandbox</text>
             <rect class="lamp blink" x="404" y="96" width="16" height="16"/>
-            <text x="432" y="110">Claude agent</text>
+            <text x="432" y="110" style="font-size:16px">Claude or Codex</text>
             <text class="small" x="404" y="150">clone of the repo</text>
             <text class="small" x="404" y="176">its own network</text>
             <text class="small" x="404" y="202">branch, push, PR</text>
@@ -364,12 +364,12 @@
         </figure>
         <div>
           <span class="tag">With the skill</span>
-          <h3>Hand a task to a sandbox from Claude Code</h3>
+          <h3>Hand a task to a sandbox from Claude Code or Codex</h3>
           <ol>
-            <li>Ask Claude Code for something that shouldn't run on your laptop, or that should go on after you leave.</li>
-            <li>The skill makes a sandbox with a clone of the repo (<code>ds9 create</code>) and starts an agent in it (<code>ds9 agent --detach</code>).</li>
+            <li>Ask Claude Code or Codex for something that shouldn't run on your laptop, or that should go on after you leave.</li>
+            <li>The skill makes a sandbox with a clone of the repo (<code>ds9 create --agent</code>, with the agent you prefer) and starts that agent in it (<code>ds9 agent --detach</code>).</li>
             <li>You keep working. The agent commits on a branch, pushes it and opens a pull request.</li>
-            <li>When you ask, Claude reads the run and tells you the result.</li>
+            <li>When you ask, your agent reads the run and tells you the result.</li>
           </ol>
         </div>
       </div>
@@ -419,8 +419,8 @@
           <span class="tag">Laptop and cloud</span>
           <h3>Move a sandbox to the cloud before the lid closes</h3>
           <ol>
-            <li>A sandbox on the laptop stops when the laptop sleeps. Before you close it, run <code>ds9 move &lt;box&gt; --to cloud</code>, or ask Claude to.</li>
-            <li>The move backs up the work, then takes the files, the Claude sessions and the network rules with it.</li>
+            <li>A sandbox on the laptop stops when the laptop sleeps. Before you close it, run <code>ds9 move &lt;box&gt; --to cloud</code>, or ask your agent to.</li>
+            <li>The move backs up the work, then takes the files, the agent's sessions and the network rules with it.</li>
             <li>The agent resumes its session in the cloud and keeps going with the laptop closed.</li>
             <li>Later, <code>ds9 move &lt;box&gt; --to local</code> brings it back. A cloud sandbox has a time limit, 8 hours unless you set <code>--ttl</code>.</li>
           </ol>
@@ -478,7 +478,7 @@
           <span class="tag">With the tailnet and T3 layers</span>
           <h3>Watch a thread from your phone</h3>
           <ol>
-            <li><code>ds9 create --t3</code> makes a sandbox that runs T3 Code and joins your tailnet. It shows up in T3 Code on your laptop.</li>
+            <li><code>ds9 create --agent claude --t3</code> makes a sandbox that runs T3 Code and joins your tailnet. It shows up in T3 Code on your laptop.</li>
             <li>From a T3 thread, the skill starts the work as a thread in the sandbox. You see each step live and can write in it.</li>
             <li><code>ds9 pair &lt;box&gt;</code> prints a QR code. Scan it with the T3 app on your phone to open the sandbox's threads.</li>
             <li>When the agent asks something, answer from the phone. A cloud sandbox keeps going with the laptop closed.</li>
@@ -497,7 +497,7 @@
           <ul>
             <li>A Mac. DS9 keeps its tokens in the macOS keychain.</li>
             <li>A Docker account that can use Docker Sandboxes.</li>
-            <li>A Claude subscription, for Claude Code.</li>
+            <li>A Claude subscription for Claude, a ChatGPT plan with Codex for Codex, or both.</li>
             <li>A GitHub account, with the <code>gh</code> command line signed in, so agents can push.</li>
           </ul>
         </div>
@@ -546,11 +546,12 @@
             <div class="cmdline"><pre>ds9 setup</pre><button class="copy" type="button">Copy</button></div>
             <p>It checks each part and asks only for what is missing:</p>
             <ul>
+              <li><strong>Your agents.</strong> Claude, Codex or both. With both, setup asks which one you prefer. Run it again to change them.</li>
               <li><strong>The network policy.</strong> <code>sbx</code> needs one set once, before any sandbox. Setup asks, then sets it to <code>balanced</code>. DS9 opens or restricts each sandbox on top of it.</li>
               <li><strong>Your GitHub token for sandboxes.</strong> With <code>gh</code> signed in, setup asks, then gives <code>sbx</code> your GitHub token for the laptop and the cloud, so agents can clone and push.</li>
               <li><strong>Your Docker username and a personal access token</strong> that can use Docker Sandboxes. Make the token in your Docker account settings. Cloud sandboxes need it.</li>
-              <li><strong>Your Claude sign-in.</strong> Setup runs <code>ds9 claude login</code> for the laptop and <code>ds9 claude login --cloud</code> for the cloud. You sign in once on each side, and <code>sbx</code> keeps it. Claude in each sandbox uses it, and no sandbox ever holds it.</li>
-              <li><strong>The skill.</strong> It installs <code>ds9-subagents</code> into <code>~/.claude/skills</code>, so Claude Code knows when and how to use a sandbox.</li>
+              <li><strong>Your sign-in for each agent.</strong> Setup runs <code>ds9 login claude</code> or <code>ds9 login codex</code> for the laptop, and the same with <code>--cloud</code> for the cloud. You sign in once on each side, and <code>sbx</code> keeps it. The agent in each sandbox uses it, and no sandbox ever holds it.</li>
+              <li><strong>The skill.</strong> It installs <code>ds9-subagents</code> into <code>~/.claude/skills</code> for Claude and <code>~/.agents/skills</code> for Codex, with your preferred agent written in, so your agent knows when and how to use a sandbox.</li>
             </ul>
             <p>Tokens go into your keychain. They are read without echo and never printed. Run <code>ds9 setup</code> again at any time: it says what is in place and what is missing, and changes nothing that is already there. <code>ds9 setup --check</code> only reports.</p>
             <p>Then turn on the hourly cleanup. It renews cloud sandboxes with an agent still running, stops idle ones on the laptop, and removes old ones after a backup:</p>
@@ -560,13 +561,13 @@
         <li>
           <div>
             <h3>Try it</h3>
-            <p>A command in a throwaway sandbox:</p>
-            <div class="cmdline"><pre>ds9 run -- uname -a</pre><button class="copy" type="button">Copy</button></div>
+            <p>A command in a throwaway sandbox. Use <code>--agent codex</code> in place of <code>--agent claude</code> if you run Codex:</p>
+            <div class="cmdline"><pre>ds9 run --agent claude -- uname -a</pre><button class="copy" type="button">Copy</button></div>
             <p>A sandbox with a clone of one of your repos, and an agent in it. <code>create</code> prints the sandbox's name; use it as <code>&lt;box&gt;</code>.</p>
-            <div class="cmdline"><pre>ds9 create --repo &lt;owner/name&gt;</pre><button class="copy" type="button">Copy</button></div>
+            <div class="cmdline"><pre>ds9 create --agent claude --repo &lt;owner/name&gt;</pre><button class="copy" type="button">Copy</button></div>
             <div class="cmdline"><pre>ds9 agent &lt;box&gt; "Say what this repo does"</pre><button class="copy" type="button">Copy</button></div>
             <div class="cmdline"><pre>ds9 rm &lt;box&gt;</pre><button class="copy" type="button">Copy</button></div>
-            <p>Then, in Claude Code, ask for a task in a sandbox, for example: <em>"Run the full test suite in a ds9 sandbox in the cloud and tell me what fails."</em> Open a new session first, so it sees the skill.</p>
+            <p>Then, in Claude Code or Codex, ask for a task in a sandbox, for example: <em>"Run the full test suite in a ds9 sandbox in the cloud and tell me what fails."</em> Open a new session first, so it sees the skill.</p>
             <p class="note">The first <code>create</code> takes a few minutes while it builds. Every command is in <a href="https://github.com/dgoings/ds9/blob/main/docs/usage.md">docs/usage.md</a>.</p>
           </div>
         </li>
@@ -584,7 +585,7 @@
             <p>Lets you watch sandbox threads in T3 Code, on the laptop or a phone. Needs the tailnet step first.</p>
             <div class="cmdline"><pre>ds9 setup --t3</pre><button class="copy" type="button">Copy</button></div>
             <p>It checks the T3 Code app and its command line, and that <strong>Settings, Labs, Linked environments</strong> is on. Then:</p>
-            <div class="cmdline"><pre>ds9 create --t3 --repo &lt;owner/name&gt;</pre><button class="copy" type="button">Copy</button></div>
+            <div class="cmdline"><pre>ds9 create --agent claude --t3 --repo &lt;owner/name&gt;</pre><button class="copy" type="button">Copy</button></div>
             <div class="cmdline"><pre>ds9 pair &lt;box&gt;</pre><button class="copy" type="button">Copy</button></div>
             <p class="note">On an iPhone or iPad, use <code>ds9 pair &lt;box&gt; --https</code>.</p>
           </div>
@@ -606,7 +607,7 @@
         </div>
         <div>
           <h3>You can close the laptop</h3>
-          <p><code>ds9 move</code> sends a running sandbox to Docker's cloud with its files and Claude sessions, and brings it back later. Network rules don't travel with a plain <code>sbx move</code>. DS9 puts them back, and restarts the tailnet and T3 if the sandbox uses them.</p>
+          <p><code>ds9 move</code> sends a running sandbox to Docker's cloud with its files and the agent's sessions, and brings it back later. Network rules don't travel with a plain <code>sbx move</code>. DS9 puts them back, and restarts the tailnet and T3 if the sandbox uses them.</p>
         </div>
         <div>
           <h3>Cloud runs don't hit the time limit</h3>
@@ -618,11 +619,11 @@
         </div>
         <div>
           <h3>Agents run on their own and report back</h3>
-          <p><code>ds9 agent</code> starts Claude in the sandbox. It signs in with <code>sbx</code>'s Claude sign-in, which Docker's proxy adds to each request, so the sandbox never holds it. Read the result later with <code>ds9 agent status</code>, or pick the session up again.</p>
+          <p><code>ds9 agent</code> starts the sandbox's agent, Claude or Codex. It signs in with <code>sbx</code>'s sign-in for that agent, which Docker's proxy adds to each request, so the sandbox never holds it. Read the result later with <code>ds9 agent status</code>, or pick the session up again.</p>
         </div>
         <div>
-          <h3>Claude knows the rules</h3>
-          <p>The skill tells Claude Code when a task belongs in a sandbox and how to run one. It also tells it not to skip a backup, and not to remove a sandbox you didn't name.</p>
+          <h3>Your agent knows the rules</h3>
+          <p>The skill tells Claude Code or Codex when a task belongs in a sandbox and how to run one, and which agent to put in it. It also tells it not to skip a backup, and not to remove a sandbox you didn't name.</p>
         </div>
         <div>
           <h3>Each repo can set up its own sandbox</h3>
