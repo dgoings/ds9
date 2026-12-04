@@ -4046,4 +4046,15 @@ No account or admin setting was changed.
 ### Cleanup
 
 `ds9-spike-gov-o`, `ds9-spike-gov-r` and `ds9-spike-gov-a` removed by name
-on both sides, and the cloud templates the moves made (`moved-ds9-spike-gov-…`).
+on both sides, and the laptop template the move back made. The two cloud
+templates the moves to the cloud made (`moved-ds9-spike-gov-o-…` and
+`moved-ds9-spike-gov-r-…`) were left for `ds9 sweep`, which removes move
+templates whose sandbox is gone.
+
+### The live tests, after the change
+
+`DS9_LIVE=1 node --test --test-name-pattern …`, sandboxes `ds9-live-gov-…`:
+the five that failed and the two cloud network tests around them, 7 of 7
+passed. `cloud: allow a host on a restricted sandbox while it runs` took
+215 s, most of it the wait for the cloud. Each move to the cloud took about
+a minute longer for the restart.
