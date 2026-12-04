@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/assets/ds9-logo.png" alt="DS9 logo: a pixel-art space station" width="320">
+</p>
+
 # DS9
 
 DS9 runs coding agents in Docker sandboxes (`sbx`), on the laptop or in
