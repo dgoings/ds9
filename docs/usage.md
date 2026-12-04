@@ -142,8 +142,8 @@ There is one sign-in per agent per side:
   attaches the one for the sandbox's agent, and no other.
 
 Make them with `ds9 login claude`, `ds9 login codex`, and the same with
-`--cloud` (see "`ds9 login`"). `ds9 setup` asks for Claude's. `ds9 login
-status` shows them all.
+`--cloud` (see "`ds9 login`"). `ds9 setup` asks for those of the agents you
+chose. `ds9 login status` shows them all.
 
 The rest of this section reads the same for Codex, with `openai` and
 `docker-sbx:openai` in place of `anthropic` and `docker-sbx:anthropic`.
@@ -418,13 +418,15 @@ account as `docker-sbx:github`. The token is the one
 `gh` holds, so it reaches every repo you can reach.
 
 A sandbox moved to the cloud takes the secret by itself. A sandbox made in
-the cloud takes it only with `ds9 create --cloud --secret github`. With no
+the cloud takes it only with `ds9 create --agent <agent> --cloud --secret github`. With no
 GitHub secret in the account, no cloud sandbox can push.
 
-**A Claude sign-in for `sbx`.** `ds9 login claude --cloud` signs `sbx` in
-to Claude in the cloud, in the browser. DS9 uses that sign-in for cloud
-sandboxes (see "Agent sign-ins"). An API key you store with
-`sbx secret set anthropic` also counts as `sbx`'s sign-in.
+**An agent sign-in for `sbx`.** `ds9 login claude --cloud` and
+`ds9 login codex --cloud` sign `sbx` in to Claude or Codex in the cloud, in
+the browser. DS9 uses that sign-in for cloud sandboxes of that agent (see
+"Agent sign-ins"). An API key you store with `sbx secret set anthropic` also
+counts as `sbx`'s Claude sign-in. For Codex, only the ChatGPT sign-in
+`ds9 login codex` makes is supported.
 
 ## The Tailscale client
 
@@ -493,13 +495,23 @@ Enter to check again), and checks again. If it is still missing, setup goes
 on to the next step. Ctrl-C at any prompt stops setup, with exit code 130. What is in place is left alone, so it is
 safe to run again.
 
-The steps: macOS; Node 26; `sbx`; the Docker CLI with `buildx`; the Git
+The steps: macOS; Node 26; the agents you use; `sbx`; the Docker CLI with `buildx`; the Git
 identity; `gh`, signed in; `sbx` signed in; `sbx`'s network policy; the GitHub token for sandboxes;
-the Docker username and token; `sbx`'s Claude sign-in on the laptop and in
-the cloud (see "Agent sign-ins"); the `ds9-subagents` skill. `--tailnet` adds `tailscale`
+the Docker username and token; `sbx`'s sign-in for each agent you use, on the laptop and in
+the cloud (see "Agent sign-ins"); the `ds9-subagents` skill for each agent you use. `--tailnet` adds `tailscale`
 signed in, the tailnet policy and the Tailscale OAuth client. `--t3` adds
 those, the T3 CLI, the T3 app answering, and a note on the Labs setting.
 
+- **The agents** are the ones you run in sandboxes: Claude, Codex or both.
+  Setup asks, and with both asks which one you prefer. It records them in
+  `config.json` in DS9's folder (`DS9_HOME`, else `~/.ds9`):
+  `{"agents": ["claude", "codex"], "preferredAgent": "codex"}`, keeping the
+  file's other keys. Run again, it shows them and asks whether to change
+  them. A `config.json` it can't read is never written. Until they are
+  chosen, setup checks the sign-in and skill of every agent and changes
+  neither. The preferred agent is a hint for the agent that calls DS9:
+  a command that makes a sandbox still needs `--agent`, and its usage error
+  only names the preferred one.
 - **`sbx login`, `gh auth login`:** setup says to run them, in another
   terminal. It never runs them.
 - **`sbx`'s network policy** for the laptop is set once, before any
@@ -507,13 +519,15 @@ those, the T3 CLI, the T3 app answering, and a note on the Labs setting.
   sandbox on top of it. Setup reads `sbx policy ls --format json`. When the
   policy isn't set, it asks, then runs `sbx policy init balanced`. A listing
   it can't read is a note. `--check` only reports, and names the command.
-- **The Claude sign-in** is `sbx`'s, on each side. Setup reads only the
-  names `sbx [--cloud] secret ls --service anthropic -q` lists. When a side
-  has none, it asks, then runs `ds9 login claude` for it (`--cloud` for the
-  cloud). The cloud side waits for the Docker token, and both wait for
-  `sbx login`. `--check` only reports, and names the command. Setup also
-  notes a Claude token or sign-in an older DS9 left, with the command to
-  remove it (see "A sign-in an older DS9 left"). It never removes one.
+- **The agent sign-ins** are `sbx`'s, for each agent you use, on each side.
+  Setup reads only the names `sbx [--cloud] secret ls --service <service> -q`
+  lists (`anthropic` for Claude, `openai` for Codex). When a side has none,
+  it asks, then runs `ds9 login claude` or `ds9 login codex` for it
+  (`--cloud` for the cloud). The cloud side waits for the Docker token, and
+  both wait for `sbx login`. `--check` only reports, and names the command.
+  For Claude, setup also notes a Claude token or sign-in an older DS9 left,
+  with the command to remove it (see "A sign-in an older DS9 left"). It
+  never removes one.
 - **The GitHub token for sandboxes** is the `github` secret `sbx` keeps, on
   the laptop and in the cloud (see "The GitHub secret"). Setup reads only the
   names `sbx [--cloud] secret ls --service github -q` lists. When one is
@@ -527,12 +541,16 @@ those, the T3 CLI, the T3 app answering, and a note on the Labs setting.
   is there, not what is in it. An environment variable that takes an item's
   place counts as in place.
 - **The skill** is copied from the install into
-  `~/.claude/skills/ds9-subagents`, with a file `.ds9-install.json` that
-  records what it copied. A copy that still matches that record is updated
-  without asking. A symlink, or a copy changed since, is a note: setup leaves
-  it and asks nothing. `--replace-skill` puts the install's copy in its
-  place; a symlink's target is never touched. An install with no skill to
-  copy reports the step missing.
+  `~/.claude/skills/ds9-subagents` for Claude and
+  `~/.agents/skills/ds9-subagents` for Codex, with a file `.ds9-install.json`
+  that records what it copied. In each copy, setup writes the preferred agent
+  into the skill's marked line (the one ending `<!-- ds9:preferred-agent -->`).
+  A copy that still matches that record is updated without asking, so a new
+  preferred agent reaches it. A symlink, or a copy changed since, is a note:
+  setup leaves it and asks nothing. `--replace-skill` puts the install's copy
+  in its place; a symlink's target is never touched. An install with no
+  skill to copy reports the step missing. A copy for an agent you no longer
+  use is left where it is.
 - **The tailnet policy** can't be checked from the laptop. While the OAuth
   client is missing, setup prints the policy from [setup.md](setup.md) and
   waits while you apply it.
@@ -544,8 +562,11 @@ missing and 0 when nothing is; a note (something DS9 can't check, or a skill
 you kept) doesn't count as missing.
 
 Unlike other commands, setup prints as it goes. `--json` prints one line at
-the end: `{"ok", "steps": [{"id", "title", "state", "detail", "fix"}], "next"}`,
-where `state` is `ok`, `missing` or `note`.
+the end: `{"ok", "steps": [{"id", "title", "state", "detail", "fix"}], "next", "agents", "preferredAgent"}`,
+where `state` is `ok`, `missing` or `note`, and `agents` and
+`preferredAgent` are there once the agents are chosen. The step ids of the
+sign-ins are `claude-signin` and `codex-signin`, and of the skill `skill`
+(Claude) and `skill-codex`.
 
 ### `ds9 create`
 

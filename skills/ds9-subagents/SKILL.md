@@ -3,15 +3,23 @@ name: ds9-subagents
 description: Use when a task should run in a DS9 sandbox instead of an ordinary subagent - it needs the project's own environment or isolation from the laptop, it must keep going while the laptop sleeps or is closed, or the user asks for a sandbox, the cloud, ds9, or a sandbox they can watch from T3 or a phone. Also use when a DS9 sandbox or agent run already exists and needs checking, moving, resuming or removing.
 ---
 
-# DS9 sandboxes with a Claude agent
+# DS9 sandboxes with a Claude or Codex agent
 
-DS9 makes a sandbox on the laptop or in the cloud and runs Claude in it, in one of two ways:
+DS9 makes a sandbox on the laptop or in the cloud and runs an agent in it, Claude or Codex, in one of two ways:
 
 - **A T3 thread**, when you are a T3 thread and the user wants to watch the work. They see each step live and can write in the thread. See "Work the user watches: a T3 thread".
 - **A headless agent** (`ds9 agent`), when you are not a T3 thread, or nobody watches. See "The lifecycle".
 
 The command is `ds9`. If it is missing or says something isn't set up, tell the user to run `ds9 setup`. Never run it yourself.
 Add `--json` to every command. It prints one line of JSON. A failure prints `{"ok":false,"error":{"step":...,"message":...}}` and exits with a code other than 0.
+
+## Which agent
+
+Every sandbox runs one agent: Claude or Codex. You name it when you make the sandbox, with `--agent claude` or `--agent codex`. There is no default: a create without `--agent` fails.
+No preferred agent is written here: `ds9 setup` writes it into the copies it installs. Read `preferredAgent` from `~/.ds9/config.json` (`$DS9_HOME/config.json` when `DS9_HOME` is set). If there is none, ask the user: Claude or Codex. <!-- ds9:preferred-agent -->
+Use the agent the user names for the task. Otherwise use the preferred one. DS9 never picks one for you.
+Below, `<agent>` is that agent: `claude` or `codex`.
+A sandbox keeps its agent. `ds9 agent`, a resume and a move use the one it was made with, and `ds9 ls --json` shows it as `agent`.
 
 ## When to use it
 
@@ -40,8 +48,8 @@ This is the headless agent, `ds9 agent`. For work the user watches from a T3 thr
 Below, `[--cloud]` means: add it for a cloud sandbox.
 
 1. **Create one sandbox for the task.**
-   `ds9 create --agent claude --repo owner/name --json` on the laptop.
-   `ds9 create --agent claude --cloud --repo owner/name --secret github --json` in the cloud.
+   `ds9 create --agent <agent> --repo owner/name --json` on the laptop.
+   `ds9 create --agent <agent> --cloud --repo owner/name --secret github --json` in the cloud.
    Use `--upload <dir>` in place of `--repo` for a local folder that is not on GitHub.
    An uploaded folder has no Git, so the agent can't commit or push, and `rm` refuses it (see "Cleaning up").
    Keep `name` from the output (`{"name":"ds9-name-k3x9q","where":"cloud",...}`). That is `<box>` below.
@@ -54,10 +62,10 @@ Below, `[--cloud]` means: add it for a cloud sandbox.
 2. **Start the agent, detached.**
    `ds9 agent <box> "<task text>" --detach [--cloud] --json`.
    Keep `run` from the output: `{"run":"20261128t101500z-a1b2","box":"<box>","where":"cloud"}`.
-   Add `--model <model>` only when the user or the task names a model.
+   Add `--model <model>` only when the user or the task names a model. It must be one of the sandbox's agent's models.
    Add `--ttl <hours>h` only for a cloud run expected to take more than 8 hours.
    Pick it as the expected time plus a margin: a run of about 11 hours gets `--ttl 13h`. Never more than `24h`.
-   Pass no `--permission-mode`. The default lets the agent work without asking.
+   Pass no `--permission-mode`. The default lets the agent work without asking. It is Claude's only: with Codex it is an error.
 3. **Get the session id.** `ds9 agent status <box> <run> [--cloud] --json` reads `{"run":...,"state":"running","sessionId":"..."}`.
    Keep `sessionId`. It is how a stopped run goes on later. It appears a few seconds after the start.
 4. **Do other work.** Read `agent status` again only when the user asks, or you need the result to go on.
@@ -76,13 +84,13 @@ Below, `[--cloud]` means: add it for a cloud sandbox.
 Use this when you run in a T3 thread (you have `delegate_task`) and the user wants to watch the work, or says T3.
 
 1. **Create the sandbox with `--t3`.**
-   On the laptop: `ds9 create --agent claude --t3 --repo owner/name --json`.
-   For work that must outlast the laptop: `ds9 create --agent claude --cloud --t3 --secret github --repo owner/name --json`. The first cloud build takes about 90 s.
+   On the laptop: `ds9 create --agent <agent> --t3 --repo owner/name --json`.
+   For work that must outlast the laptop: `ds9 create --agent <agent> --cloud --t3 --secret github --repo owner/name --json`. The first cloud build takes about 90 s.
    Keep `name`, `environmentId` and `projectId` from the output. If either id is missing, run `ds9 link <box> [--cloud] --json`: it prints both.
    With no `--repo` or `--upload` there is no project, and no thread can start. Always give one.
-   If the create warns that threads can't sign in to Claude, stop and tell the user what it says.
+   If the create warns that threads can't sign in, stop and tell the user what it says.
 2. **Start the work with `delegate_task`.** `target: {environmentId, projectId, model}`, and the task text from "The task text", with its line for a T3 thread.
-   Always name the model: the sandbox's project has no default. Use the one the user or the task names, else `claude-opus-5-5`.
+   Always name the model: the sandbox's project has no default. Use the one the user or the task names. Else, in a Claude sandbox, `claude-opus-5-5`; in a Codex sandbox, ask the user which Codex model.
    Pass no `runtimeMode`. The thread runs in yours.
    Keep `remoteChild.threadId` from the result. `childThreadId` is null for a thread in a sandbox. `t3_thread_read` takes that id with the `environmentId`.
 3. **Tell the user where it is**, in one short message: the sandbox name, that the thread is the sub-agent card in this thread (its link opens the sandbox's thread, where they can watch and write), and whether it is on the laptop or in the cloud.
@@ -127,12 +135,12 @@ The link survives a stop, a start and a move. It expires after 30 days, and the 
 If T3 says the link has expired, start the sandbox and link it again: `ds9 start <box> [--cloud] --json`, then `ds9 link <box> [--cloud] --json`.
 `ds9 rm` unlinks a T3 sandbox from T3 Code.
 
-## The Claude sign-in
+## The sign-in
 
-`ds9 agent` and T3 threads sign in to Claude by themselves, with sbx's Claude sign-in on the sandbox's side. DS9 uses no Claude token.
-If `ds9 agent` says there is no Claude sign-in, stop and tell the user to run the command it names: `ds9 login claude` for the laptop, `ds9 login claude --cloud` for the cloud. It asks the user to sign in, so never run it yourself, and never run an `sbx` command yourself. A cloud sandbox made before the cloud sign-in has none: make a new one after it.
-`ds9 login status` shows the sign-ins on each side. It changes nothing, so you may run it.
-Never put a token in a command, a flag, a file or the task text. `--secret` is not for Claude: DS9 attaches sbx's cloud Claude sign-in by itself.
+`ds9 agent` and T3 threads sign in to the sandbox's agent by themselves, with sbx's sign-in for that agent on the sandbox's side: Claude's, or Codex's ChatGPT sign-in. DS9 uses no token or API key.
+If `ds9 agent` says there is no sign-in, stop and tell the user to run the command it names: `ds9 login claude` or `ds9 login codex` for the laptop, with `--cloud` for the cloud. It asks the user to sign in, so never run it yourself, and never run an `sbx` command yourself. A cloud sandbox made before the cloud sign-in has none: make a new one after it.
+`ds9 login status` shows each agent's sign-ins on each side. It changes nothing, so you may run it.
+Never put a token in a command, a flag, a file or the task text. `--secret` is not for the agent's sign-in: DS9 attaches sbx's cloud sign-in for the sandbox's agent by itself.
 
 ## The task text
 
@@ -232,7 +240,7 @@ On their yes, `ds9 rm <box> --force [--cloud] --json`. Otherwise leave it: they 
 ## Example
 
 The user: "Fix the failing date test in acme/shop and open a PR."
-The laptop stays on, so the sandbox goes on the laptop.
+The laptop stays on, so the sandbox goes on the laptop. The user named no agent, and their preferred agent is Claude.
 
 ```
 ds9 create --agent claude --repo acme/shop --json
@@ -254,10 +262,11 @@ ds9 agent ds9-shop-p2m7d --cloud --resume 5f0c... "Go on with the task. You were
 
 Later, `ds9 agent status ds9-shop-p2m7d 20261128t104100z-c3d4 --cloud --json` reads `exited`. The agent pushed the branch and opened the pull request from the cloud, and its `result` has the link.
 Report it to the user, then `ds9 rm ds9-shop-p2m7d --cloud --json`.
+Had the user said "with Codex", the create would be `ds9 create --agent codex --repo acme/shop --json`, and every other command the same.
 
 ## Example: work the user watches
 
-You are a T3 thread on the laptop. The user: "Fix the failing date test in acme/shop and open a PR. I want to watch it from T3." The laptop stays on.
+You are a T3 thread on the laptop. The user: "Fix the failing date test in acme/shop and open a PR. I want to watch it from T3." The laptop stays on. Their preferred agent is Claude.
 
 ```
 ds9 create --agent claude --t3 --repo acme/shop --json

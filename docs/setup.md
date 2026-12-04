@@ -5,7 +5,8 @@ DS9 runs on macOS. You need:
 - a Docker account that can use Docker Sandboxes. For cloud sandboxes, the
   account needs Cloud Sandboxes turned on;
 - a GitHub account;
-- a Claude subscription;
+- a Claude subscription, a ChatGPT plan with Codex, or both: sandboxes run
+  Claude or Codex;
 - for `--tailnet` and `--t3`: a Tailscale tailnet where you are an admin, so
   you can edit its policy and make an OAuth client;
 - for `--t3`: the T3 Code app.
@@ -25,8 +26,12 @@ setup. It is safe to run again: what is in place is left alone.
 
 It checks:
 
-- macOS, Node 26 or newer, `sbx`, the Docker CLI with `buildx`, your Git
-  identity, and `gh`, signed in;
+- macOS and Node 26 or newer;
+- which agents you will run in sandboxes: Claude, Codex or both. With both,
+  it asks which one you prefer. It records them in `~/.ds9/config.json`
+  (see step 11). Run again, it shows them and asks whether to change them;
+- `sbx`, the Docker CLI with `buildx`, your Git identity, and `gh`, signed
+  in;
 - that `sbx` is signed in. Run `sbx login` yourself when it asks. DS9 never
   runs it;
 - `sbx`'s network policy for the laptop. `sbx` needs it set once, before any
@@ -38,11 +43,15 @@ It checks:
   secret that is already there is left alone;
 - the Docker username and access token, for cloud sandboxes. It says where
   to make the token, then asks for both and stores them in the keychain;
-- `sbx`'s Claude sign-in, on the laptop and in the cloud. When one is
-  missing, setup asks, then runs `ds9 login claude` for it (see step 5);
-- the `ds9-subagents` skill. It copies it into `~/.claude/skills`. A copy it
-  made before is updated. A symlink or a copy you changed is left alone, as a
-  note. `ds9 setup --replace-skill` puts this install's copy in its place.
+- `sbx`'s sign-in for each agent you chose, on the laptop and in the cloud.
+  When one is missing, setup asks, then runs `ds9 login claude` or
+  `ds9 login codex` for it (see step 5). The cloud side waits for the Docker
+  token;
+- the `ds9-subagents` skill, for each agent you chose. It copies it into
+  `~/.claude/skills` for Claude and `~/.agents/skills` for Codex, and writes
+  your preferred agent into each copy. A copy it made before is updated. A
+  symlink or a copy you changed is left alone, as a note.
+  `ds9 setup --replace-skill` puts this install's copy in its place.
 
 It ends with what is in place, what is missing, and the next command to try.
 
@@ -63,7 +72,9 @@ checks that each item is there, not what is in it, so an empty item counts
 as in place.
 
 `ds9 setup --check` only reports, and changes nothing. So does a run with no
-terminal to ask in, as from an agent. `--json` prints the report as one line
+terminal to ask in, as from an agent. Until you have chosen your agents, it
+checks the sign-in and skill of both, and says to run `ds9 setup` in a
+terminal to choose. `--json` prints the report as one line
 of JSON. Each of these exits 1 while something is missing, and 0 when
 nothing is.
 
@@ -217,28 +228,39 @@ ds9 sweep --dry-run
 
 It must not print `the cloud isn't set up`.
 
-### 5. The Claude sign-in
+### 5. The agent sign-ins
 
-Claude in a sandbox signs in with a sign-in `sbx` stores. This is Docker's
-own way. Docker's proxy adds it to each request to Claude, so the sandbox
-never holds it. DS9 uses no Claude token. Sign in once on each side:
+A sandbox runs Claude or Codex. Each signs in with a sign-in `sbx` stores.
+This is Docker's own way. Docker's proxy adds it to each request, so the
+sandbox never holds it. DS9 uses no token or API key. Sign in once on each
+side, for each agent you use:
 
 ```fish
 ds9 login claude
 ds9 login claude --cloud
+ds9 login codex
+ds9 login codex --cloud
 ```
 
-The first opens Claude in a throwaway sandbox. In Claude, type `/login`,
-open the link it prints, and paste the code back. Then type `/exit`. `sbx`
-keeps the sign-in on the Mac, and every laptop sandbox uses it. DS9 removes
-the throwaway sandbox.
+`ds9 login claude` opens Claude in a throwaway sandbox. In Claude, type
+`/login`, open the link it prints, and paste the code back. Then type
+`/exit`.
 
-The second opens a sign-in in your browser. `sbx` stores it in the Docker
-cloud account. DS9 attaches it to each cloud sandbox it makes. A cloud
-sandbox made before it was stored has none: make a new one.
+`ds9 login codex` opens Codex in a throwaway sandbox. `sbx` asks "Sign in to
+ChatGPT now?": answer y, open the link it prints in a browser on this Mac,
+and sign in. The browser comes back to `localhost:1455`, where `sbx` waits.
+When Codex starts, type `/quit`.
 
-`ds9 setup` asks for both. Each command says so and stops when its side
-already has a sign-in.
+`sbx` keeps each sign-in on the Mac, and every laptop sandbox uses it. DS9
+removes the throwaway sandbox.
+
+With `--cloud`, the command opens a sign-in in your browser. `sbx` stores it
+in the Docker cloud account. DS9 attaches the sandbox's agent's sign-in to
+each cloud sandbox it makes. A cloud sandbox made before it was stored has
+none: make a new one.
+
+`ds9 setup` asks for the ones you need. Each command says so and stops when
+its side already has a sign-in.
 
 An older DS9 may have left a Claude token in the keychain item
 `ds9-claude-token`, or a sign-in named `ds9-claude` in the cloud account.
@@ -255,7 +277,7 @@ Check:
 ds9 login status
 ```
 
-Under Claude, it says `sbx has a Claude sign-in` on both lines.
+Under each agent you use, it says `sbx has a ... sign-in` on both lines.
 
 ### 6. The GitHub secret in the cloud account
 
@@ -269,9 +291,11 @@ gh auth token | sbx --cloud secret set github
 A sandbox moved to the cloud takes it by itself. A sandbox made in the cloud
 takes it with `ds9 create --agent claude --cloud --secret github`.
 
-**The Claude sign-in in the cloud** is `sbx`'s, made with
-`ds9 login claude --cloud` (see step 5). An API key you store with
-`sbx secret set anthropic` also counts as `sbx`'s sign-in.
+**The agent sign-ins in the cloud** are `sbx`'s, made with
+`ds9 login claude --cloud` and `ds9 login codex --cloud` (see step 5). An
+API key you store with `sbx secret set anthropic` also counts as `sbx`'s
+Claude sign-in. For Codex, only the ChatGPT sign-in `ds9 login codex` makes
+is supported.
 
 Check:
 
@@ -447,30 +471,45 @@ It prints a JSON list, empty when nothing is linked yet.
 
 ### 10. The `ds9-subagents` skill
 
-The skill teaches an agent thread when and how to use a sandbox. `ds9 setup`
-copies it from the install into `~/.claude/skills/ds9-subagents`, and
-updates that copy when DS9 has a newer one. From a checkout, you can link it
-instead, so it follows the checkout:
+The skill teaches an agent thread when and how to use a sandbox. Claude reads
+it from `~/.claude/skills`, and Codex from `~/.agents/skills`. `ds9 setup`
+copies it from the install into the folder of each agent you chose, as
+`ds9-subagents`, and updates those copies when DS9 has a newer one.
+
+Each copy names your preferred agent, in a line setup writes. The skill tells
+the agent to pass that one to `--agent` unless you name another. DS9's
+commands never fall back to it: each one that makes a sandbox needs
+`--agent`. Run `ds9 setup` again to change it.
+
+From a checkout, you can link it instead, so it follows the checkout:
 
 ```fish
 mkdir -p ~/.claude/skills
 ln -s ~/source/ds9/skills/ds9-subagents ~/.claude/skills/ds9-subagents
 ```
 
-`ds9 setup` leaves a link like this alone, and notes it. To use the
-install's copy in its place, run `ds9 setup --replace-skill`.
+For Codex, link it into `~/.agents/skills` the same way. `ds9 setup` leaves a
+link like this alone, and notes it. A link has no line with your preferred
+agent, so the skill reads it from `~/.ds9/config.json`. To use the install's
+copy in its place, run `ds9 setup --replace-skill`.
 
-Check: `ls ~/.claude/skills/ds9-subagents/SKILL.md` finds the file. New
+Check: `ls ~/.claude/skills/ds9-subagents/SKILL.md` (or
+`~/.agents/skills/ds9-subagents/SKILL.md` for Codex) finds the file. New
 threads see the skill. A thread that is already open may need a restart.
 
 ### 11. Settings
 
-There is no settings file. These environment variables change what DS9
-does, and every one is optional:
+`ds9 setup` records your agents in `~/.ds9/config.json` (in `DS9_HOME` when
+it is set): `agents`, the ones you use, and `preferredAgent`. Change them by
+running `ds9 setup` again. When a command that makes a sandbox is given no
+`--agent`, its error names your preferred agent; it never uses it in its
+place.
+
+These environment variables change what DS9 does, and every one is optional:
 
 | Variable | What it does |
 |---|---|
-| `DS9_HOME` | The folder for the sweep's lock and the kit cache, `~/.ds9` unless set. |
+| `DS9_HOME` | The folder for `config.json`, the sweep's lock and the kit cache, `~/.ds9` unless set. |
 | `DS9_T3_CLI` | The T3 CLI, `~/.t3/bin/t3` unless set. |
 | `DS9_CLAUDE_MODEL` | The model for `ds9 agent` in a Claude sandbox when `--model` isn't given. |
 | `DS9_CODEX_MODEL` | The model for `ds9 agent` in a Codex sandbox when `--model` isn't given. |
@@ -526,7 +565,8 @@ It prints the job, with `sweep` under its arguments.
 
 ### 13. A first run
 
-A command in a throwaway sandbox:
+Use `--agent codex` in place of `--agent claude` if you run Codex. A command
+in a throwaway sandbox:
 
 ```fish
 ds9 run --agent claude -- uname -a
@@ -544,8 +584,8 @@ ds9 rm <box>
 
 `create` takes a few minutes the first time, while the kits build. It
 prints the sandbox's name, which is `<box>` in the commands after it, and its
-T3 address. The sandbox shows up in the T3 Code app. `agent` prints Claude's
-answer. `pair` prints a QR: scan it with the T3 app's **Scan QR code** to
+T3 address. The sandbox shows up in the T3 Code app. `agent` prints the
+agent's answer. `pair` prints a QR: scan it with the T3 app's **Scan QR code** to
 open the sandbox's threads on your phone. It pairs over plain http; on an
 iPhone or iPad, use `ds9 pair <box> --https`. `rm` backs up the work,
 unlinks it from T3 and removes it.
