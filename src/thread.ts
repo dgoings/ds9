@@ -93,6 +93,13 @@ async function codexModel(box: Box): Promise<string> {
   return slug;
 }
 
+// The model a thread in the sandbox runs on when none is given: Claude's default, or the one Codex picks there.
+export async function threadModel(box: Box): Promise<string> {
+  const agent = agentOf(box.info);
+  if (agent === undefined) throw new Ds9Error("thread", unknownAgent(box.info));
+  return agent === "codex" ? codexModel(box) : THREAD_MODEL;
+}
+
 // Starts a thread in the sandbox's project, on the sandbox's agent, and returns its id. With wait, the reply too.
 export async function startThread(box: Box, o: ThreadStartOptions): Promise<ThreadRun> {
   checkMessage(o.prompt);
@@ -102,7 +109,7 @@ export async function startThread(box: Box, o: ThreadStartOptions): Promise<Thre
   const agent = agentOf(box.info);
   if (agent === undefined) throw new Ds9Error("thread", unknownAgent(box.info));
   checkRunning(box);
-  const model = o.model ?? (agent === "codex" ? await codexModel(box) : THREAD_MODEL);
+  const model = o.model ?? await threadModel(box);
   const { provider, effort } = THREAD_PROVIDER[agent];
   const argv = [
     // One argument, so a title that starts with "-" is not read as a flag.

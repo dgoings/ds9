@@ -1204,17 +1204,19 @@ async function codexThread(where: Where, t: TestContext): Promise<void> {
   let url: string | undefined;
   try {
     const made0 = Date.now();
-    const made = await ds9cli<{ url?: string; agent?: string; warnings: string[] }>(["create", "--agent", "codex", "--t3", "--repo", "octocat/Hello-World", "--name", name,
+    const made = await ds9cli<{ url?: string; agent?: string; model?: string; warnings: string[] }>(["create", "--agent", "codex", "--t3", "--repo", "octocat/Hello-World", "--name", name,
       ...(where === "cloud" ? ["--cloud", "--ttl", "1h"] : [])], { timeoutMs: 30 * MINUTE });
     t.diagnostic(`create --agent codex --t3 ${side}: ${Math.round((Date.now() - made0) / 1000)}s`);
     url = made.url;
     isHttpLink(url);
     assert.equal(made.agent, "codex");
     assert.deepEqual(made.warnings.filter(w => /sign in/.test(w)), [], "create warned that threads can't sign in");
+    // The model a delegate_task names: the one ds9 thread runs on below.
+    assert.ok(typeof made.model === "string" && made.model.startsWith("gpt-"), `create gave the thread model ${made.model}`);
 
     const first = await ds9cli<ThreadJson>(["thread", name, side, "--wait", "--effort", "low", "--", `Remember the word ${WORD}. Reply with just ok.`], { timeoutMs: 8 * MINUTE });
     assert.equal(first.agent, "codex");
-    assert.ok(typeof first.model === "string" && first.model.startsWith("gpt-"), `the thread ran on ${first.model}`);
+    assert.equal(first.model, made.model, "the thread ran on another model than create gave");
     assert.equal(first.status, "completed", `the first thread ended ${first.status}: ${first.error}`);
     assert.deepEqual((first.warnings ?? []).filter(w => /sign in/.test(w)), [], "ds9 thread warned that threads can't sign in");
 
