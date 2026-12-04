@@ -129,6 +129,7 @@ export class FakeBackend implements Backend {
   // Answers an exec by its command, for steps that run at once and so in no fixed order. Undefined: the next of execAnswers.
   execBy: ((argv: string[], opts?: ExecOptions) => ExecResult | Error | undefined) | undefined = undefined;
   ruleSet: Rules | undefined = undefined;
+  restoreRestarts = false; // restore says it restarted the sandbox, as the cloud's does under Docker governance
   secretNames?: () => Promise<string[]>; // set by a test: only the cloud's real backend has it
   secrets?: () => Promise<{ displayName: string; serviceType?: string }[]>; // set by a test: only the cloud's real backend has it
   closeTailnet?: (names: string[], opts?: { dryRun?: boolean }) => Promise<{ closed: string[]; failed: [string, string][] }>; // the laptop's only
@@ -189,9 +190,10 @@ export class FakeBackend implements Backend {
   }
   async rules(name: string): Promise<Rules | undefined> { this.note("rules", name); return this.ruleSet; }
   // Like sbx's allow, putting rules back only ever opens a sandbox: it never closes one.
-  async restore(name: string, rules: Rules): Promise<void> {
+  async restore(name: string, rules: Rules): Promise<{ restarted: true } | undefined> {
     this.note("restore", name, rules);
     if (rules.open) for (const b of this.boxes) if (b.name === name) b.network = "open";
+    return this.restoreRestarts ? { restarted: true } : undefined;
   }
   async spawn(name: string, argv: string[], opts?: SpawnOptions): Promise<void> { this.note("spawn", name, argv, opts); }
   async readFile(name: string, path: string): Promise<Uint8Array> {

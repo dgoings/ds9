@@ -38,7 +38,7 @@ export interface Backend {
   networkLog(name: string): Promise<NetworkLog>;
   allow(name: string, hosts: string[], opts?: { restart?: boolean }): Promise<void>;
   rules(name: string): Promise<Rules | undefined>; // undefined: this side can't read them now. Any other failure rejects.
-  restore(name: string, rules: Rules): Promise<void>; // makes the rules hold on a sandbox that has just arrived
+  restore(name: string, rules: Rules): Promise<{ restarted: true } | undefined>; // makes the rules hold on a sandbox that has just arrived. restarted: it took a restart
   secretNames?(): Promise<string[]>; // cloud only: the display names and service types of the account's stored secrets, each once
   secrets?(): Promise<{ displayName: string; serviceType?: string }[]>; // cloud only: the account's stored secrets
   // laptop only: denies the tailnet through Docker's proxy to each named sandbox whose rules lack it (src/local/tailnet-deny.ts)

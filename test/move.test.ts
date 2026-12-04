@@ -115,6 +115,13 @@ test("a move to the cloud runs its steps in order and removes the source last", 
   assert.deepEqual(local.boxes, []);
 });
 
+test("a move whose rules went back with a restart of the arrival says so in the report", async () => {
+  cloud.restoreRestarts = true;
+  const { move } = setUp("local");
+  const { report } = await move({ to: "cloud" });
+  assert.deepEqual(report.warnings, ["ds9-a was restarted once in the cloud to put its network rules back: under Docker governance a cloud sandbox's rules can't be changed and applied at once while it runs. Nothing had started in it since the move"]);
+});
+
 test("a move to the laptop passes no ttl and removes the cloud source", async () => {
   arrivesStatus = "stopped";   // as C6 found it
   const { move } = setUp("cloud");

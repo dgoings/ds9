@@ -238,7 +238,7 @@ export class SbxBackend implements Backend {
     return rulesOf(resources.includes("**"), resources);
   }
 
-  async restore(name: string, rules: Rules): Promise<void> {
+  async restore(name: string, rules: Rules): Promise<undefined> {
     await denyTailnet(this.runner, "restore", name, await this.tailnet());
     if (rules.open) await this.openUp("restore", name);
     const hosts = rules.hosts.filter(h => h !== "**");

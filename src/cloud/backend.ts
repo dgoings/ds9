@@ -4,6 +4,13 @@ import { timed } from "../timing.ts";
 import type { Backend, BoxInfo, CreateSpec, ExecOptions, ExecResult, Network, NetworkLog, Rules, SpawnOptions } from "../types.ts";
 import type { CloudApi, CloudCreate, CloudSandbox, CloudSecret } from "./api.ts";
 
+// sbx 0.55 refuses any change to one cloud sandbox's rules once the account's network policy is in Docker governance. The
+// API can still edit the sandbox's own governance policy: the cloud puts the edit in force within 0.5 to 5 minutes, or at
+// once on a restart (docs/spikes.md, "Cloud network rules under Docker governance").
+const GOVERNED = /network policy is in Docker governance/i;
+const IN_FORCE_EVERY_MS = 10_000;
+const IN_FORCE_WITHIN_MS = 8 * 60_000;
+
 const status = (s: string): BoxInfo["status"] => (s === "running" || s === "stopped" || s === "stopping" ? s : "other");
 const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
@@ -43,16 +50,40 @@ export class CloudBackend implements Backend {
 
   private cliExec: CliExec | undefined;
 
+  private sleep: (ms: number) => Promise<void>;
+
   // Each sandbox's id by name, for this process only: a name is looked up by listing the whole account, so it is
   // looked up once (docs/spikes.md, "Where create spends its time"). create and list fill it. rm, stop, forget and
   // a call that finds the id gone clear a name.
   private ids = new Map<string, string>();
 
-  constructor(api: CloudApi, opts: { cliAllow?: (name: string, hosts: string[]) => Promise<void>; cliRules?: (name: string) => Promise<Rules | undefined>; cliExec?: CliExec } = {}) {
+  constructor(api: CloudApi, opts: {
+    cliAllow?: (name: string, hosts: string[]) => Promise<void>; cliRules?: (name: string) => Promise<Rules | undefined>; cliExec?: CliExec;
+    sleep?: (ms: number) => Promise<void>;
+  } = {}) {
     this.api = api;
     this.cliAllow = opts.cliAllow;
     this.cliRules = opts.cliRules;
     this.cliExec = opts.cliExec;
+    this.sleep = opts.sleep ?? (ms => new Promise<void>(r => setTimeout(r, ms)));
+  }
+
+  // Through sbx: true when sbx changed the rules, false when sbx refused because the account is in Docker governance.
+  private async bySbx(step: string, what: string, name: string, hosts: string[]): Promise<boolean> {
+    try { await this.cliAllow!(name, hosts); return true; } catch (e) {
+      if (GOVERNED.test(message(e))) return false;
+      if (e instanceof Ds9Error) throw e;
+      throw new Ds9Error(step, `${what} failed: ${message(e)}`, { cause: e });
+    }
+  }
+
+  // Adds hosts to the sandbox's own governance policy. Nothing is in force until the cloud applies it, or a restart.
+  private async addToOwnPolicy(step: string, name: string, id: string, hosts: string[]): Promise<void> {
+    const policy = await call(step, `reading the rules of ${name}`, () => this.api.sandboxPolicy(id));
+    if (policy === undefined) {
+      throw new Ds9Error(step, `${name} has no rules of its own in the Docker account to change, so nothing was changed`);
+    }
+    await call(step, `changing the rules of ${name}`, () => this.api.setPolicyHosts(policy.policyId, [...new Set([...policy.hosts, ...hosts])]));
   }
 
   async create(spec: CreateSpec): Promise<BoxInfo> {
@@ -265,8 +296,20 @@ export class CloudBackend implements Backend {
       // sbx's allow replaces the rules an API-made sandbox was created with, so the old hosts go along.
       // When the API says they can't be read, sbx already owns the rules and adds to them.
       const send = inForce === undefined ? [...new Set(hosts)] : [...new Set([...inForce, ...hosts])];
-      await call("allow", `allowing hosts in ${name}`, () => this.cliAllow!(name, send));
-      return;
+      if (await this.bySbx("allow", `allowing hosts in ${name}`, name, send)) return;
+      // Docker governance: the sandbox's own policy, then a wait until the cloud puts it in force. No restart, so what
+      // runs keeps running.
+      await this.addToOwnPolicy("allow", name, id, hosts);
+      for (let waited = 0; ; waited += IN_FORCE_EVERY_MS) {
+        const now = await call("allow", `reading the rules of ${name}`, () => this.api.allowed(id));
+        if (now !== undefined && hosts.every(h => now.includes(h))) return;
+        if (waited >= IN_FORCE_WITHIN_MS) {
+          const list = hosts.join(" ");
+          throw new Ds9Error("allow", `added ${list} to ${name}'s rules, but the cloud had not put them in force after ${IN_FORCE_WITHIN_MS / 60_000} minutes. ` +
+            `It usually takes up to 5. Check with ds9 net ${name} --cloud, or apply them now with ds9 net allow ${name} ${list} --cloud --restart, which restarts the sandbox and stops what runs in it`);
+        }
+        await this.sleep(IN_FORCE_EVERY_MS);
+      }
     }
     if (opts.restart !== true) {
       throw new Ds9Error("allow", "allowing a host here restarts the sandbox, which stops what is running. Pass restart to accept that.");
@@ -274,11 +317,7 @@ export class CloudBackend implements Backend {
     if (inForce === undefined) {
       throw new Ds9Error("allow", "sbx has changed this sandbox's rules, so only sbx can change them now. Allow the host from a laptop.");
     }
-    const policy = await call("allow", `reading the rules of ${name}`, () => this.api.sandboxPolicy(id));
-    if (policy === undefined) {
-      throw new Ds9Error("allow", "this sandbox has no rules of its own to change: it is open, or sbx moved it to the cloud.");
-    }
-    await call("allow", `changing the rules of ${name}`, () => this.api.setPolicyHosts(policy.policyId, [...new Set([...policy.hosts, ...hosts])]));
+    await this.addToOwnPolicy("allow", name, id, hosts);
     await call("allow", `stopping ${name}`, () => this.api.stop(id));
     await call("allow", `starting ${name}`, () => this.api.start(id));
   }
@@ -289,12 +328,19 @@ export class CloudBackend implements Backend {
     return { open: hosts.includes("**"), hosts: [...new Set(hosts)].filter(h => h !== "**").sort() };
   }
 
-  async restore(name: string, rules: Rules): Promise<void> {
+  // Under Docker governance the rules go into the sandbox's own policy and the sandbox is restarted, which puts them in force
+  // at once; the result says so. A sandbox that has just arrived by a move runs nothing DS9 started yet.
+  async restore(name: string, rules: Rules): Promise<{ restarted: true } | undefined> {
     if (this.cliAllow === undefined) throw new Ds9Error("restore", "putting rules back on a cloud sandbox needs sbx");
-    if (!rules.open && rules.hosts.length === 0) return;
+    if (!rules.open && rules.hosts.length === 0) return undefined;
     // sbx's allow replaces the rules a sandbox was created with, so the hosts in force go along.
-    const inForce = await this.withId("restore", name, id => call("restore", `reading the rules of ${name}`, () => this.api.allowed(id)));
-    const send = [...new Set([...(inForce ?? []), ...(rules.open ? ["**"] : []), ...rules.hosts])];
-    await call("restore", `putting rules back on ${name}`, () => this.cliAllow!(name, send));
+    const [id, inForce] = await this.withId("restore", name, async id => [id, await call("restore", `reading the rules of ${name}`, () => this.api.allowed(id))] as const);
+    const wanted = [...(rules.open ? ["**"] : []), ...rules.hosts];
+    const send = [...new Set([...(inForce ?? []), ...wanted])];
+    if (await this.bySbx("restore", `putting rules back on ${name}`, name, send)) return undefined;
+    await this.addToOwnPolicy("restore", name, id, wanted);
+    await call("restore", `stopping ${name}`, () => this.api.stop(id));
+    await call("restore", `starting ${name}`, () => this.api.start(id));
+    return { restarted: true };
   }
 }
