@@ -4226,16 +4226,17 @@ a minute longer for the restart.
 ## Codex as a second agent (2026-12-04)
 
 Story DS9-01M915X5HQHKPW1TNAGDMTQMMA. `sbx` 0.55.0, `@docker/sandboxes`
-0.53.0. Laptop sandboxes `ds9-spike-cx-a` and `ds9-spike-cx-b`, cloud
-sandbox `ds9-spike-cx-c` (`--ttl 1h`), all removed by name. No secret was
-changed. No token or key was printed: only shapes and lengths.
+0.53.0. Laptop sandboxes `ds9-spike-cx-a`, `-b`, `-e` (moved to the cloud)
+and `-f`; cloud sandboxes `ds9-spike-cx-c` and `-d` (`--ttl 1h`). All
+removed by name. No secret was changed. No token or key was printed: only
+shapes and lengths. Parts 3 and 6 and the T3 hook were finished the same day,
+after Dylan stored the cloud sign-in.
 
 **The start (day 0, the controller).** `sbx run codex` asked "No OpenAI
 credentials found. Sign in to ChatGPT now?". Yes ran ChatGPT's OAuth with a
 `localhost:1455/auth/callback` redirect to a listener sbx runs on the host.
-`sbx secret ls` now shows `(global) service openai (oauth configured)`. The
-cloud account has no OpenAI sign-in: `sbx --cloud secret ls --service
-openai -q` lists nothing.
+`sbx secret ls` now shows `(global) service openai (oauth configured)`. At
+first the cloud account had no OpenAI sign-in.
 
 ### 1. The sandbox base
 
@@ -4291,18 +4292,20 @@ question asked: "OpenAI — using stored OAuth credentials". Inside:
 
 ### 3. The cloud sign-in
 
-Not run: it needs Dylan.
+Dylan ran `sbx --cloud secret set openai --oauth` later the same day. It
+used the same `localhost:1455` callback as the laptop sign-in, and was done
+from away from the laptop the same way (below). `sbx --cloud secret ls` then
+showed `(global) openai oauth_refresh`.
 
 - **The flow.** `sbx --cloud secret set openai --oauth` stores "OAuth tokens
   … stored only in the cloud (never the local secrets-engine)". OpenAI and
   Anthropic OAuth secrets are account-wide. sbx's binary has one OpenAI
   local flow (`OpenAILocalFlowTokens`) and a `PutCloudOAuthSecret` call, and
   Codex's OAuth client redirects only to
-  `http://localhost:1455/auth/callback`. So the cloud sign-in most likely
-  runs like the laptop's: a link to open, and a callback to
-  `127.0.0.1:1455` on the machine running sbx. It wants a terminal ("stdin
-  is not a terminal; run the command in an interactive terminal"). Read
-  from the binary and the help, not run.
+  `http://localhost:1455/auth/callback`. So the cloud sign-in runs like the
+  laptop's: a link to open, and a callback to `127.0.0.1:1455` on the
+  machine running sbx. It wants a terminal ("stdin is not a terminal; run
+  the command in an interactive terminal").
 - **Away from the laptop** it works as day 0 did: tmux drives the command,
   Dylan opens the link anywhere, and the address the browser lands on (it
   fails to load) comes back through a secret card and is sent to the
@@ -4310,18 +4313,36 @@ Not run: it needs Dylan.
   says `codex login` inside a sandbox has a device-code flow, but "that
   login is not saved to the host credential store … every new codex sandbox
   starts logged-out again".
-- **The secret's name.** Expected `docker-sbx:openai`, by the pattern of
-  `docker-sbx:anthropic` (sbx builds the `docker-sbx` prefix at run time).
-  To be checked once it exists.
-- **Attaching it.** As for Claude: name it at create (`--secret
-  docker-sbx:openai`), which DS9 sends as `storage.secrets`. A sandbox made
-  through the API gets only the secrets named at create.
+- **The secret's name.** The Docker API lists it as `docker-sbx:openai`,
+  service type `openai`, beside `docker-sbx:anthropic`, `docker-sbx:github`,
+  `docker` and `ds9-claude`. `sbx` shows it as `openai`, type
+  `oauth_refresh`. Its `updatedAt` stayed at the sign-in time
+  (19:02:15Z) after the runs below.
+- **Attaching it.** As for Claude: name it at create. `ds9 create --cloud
+  --base codex --secret docker-sbx:openai --ttl 1h` (`ds9-spike-cx-d`)
+  worked as the code is today. DS9 also attached `docker-sbx:anthropic`, as
+  it does for every cloud create. The sandbox's attached secrets read back
+  as `docker-sbx:openai` (openai) and `docker-sbx:anthropic` (anthropic),
+  and the codex kit's `credentialServices` named `openai`.
+- **It runs, with only a placeholder inside.** In `ds9-spike-cx-d`:
+  `SBX_CRED_OPENAI_MODE=oauth`; `OPENAI_API_KEY` empty (on the laptop it is
+  the placeholder); `auth.json` one 13-character key containing "proxy";
+  `config.toml` with `forced_login_method = "api"` and the `sandboxd`
+  provider whose bearer is the placeholder; no JWT-shaped text anywhere in
+  `~/.codex`. `codex exec --json --dangerously-bypass-approvals-and-sandbox`
+  with no key passed wrote a file and replied `done`, exit 0, in 7.5 s for
+  the whole `ds9 exec`. A resume by id there replied `MARIGOLD`, the word
+  from the first run.
+- **Both sbx sign-ins on one sandbox: accepted.** The cloud refuses two
+  `anthropic` secrets on one sandbox (`failedPrecondition`, 2026-12-03), but
+  took `docker-sbx:anthropic` and `docker-sbx:openai` together. One per
+  service is fine.
 - **Without it,** a cloud codex run fails, exit 1, after about 15 s of
   retries:
   `{"type":"turn.failed","error":{"message":"unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: https://api.openai.com/v1/responses, …"}}`.
   The cloud sandbox had `SBX_CRED_OPENAI_MODE` unset, no `auth.json`, and a
   config without the `sandboxd` provider.
-- `ds9 create --cloud --base codex` attached sbx's Claude sign-in
+- `ds9 create --cloud --base codex` attaches sbx's Claude sign-in
   (`SBX_CRED_ANTHROPIC_MODE=oauth`), which Codex doesn't use.
 
 ### 4. A one-shot run
@@ -4384,15 +4405,33 @@ codex exec resume --json --dangerously-bypass-approvals-and-sandbox <thread id> 
 
 ### 6. Moves
 
-The live move was not run: the cloud has no OpenAI sign-in, so the moved
-sandbox couldn't answer. What was checked instead:
+**A laptop codex sandbox moved to the cloud and resumed there, with today's
+`ds9 move`.** `ds9 create --base codex --name ds9-spike-cx-e` (laptop, no
+workspace mount), a `codex exec` that was told to remember `SAFFRON`, then
+`ds9 move ds9-spike-cx-e --to cloud --ttl 1h`: 1 min 40 s, exit 0, no
+interrupted runs. In the cloud:
+
+- It kept the laptop image: Debian 13, Codex 0.174.0, and all of `~/.codex`,
+  sessions and SQLite stores included. No carry was needed.
+- It took the account's sbx sign-ins: `docker-sbx:github`,
+  `docker-sbx:anthropic` and `docker-sbx:openai`, not `ds9-claude`.
+  `SBX_CRED_OPENAI_MODE=oauth`. (So the move's warning that it "may have
+  taken" `ds9-claude` was wrong here.) The kit's `credentialServices` came
+  back empty for a moved sandbox.
+- `codex exec resume <id> "What word did I ask you to remember?"` replied
+  `SAFFRON`, exit 0.
+- The move left the cloud template `moved-ds9-spike-cx-e-…` after the
+  sandbox was removed. `ds9 sweep` removes such templates ("left by a
+  move"); it was left for that, since this spike doesn't remove templates.
+
+Checked before the cloud sign-in existed:
 
 - **Codex's folder is not a volume.** On the laptop `~/.codex` is on the
   root overlay; only `/var/lib/docker` is a volume. The cloud kit declares
   no volumes. Claude's kit puts `~/.claude/projects` and four more on
   volumes, which is why DS9 carries them (`src/local/carry.ts`). So
-  `sbx move` should take `~/.codex` along with the rest of the filesystem.
-  Not yet seen live.
+  `sbx move` takes `~/.codex` along with the rest of the filesystem, as
+  the move above showed.
 - **Copying `~/.codex/sessions` alone is enough to resume.** Into a fresh
   laptop sandbox (`ds9-spike-cx-b`, a different workspace, no SQLite stores
   yet), then `codex exec resume <id>`: it replied `PERIWINKLE`.
@@ -4425,10 +4464,18 @@ What DS9 needs for it:
   effort=high").
 - The T3 kit is built on the claude base today (`BUILD_BASE`, the cloud
   template's inline claude kit). A Codex T3 sandbox builds it on `codex`.
-- The kit's startup hook passes `ANTHROPIC_API_KEY` but not
-  `OPENAI_API_KEY`. The live check started T3 from a shell that had every
-  variable. With the `sandboxd` provider in `config.toml` the placeholder
-  may not be needed. Not checked through the hook.
+- **The kit's hook on a codex base works as it is.** `ds9 create --base
+  codex --kit ./kits/t3 --name ds9-spike-cx-f` (laptop, 14 s). The startup
+  hook started `t3 serve`; it answered on 3773. After `t3 project add`, a
+  `t3 thread start --provider codex --model gpt-6.2-sol --option
+  reasoningEffort=low --wait` replied `pong`.
+- **The env list needs no `OPENAI_API_KEY`.** On the laptop the server's
+  environment had `OPENAI_API_KEY`, `SBX_CRED_OPENAI_MODE` and the `CODEX_*`
+  names anyway, though the kit lists none of them. And Codex doesn't need
+  the variable: `env -u OPENAI_API_KEY -u SBX_CRED_OPENAI_MODE codex exec …`
+  replied `pong`, and in the cloud `OPENAI_API_KEY` is empty and Codex ran.
+  `config.toml` and `auth.json` carry the placeholder. Not checked: the hook
+  in a cloud template built on codex.
 
 ### 8. Skills and instructions
 
@@ -4481,8 +4528,9 @@ was not run.
 - `src/local/kitset.ts`, `src/local/kitrecord.ts`: `BUILD_BASE = "claude"`.
   The kit-set key already includes the base.
 - `src/local/carry.ts`, `src/local/move.ts`: pack `~/.claude`'s volume
-  folders, and warn about Claude secrets. Codex likely needs no carry (6);
-  a move's interrupted runs read Claude's session ids.
+  folders, and warn about Claude secrets. Codex needs no carry (6); a
+  move's interrupted runs read Claude's session ids, and its `ds9-claude`
+  warning didn't hold for this move.
 - `src/cli/login.ts`, `src/cli/commands.ts`, `src/cli/output.ts`:
   `ds9 claude login|status`. Codex: `sbx secret set openai --oauth` on the
   laptop and `sbx --cloud secret set openai --oauth`, both the 1455 flow.
@@ -4506,16 +4554,17 @@ was not run.
   sandbox gets Claude's.
 - Keep the session's model with the run, and pass it on resume: the two
   sides ship different Codex versions and default models.
-- A move likely needs no carry for Codex. Check it live once the cloud
-  sign-in exists.
+- A move needs no carry for Codex: `ds9 move` works today, and the moved
+  sandbox takes `docker-sbx:openai` from the account.
+- One sandbox can hold sbx's Claude and OpenAI sign-ins together, so a
+  sandbox could run both agents. Attaching only the agent's own is still the
+  cleaner default.
 - `ds9 setup` installs the skill to `~/.agents/skills` for a Codex user.
 
 ### Still open
 
-- The cloud sign-in: Dylan runs `sbx --cloud secret set openai --oauth`
-  (or the day-0 remote way). Then check its name, attach it at create, run
-  Codex in the cloud, and move a laptop codex sandbox to the cloud and
-  resume there.
-- Whether the cloud refuses two OAuth sign-ins of different services
-  (anthropic and openai) on one sandbox, as it refuses two anthropic ones.
-- T3 started by the kit's hook, not by hand, on the codex base.
+- The T3 kit's hook in a cloud template built on the codex base (needs
+  `BUILD_BASE` and the inline kit to follow the agent).
+- Whether `docker-sbx:openai` renews itself over days, as the Claude one
+  did on first use. Its `updatedAt` hadn't moved after the first runs.
+- The move back, cloud to laptop, for a codex sandbox (not run).
