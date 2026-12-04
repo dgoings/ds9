@@ -4023,6 +4023,14 @@ in the log), from 2026-12-04.
 Open: does the host renew the laptop login on its own, as the cloud does?
 The daily `lpong` answers that over the coming days.
 
+### Decision (2026-12-04)
+
+Dylan chose sbx's sign-ins as DS9's Claude sign-in now, without waiting out
+the daily checks. Two days of cloud checks and the laptop day 0 all passed.
+He uses it day to day and reports back if it breaks. The Claude token in the
+keychain stays as the fallback. The daily check is stopped;
+`scripts/spike-sbx-login-check.sh` stays for a check by hand.
+
 ## The secrets a cloud sandbox has attached (2026-12-03)
 
 Story DS9-01M8YZSNJFZPD6SAYAZ7SQ25Z0. The SDK, `@docker/sandboxes`, at
